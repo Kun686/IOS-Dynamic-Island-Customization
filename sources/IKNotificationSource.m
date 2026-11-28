@@ -1,5 +1,6 @@
 #import "IKAvatarProxy.h"
 #import "IKLocalAvatar.h"
+#import "IKPrefs.h"
 #import "IKNotificationSource.h"
 #import "IKController.h"
 #import <objc/runtime.h>
@@ -649,8 +650,26 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         } @catch (__unused NSException *e) {}
         UIImage *avatar = nil;
         NSString *avatarFrom = @"-";
+        // 0.6.8 的取图顺序：用户给这个会话设置的头像（任何应用）→ 系统给的发送者头像 →
+        // 用户给这个应用设置的图标 → 应用自己的图标。微信的“自动获取发送者头像”关掉时跳过第二步
+        NSString *conversation = title.length ? title : subtitle;
+        BOOL autoAvatar = ![bundleID isEqual:@"com.tencent.xin"] || [IKPrefs shared].wechatAutoAvatar;
+        NSURL *customFile = conversation.length ? [IKLocalAvatar.shared imageForBundle:bundleID title:conversation] : nil;
+        if (customFile) {
+            avatar = [UIImage imageWithContentsOfFile:customFile.path];
+            if (avatar) {
+                avatarFrom = @"customConversation";
+                // 和设置页保存时那一行自证信息对照：两边亮度一致说明文件没问题，岛上发黑就是显示那一步的事
+                NSData *bytes = [NSData dataWithContentsOfURL:customFile];
+                IKNotifLog(@"自定义头像 %@ size=%.0fx%.0f", [IKLocalAvatar describeImageData:bytes] ?: @"无法解码",
+                           avatar.size.width * avatar.scale, avatar.size.height * avatar.scale);
+            } else {
+                IKNotifLog(@"自定义头像 文件存在但读不出图片");
+            }
+        }
         @try {
-            if ((avatar = IKFindImageEnhanced(sender, 0))) avatarFrom = @"sender";
+            if (avatar || !autoAvatar) {}
+            else if ((avatar = IKFindImageEnhanced(sender, 0))) avatarFrom = @"sender";
             else if ((avatar = IKFindImageEnhanced(context, 0))) avatarFrom = @"communicationContext";
             else if ((avatar = IKImageFromNamedValue(imageName))) avatarFrom = @"communicationContext.imageName";
             else if ((avatar = IKImageFromBundleName(imageName, sectionBundle))) avatarFrom = @"sectionBundle.imageName";
@@ -669,22 +688,14 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             [IKAvatarCache() setObject:avatar forKey:senderKey cost:avatar.CGImage ?
                 CGImageGetBytesPerRow(avatar.CGImage) * CGImageGetHeight(avatar.CGImage) : 65536];
         }
-        if (!avatar && senderKey) {
+        if (!avatar && senderKey && autoAvatar) {
             avatar = [IKAvatarCache() objectForKey:senderKey];
             if (avatar) avatarFrom = @"senderCache";
         }
-        if (!avatar && [bundleID isEqual:@"com.tencent.xin"]) {
-            NSURL *file = [IKLocalAvatar.shared imageForTitle:title.length ? title : subtitle];
-            if (file) avatar = [UIImage imageWithContentsOfFile:file.path];
-            if (avatar) {
-                avatarFrom = @"localChoice";
-                // 和设置页保存时那一行自证信息对照：两边亮度一致说明文件没问题，岛上发黑就是显示那一步的事
-                NSData *bytes = [NSData dataWithContentsOfURL:file];
-                IKNotifLog(@"备用头像 %@ size=%.0fx%.0f", [IKLocalAvatar describeImageData:bytes] ?: @"无法解码",
-                           avatar.size.width * avatar.scale, avatar.size.height * avatar.scale);
-            } else if (file) {
-                IKNotifLog(@"备用头像 文件存在但读不出图片");
-            }
+        if (!avatar) {
+            NSURL *iconFile = [IKLocalAvatar.shared imageForBundle:bundleID title:nil];
+            if (iconFile) avatar = [UIImage imageWithContentsOfFile:iconFile.path];
+            if (avatar) avatarFrom = @"customAppIcon";
         }
         if (!avatar) {
             UIImage *appIcon = IKApplicationIconFromBundle(sectionBundle, bundleID);
@@ -719,7 +730,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             IKNotifLog(@"结构 icon=%@", IKDescribeProperties(icon));
         }
 
-        BOOL avatarIsSender = avatar != nil && ![avatarFrom isEqualToString:@"applicationIcon"];
+        BOOL avatarIsSender = avatar != nil && ![avatarFrom isEqualToString:@"applicationIcon"]
+            && ![avatarFrom isEqualToString:@"customAppIcon"];
         NSUInteger notificationToken = [ctl showNotificationWithBundle:bundleID
                                                                 appName:appName ?: bundleID
                                                                   title:title.length ? title : subtitle
@@ -728,8 +740,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                                                          avatarIsSender:avatarIsSender];
 
         // 微信的 contentURL 是系统代理 URL，头像需要异步从代理解码，避免阻塞 BBObserver 主线程。
-        if (!avatar || [avatarFrom isEqualToString:@"applicationIcon"] || [avatarFrom isEqualToString:@"senderCache"] ||
-            [avatarFrom isEqualToString:@"localChoice"]) {
+        // 用户给这个会话指定了头像时不再去换；微信的自动获取关掉时也不去要
+        if (autoAvatar && (!avatar || [avatarFrom isEqualToString:@"applicationIcon"] || [avatarFrom isEqualToString:@"senderCache"] ||
+            [avatarFrom isEqualToString:@"customAppIcon"])) {
             id contentURL = IKValue(context, @"contentURL");
             NSURL *remoteURL = IKRemoteImageURLFromValue(contentURL, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(context, 0);

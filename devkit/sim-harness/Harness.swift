@@ -21,7 +21,8 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             var o: [String: Any] = [:]
             for key in ["placement", "transitionStyle", "lyricLines", "lyricEffect", "titleColorMode", "lyricColorMode",
                         "coverExtraWidth", "coverExtraHeight", "coverOffsetY", "coverCompactSide", "calibrateUntil",
-                        "lyricAlignment", "lyricOffsetX", "lyricOffsetY", "musicStyle"] {
+                        "lyricAlignment", "lyricOffsetX", "lyricOffsetY", "musicStyle",
+                        "glowBorder", "glowBacklight", "glowPreset", "glowSeconds", "spinEnabled"] {
                 if let v = env["IK_" + key], let d = Double(v) { o[key] = d }
             }
             if let c = env["IK_titleColor"] { o["titleColor"] = UIColor(Color(hex: c)) }
@@ -93,8 +94,10 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             }
             at(0.1, "start") { m.h_setTitle("歌曲", artist: "歌手", album: "专辑", duration: 150, playing: true) }
             at(0.16, "same geometry refresh") { ctl.refresh() }
-            at(0.22, "compact") { ctl.perform(NSSelectorFromString("tapped")) }
-            at(0.30, "expand again") { ctl.perform(NSSelectorFromString("tapped")) }
+            // 点按按 歌词态 → 悬挂歌词 → 紧凑态 → 歌词态 循环，三下回到歌词态
+            at(0.22, "hang") { ctl.perform(NSSelectorFromString("tapped")) }
+            at(0.26, "compact") { ctl.perform(NSSelectorFromString("tapped")) }
+            at(0.30, "lyric again") { ctl.perform(NSSelectorFromString("tapped")) }
             at(0.37, "demo") { ctl.perform(NSSelectorFromString("playTransitionDemo")) }
             at(0.45, "restart demo") { ctl.perform(NSSelectorFromString("playTransitionDemo")) }
             at(0.55, "interrupt with notification") {
@@ -200,6 +203,53 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                 sampler.invalidate()
                 self.log(String(format: "%@ frames=%d coverFail=%d firstCover=%@", self.env["IK_TL"]!, frames, coverFail, firstCover ?? "-"))
             }
+            return
+        }
+        if env["IK_TL"] == "v068" {
+            // 0.6.8：换句动画不出行、点按三种样式循环、通知入场只播一遍、流光描边和背光（用 IK_glowBorder=1 等打开）
+            let ctl = IKController.shared()!
+            let p = IKPrefs.shared()!
+            let sw = UIScreen.main.bounds.width
+            let sys = CGRect(x: (sw - 250.67) / 2, y: p.islandTop, width: 250.67, height: p.cutoutHeight)
+            var sampling = false, frames = 0, coverFail = 0
+            var firstCover: String?
+            var states: [String] = []
+            let sampler = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
+                guard sampling else { return }
+                frames += 1
+                if let problem = HarnessHUD.coverageProblem(forSystemRect: sys) { coverFail += 1; firstCover = firstCover ?? problem }
+            }
+            func shown() -> String { "\(ctl.value(forKey: "shownState") ?? "?")" }
+            at(0.2, "system compact 250.67") { HarnessHUD.setSystemFrames([NSValue(cgRect: sys)]) }
+            at(0.3, "track starts") { m.h_setTitle("晴天", artist: "周杰伦", album: "叶惠美", duration: 269, playing: true) }
+            at(1.0, "lyric A") { m.h_setTitle("晴天", artist: "你不能理所当然了你的资格", album: "叶惠美", duration: 269, playing: true) }
+            at(2.0, "start sampling") { sampling = true; states.append(shown()) }
+            at(3.0, "lyric B (line change)") { m.h_setTitle("晴天", artist: "我需要更多安全感", album: "叶惠美", duration: 269, playing: true) }
+            at(4.0, "tap 1") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
+            at(5.0, "lyric C (line change in next style)") { m.h_setTitle("晴天", artist: "故事的小黄花", album: "叶惠美", duration: 269, playing: true) }
+            at(6.0, "tap 2") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
+            at(7.0, "tap 3") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
+            at(8.0, "notification") {
+                ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小明", message: "今晚一起吃饭吗？", avatar: nil)
+            }
+            at(10.0, "dismiss") { ctl.perform(NSSelectorFromString("dismissNotification")) }
+            at(11.5, "report") {
+                sampling = false
+                sampler.invalidate()
+                self.log(String(format: "v068 frames=%d coverFail=%d states=%@ firstCover=%@", frames, coverFail,
+                                states.joined(separator: ">"), firstCover ?? "-"))
+            }
+            return
+        }
+        if env["IK_TL"] == "recordtap" {
+            // 只有录屏提示时点一下岛：让开 6 秒（露出系统岛自己的录屏指示），之后回来
+            let ctl = IKController.shared()!
+            at(0.6, "recording starts, no music") { HarnessHUD.setScreenCaptured(true) }
+            at(6.5, "probe record state") {}
+            at(7.0, "tap record capsule") { ctl.perform(NSSelectorFromString("tapped")) }
+            at(7.8, "probe yielded (should be hidden)") {}
+            at(12.5, "probe still yielded") {}
+            at(13.8, "probe back") {}
             return
         }
         if env["IK_TL"] == "align" {

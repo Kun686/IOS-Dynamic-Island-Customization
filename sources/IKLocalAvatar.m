@@ -461,10 +461,11 @@ static NSData *IKReadImageFile(NSURL *source, NSString **failure) {
     }
 
     NSError *error = nil;
-    if (![NSFileManager.defaultManager createDirectoryAtURL:_directory withIntermediateDirectories:YES attributes:nil error:&error])
-        return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"保存头像失败：无法创建目录 %@（%@）", _directory.path, IKErrorText(error)]];
+    NSURL *folder = dest.URLByDeletingLastPathComponent;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:&error])
+        return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"保存头像失败：无法创建目录 %@（%@）", folder.path, IKErrorText(error)]];
     if (![png writeToURL:dest options:NSDataWritingAtomic error:&error])
-        return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"保存头像失败：无法写入 %@（%@）", _directory.path, IKErrorText(error)]];
+        return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"保存头像失败：无法写入 %@（%@）", folder.path, IKErrorText(error)]];
     NSData *stored = [NSData dataWithContentsOfURL:dest options:0 error:&error];
     if (![stored isEqualToData:png])
         return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"保存头像失败：写入后读回来的内容不一致（写入 %lu 字节，读到 %lu 字节）",
@@ -473,5 +474,126 @@ static NSData *IKReadImageFile(NSURL *source, NSString **failure) {
     NSString *detail = [NSString stringWithFormat:@"来源 %@ → 头像 %zu×%zu，%@，%@，PNG %lu 字节已回读校验",
                         origin, stats.width, stats.height, route, IKStatsText(stats), (unsigned long)png.length];
     return [IKAvatarSaveResult saved:YES message:warning detail:detail];
+}
+#pragma mark 0.6.8：任意应用的通知图标
+
+static NSString *IKNormalizedTitle(NSString *title) {
+    if (![title isKindOfClass:NSString.class]) return @"";
+    return [[title precomposedStringWithCanonicalMapping]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
+
+- (NSURL *)iconDirectory {
+    return [[_directory URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"NotifIcons" isDirectory:YES];
+}
+
+- (NSURL *)indexURL {
+    return [[self iconDirectory] URLByAppendingPathComponent:@"index.plist"];
+}
+
+// 包名不合法或标题过长时返回 nil
+- (NSString *)iconNameForBundle:(NSString *)bundleID title:(NSString *)title {
+    if (![bundleID isKindOfClass:NSString.class] || !bundleID.length || bundleID.length > 255) return nil;
+    NSString *key = IKNormalizedTitle(title);
+    if (key.length > 256) return nil;
+    NSData *bytes = [[NSString stringWithFormat:@"%@\n%@", bundleID.lowercaseString, key] dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+    NSMutableString *name = [NSMutableString string];
+    for (NSUInteger i = 0; i < sizeof(digest); i++) [name appendFormat:@"%02x", digest[i]];
+    return [name stringByAppendingPathExtension:@"png"];
+}
+
+- (NSURL *)imageForBundle:(NSString *)bundleID title:(NSString *)title {
+    NSString *name = [self iconNameForBundle:bundleID title:title];
+    if (!name) return nil;
+    NSURL *file = [[self iconDirectory] URLByAppendingPathComponent:name];
+    if ([NSFileManager.defaultManager isReadableFileAtPath:file.path]) return file;
+    // 微信按标题绑定的旧文件
+    if (IKNormalizedTitle(title).length && [bundleID.lowercaseString isEqualToString:@"com.tencent.xin"])
+        return [self imageForTitle:title];
+    return nil;
+}
+
+- (NSDictionary *)readIndex {
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfURL:[self indexURL]];
+    return [d isKindOfClass:NSDictionary.class] ? d : @{};
+}
+
+// 更新 index.plist 里的一项；entry 为 nil 表示删掉。返回失败原因，成功返回 nil
+- (NSString *)updateIndexName:(NSString *)name entry:(NSDictionary *)entry {
+    NSMutableDictionary *index = [[self readIndex] mutableCopy];
+    if (entry) index[name] = entry; else [index removeObjectForKey:name];
+    NSError *error = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:index format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
+    if (!data || ![data writeToURL:[self indexURL] options:NSDataWritingAtomic error:&error])
+        return [NSString stringWithFormat:@"图标已保存，但清单没有写成（%@），列表里可能看不到它", IKErrorText(error)];
+    return nil;
+}
+
+- (IKAvatarSaveResult *)finishSave:(IKAvatarSaveResult *)result name:(NSString *)name bundle:(NSString *)bundleID title:(NSString *)title {
+    if (!result.saved) return result;
+    NSString *warning = [self updateIndexName:name entry:@{@"bundleID": bundleID, @"title": IKNormalizedTitle(title)}];
+    if (!warning) return result;
+    NSString *message = result.message.length ? [NSString stringWithFormat:@"%@。%@", result.message, warning] : warning;
+    return [IKAvatarSaveResult saved:YES message:message detail:result.detail];
+}
+
+- (IKAvatarSaveResult *)saveImageAtURL:(NSURL *)source forBundle:(NSString *)bundleID title:(NSString *)title {
+    NSString *name = [self iconNameForBundle:bundleID title:title];
+    if (!name) return [IKAvatarSaveResult failure:@"应用或标题无效（标题最多 256 个字符）"];
+    if (!source.isFileURL) return [IKAvatarSaveResult failure:@"图片无法读取：不是本机文件"];
+    NSString *failure = nil;
+    NSData *data = IKReadImageFile(source, &failure);
+    if (!data) {
+        BOOL plain = [failure hasPrefix:@"请选择"];
+        return [IKAvatarSaveResult failure:plain ? failure : [NSString stringWithFormat:@"图片无法读取：%@", failure ?: @"未知错误"]];
+    }
+    IKAvatarSaveResult *result = [self storeImageData:data at:[[self iconDirectory] URLByAppendingPathComponent:name]];
+    return [self finishSave:result name:name bundle:bundleID title:title];
+}
+
+- (IKAvatarSaveResult *)saveImageData:(NSData *)data forBundle:(NSString *)bundleID title:(NSString *)title {
+    NSString *name = [self iconNameForBundle:bundleID title:title];
+    if (!name) return [IKAvatarSaveResult failure:@"应用或标题无效（标题最多 256 个字符）"];
+    if (!data.length) return [IKAvatarSaveResult failure:@"没有读到图片数据"];
+    if (data.length > IKMaxAvatarSourceBytes) return [IKAvatarSaveResult failure:@"请选择小于等于 16 MB 的图片"];
+    IKAvatarSaveResult *result = [self storeImageData:data at:[[self iconDirectory] URLByAppendingPathComponent:name]];
+    return [self finishSave:result name:name bundle:bundleID title:title];
+}
+
+- (IKAvatarSaveResult *)removeImageForBundle:(NSString *)bundleID title:(NSString *)title {
+    NSString *name = [self iconNameForBundle:bundleID title:title];
+    if (!name) return [IKAvatarSaveResult failure:@"应用或标题无效"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *error = nil;
+    NSURL *file = [[self iconDirectory] URLByAppendingPathComponent:name];
+    if (![fm removeItemAtURL:file error:&error] && error.code != NSFileNoSuchFileError)
+        return [IKAvatarSaveResult failure:[NSString stringWithFormat:@"移除失败：%@（%@）", IKErrorText(error), file.path]];
+    // 微信的旧绑定一起移除，否则查的时候又回退到它
+    if (IKNormalizedTitle(title).length && [bundleID.lowercaseString isEqualToString:@"com.tencent.xin"]) {
+        NSURL *legacy = [self fileForTitle:title];
+        if (legacy) [fm removeItemAtURL:legacy error:nil];
+    }
+    NSString *warning = [self updateIndexName:name entry:nil];
+    return [IKAvatarSaveResult saved:YES message:warning detail:nil];
+}
+
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)bindings {
+    NSMutableArray *rows = [NSMutableArray array];
+    NSURL *folder = [self iconDirectory];
+    [[self readIndex] enumerateKeysAndObjectsUsingBlock:^(id name, id entry, BOOL *stop) {
+        if (![name isKindOfClass:NSString.class] || ![entry isKindOfClass:NSDictionary.class]) return;
+        NSString *bundleID = entry[@"bundleID"], *title = entry[@"title"];
+        if (![bundleID isKindOfClass:NSString.class] || !bundleID.length) return;
+        NSString *path = [folder URLByAppendingPathComponent:name].path;
+        if (![NSFileManager.defaultManager isReadableFileAtPath:path]) return;
+        [rows addObject:@{@"bundleID": bundleID, @"title": [title isKindOfClass:NSString.class] ? title : @"", @"path": path}];
+    }];
+    [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSComparisonResult first = [a[@"bundleID"] compare:b[@"bundleID"]];
+        return first != NSOrderedSame ? first : [a[@"title"] localizedCompare:b[@"title"]];
+    }];
+    return rows;
 }
 @end

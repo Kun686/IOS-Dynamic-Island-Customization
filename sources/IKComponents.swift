@@ -1,5 +1,359 @@
 import SwiftUI
 
+// 设置界面用系统的 Form / List、系统字体和语义颜色，跟随系统的浅色 / 深色。
+// 这个文件里是各页共用的部件：操作按钮的样式、岛的预览（深色舞台）、流光描边和呼吸背光、几种设置行
+
+// MARK: - 操作按钮
+
+// 操作按钮的样式：圆角矩形底色 + 清晰的文字，一眼看得出能点。
+// 按下：缩到 0.96（偏硬的弹簧）并出现较深的内阴影；松开：用阻尼较小的弹簧回弹，会略微超过 1 再回到 1。
+// 主要（强调色实底）/ 次要（系统灰底）/ 破坏性（红）三种外观
+@available(iOS 16.0, *)
+struct IKPressButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, destructive }
+    var kind: Kind = .secondary
+    var compact = false   // 紧凑：不撑满整行，用在行尾的小按钮（复制、删除）
+    var tick = 0          // 动作每触发一次加一（由 IKActionButton 传进来），用来给轻点补一次按压反馈
+
+    func makeBody(configuration: Configuration) -> some View {
+        IKPressButtonBody(configuration: configuration, kind: kind, compact: compact, tick: tick)
+    }
+}
+
+@available(iOS 16.0, *)
+private struct IKPressButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: IKPressButtonStyle.Kind
+    let compact: Bool
+    let tick: Int
+
+    @EnvironmentObject private var store: Store
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+    @State private var pressedAt = Date.distantPast
+    @State private var longReleaseAt = Date.distantPast
+
+    // 压下：偏硬、基本不回弹。松开：阻尼比 0.42，从 0.96 回到 1 时会冲过头约 1%
+    private static let pressSpring = Animation.spring(response: 0.16, dampingFraction: 0.86)
+    private static let releaseSpring = Animation.spring(response: 0.34, dampingFraction: 0.42)
+
+    private var fill: Color {
+        switch kind {
+        case .primary: return Color(hex: store.s.accent)
+        case .secondary: return Color(UIColor.secondarySystemFill)
+        case .destructive: return Color.red.opacity(scheme == .dark ? 0.24 : 0.14)
+        }
+    }
+
+    private var text: Color {
+        switch kind {
+        case .primary: return Color(hex: store.s.accent).ikOnColor
+        case .secondary: return .primary
+        case .destructive: return .red
+        }
+    }
+
+    var body: some View {
+        let pressed = configuration.isPressed || pulse
+        let shape = RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
+        configuration.label
+            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundColor(text)
+            .padding(.horizontal, compact ? 12 : 14)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 34 : 46)
+            .background {
+                shape.fill(fill)
+                // 内阴影单独一层，按下时淡入：上边缘压暗，看起来是陷下去的
+                shape.fill(fill.shadow(.inner(color: .black.opacity(scheme == .dark ? 0.75 : 0.42), radius: 5, x: 0, y: 3)))
+                    .opacity(pressed ? 1 : 0)
+            }
+            .opacity(isEnabled ? 1 : 0.4)
+            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
+            .animation(pressed ? Self.pressSpring : Self.releaseSpring, value: pressed)
+            .padding(.vertical, compact ? 5 : 0)
+            .contentShape(Rectangle())
+            .onChange(of: configuration.isPressed) { down in
+                if down { pressedAt = Date() }
+                else if Date().timeIntervalSince(pressedAt) > 0.12 { longReleaseAt = Date() }
+            }
+            .onChange(of: tick) { _ in
+                // 列表里的触摸有延迟，轻点时 isPressed 往往一闪而过，看不出按压。
+                // 这种情况补一次完整的“压下 → 回弹”；已经按住、看到过压下的（刚刚才松手）不再补
+                DispatchQueue.main.async {
+                    guard Date().timeIntervalSince(longReleaseAt) > 0.3 else { return }
+                    pulse = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { pulse = false }
+                }
+            }
+    }
+}
+
+// 用上面样式的操作按钮：“全部启用”“回到正中”“从相册选择”这类
+@available(iOS 16.0, *)
+struct IKActionButton: View {
+    var title: String
+    var systemImage: String?
+    var kind: IKPressButtonStyle.Kind
+    var compact: Bool
+    var action: () -> Void
+
+    @State private var tick = 0
+
+    init(_ title: String, systemImage: String? = nil, kind: IKPressButtonStyle.Kind = .secondary,
+         compact: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.kind = kind
+        self.compact = compact
+        self.action = action
+    }
+
+    var body: some View {
+        Button {
+            tick += 1
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                if let systemImage = systemImage {
+                    Image(systemName: systemImage).accessibilityHidden(true)
+                }
+                Text(title)
+            }
+        }
+        .buttonStyle(IKPressButtonStyle(kind: kind, compact: compact, tick: tick))
+    }
+}
+
+// 一行里并排几个可点的小块（流光预设的色块）用的样式：按下时缩一点
+@available(iOS 16.0, *)
+struct IKSwatchButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+// MARK: - 设置行
+
+// 首页列表里的图标：和系统设置一样，彩色圆角方块里一个白色的 SF Symbol
+@available(iOS 16.0, *)
+struct IKSettingsIcon: View {
+    var systemName: String
+    var color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(.white)
+            .frame(width: 29, height: 29)
+            .background(color, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+// 应用图标（或自定义的通知图标）。没有图时用系统灰底占位
+@available(iOS 16.0, *)
+struct IKAppIcon: View {
+    var image: UIImage?
+    var size: CGFloat
+    var round = false   // 会话头像显示成圆的
+
+    var body: some View {
+        Group {
+            if let image = image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Color(UIColor.tertiarySystemFill)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: round ? size / 2 : size * 0.225, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+// 带标题和当前数值的滑块
+@available(iOS 16.0, *)
+struct SliderRow: View {
+    var title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var step: Double
+    var format = "%.0f"
+    var unit = ""
+
+    var body: some View {
+        let shown = String(format: format, value) + unit
+        VStack(alignment: .leading, spacing: 2) {
+            LabeledContent(title) { Text(shown).monospacedDigit() }
+            Slider(value: $value, in: range, step: step) { Text(title) }
+                .accessibilityValue(shown)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// 颜色来源：强调色 / 跟随封面 / 自定义（自定义时多出一行取色器）。allowsDefault 时多一个“默认”（白色）
+@available(iOS 16.0, *)
+struct ColorModeRow: View {
+    var title: String
+    @Binding var mode: Int
+    @Binding var hex: String
+    var allowsDefault = false
+
+    var body: some View {
+        Picker(title, selection: $mode) {
+            if allowsDefault { Text("默认（白色）").tag(3) }
+            Text("强调色").tag(0)
+            Text("跟随封面").tag(1)
+            Text("自定义").tag(2)
+        }
+        .pickerStyle(.menu)
+        if mode == 2 {
+            ColorPicker("自定义\(title)", selection: Binding(
+                get: { Color(hex: hex) },
+                set: { hex = $0.hexString }), supportsOpacity: false)
+        }
+    }
+}
+
+// MARK: - 流光描边与呼吸背光
+
+// 流光描边：渐变沿边缘旋转，seconds 秒转一圈
+@available(iOS 16.0, *)
+struct IKGlowBorder<S: InsettableShape>: View {
+    var colors: [Color]
+    var seconds: Double
+    var shape: S
+    var lineWidth: CGFloat = 2
+
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let turn = (t / max(seconds, 0.5)).truncatingRemainder(dividingBy: 1)
+            // 首尾接上同一个颜色，转起来没有接缝
+            shape.strokeBorder(
+                AngularGradient(colors: colors + colors.prefix(1), center: .center, angle: .degrees(turn * 360)),
+                lineWidth: lineWidth)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+// 呼吸背光：胶囊下沿一团模糊的同色光，透明度和模糊程度一呼一吸（约 3.2 秒一次），颜色跟着描边一起转
+@available(iOS 16.0, *)
+struct IKGlowBacklight: View {
+    var colors: [Color]
+    var seconds: Double
+
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let turn = (t / max(seconds, 0.5)).truncatingRemainder(dividingBy: 1)
+            let breath = 0.5 + 0.5 * sin(t * 2 * Double.pi / 3.2)
+            GeometryReader { geo in
+                Capsule()
+                    .fill(AngularGradient(colors: colors + colors.prefix(1), center: .center, angle: .degrees(turn * 360)))
+                    .frame(width: geo.size.width * 0.86, height: max(16, geo.size.height * 0.62))
+                    .blur(radius: 9 + 5 * breath)
+                    .opacity(0.35 + 0.6 * breath)
+                    // 中心压在胶囊下沿：上半截被胶囊挡住，光从底下漫出来
+                    .position(x: geo.size.width / 2, y: geo.size.height - 3)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+@available(iOS 16.0, *)
+struct IKGlowModifier<S: InsettableShape>: ViewModifier {
+    var s: Settings
+    var shape: S
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if s.glowBacklight { IKGlowBacklight(colors: s.glowColors, seconds: s.glowSeconds) }
+            }
+            .overlay {
+                if s.glowBorder { IKGlowBorder(colors: s.glowColors, seconds: s.glowSeconds, shape: shape) }
+            }
+    }
+}
+
+@available(iOS 16.0, *)
+extension View {
+    // 给预览里的胶囊加上流光描边和呼吸背光（各自的开关打开时才画）。shape 要和胶囊自己的外形一致
+    func ikGlow<S: InsettableShape>(_ s: Settings, shape: S) -> some View {
+        modifier(IKGlowModifier(s: s, shape: shape))
+    }
+
+    // 岛的预览舞台：占满一整行，深色底
+    func ikStageRow() -> some View {
+        frame(maxWidth: .infinity)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.ikStage)
+            .listRowSeparator(.hidden)
+    }
+}
+
+// 流光预设：一排带渐变色的小色块，选中的有勾和描边
+@available(iOS 16.0, *)
+struct IKGlowPresetPicker: View {
+    @Binding var selection: Int
+    var accent: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(IKGlowPreset.all) { preset in
+                let on = preset.id == selection
+                let colors = preset.colors(accent: accent)
+                Button {
+                    selection = preset.id
+                } label: {
+                    VStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(AngularGradient(colors: colors + colors.prefix(1), center: .center))
+                            .frame(width: 34, height: 34)
+                            .overlay {
+                                if on {
+                                    Image(systemName: "checkmark")
+                                        .font(.footnote.weight(.bold))
+                                        .foregroundColor(.white)
+                                        .shadow(color: .black.opacity(0.7), radius: 1.5)
+                                }
+                            }
+                            .padding(4)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2))
+                        Text(preset.name)
+                            .font(.caption2)
+                            .foregroundColor(on ? .primary : .secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(IKSwatchButtonStyle())
+                .accessibilityLabel(preset.name)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - 岛的预览
+
 // 旋转的唱片占位。真机上岛里显示的是实际专辑封面
 @available(iOS 16.0, *)
 struct Disc: View {
@@ -30,61 +384,9 @@ struct Disc: View {
     }
 }
 
-// 分段选择
-@available(iOS 16.0, *)
-struct Segmented<T: Hashable>: View {
-    @Binding var value: T
-    var options: [(T, String)]
-    var accent: Color
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(options.indices, id: \.self) { i in
-                let opt = options[i]
-                let on = (opt.0 == value)
-                Button {
-                    value = opt.0
-                } label: {
-                    Text(opt.1)
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(on ? accent : Color.clear)
-                        .foregroundColor(on ? .ikGround : Color(hex: "C9C9D1"))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .background(Color.ikGround)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-@available(iOS 16.0, *)
-struct Card<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) { content }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.ikCard)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-}
-
-@available(iOS 16.0, *)
-struct Caption: View {
-    var text: String
-    init(_ text: String) { self.text = text }
-    var body: some View {
-        Text(text).font(.system(size: 13)).foregroundColor(.ikMuted)
-    }
-}
-
-// 岛的预览
 enum PreviewMode: Hashable { case idle, music, notif }
 
+// 岛的预览。画在深色舞台上（调用处加 ikStageRow），里面的颜色都是岛自己的颜色，不跟随系统外观
 @available(iOS 16.0, *)
 struct IslandPreview: View {
     var mode: PreviewMode
@@ -92,6 +394,7 @@ struct IslandPreview: View {
 
     var body: some View {
         let accent = Color(hex: s.accent)
+        let pill = RoundedRectangle(cornerRadius: 36, style: .continuous)
         VStack(spacing: 10) {
             switch mode {
             case .idle:
@@ -108,7 +411,8 @@ struct IslandPreview: View {
                     .frame(maxWidth: s.placement == 1 ? 240 : 88)
                     .frame(height: 38)
                     .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+                    .clipShape(pill)
+                    .ikGlow(s, shape: pill)
                 } else if s.defaultMusicView == 2 {
                     HangCapsulePreview(s: s, accent: accent)
                 } else {
@@ -126,16 +430,19 @@ struct IslandPreview: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 14)
-                    .frame(width: 320, height: 76)
+                    .frame(maxWidth: 320)
+                    .frame(height: 76)
                     .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+                    .clipShape(pill)
+                    .ikGlow(s, shape: pill)
                 } else {
                     Capsule().fill(Color.black).frame(width: 126, height: 37)
-                    Caption("已关闭，通知仍走系统横幅")
+                    Text("已关闭，通知仍走系统横幅").font(.footnote).foregroundColor(Color.white.opacity(0.6))
                 }
             }
         }
         .frame(height: 96)
+        .padding(.horizontal, 12)
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: mode)
     }
 }
@@ -164,6 +471,7 @@ struct LyricCapsulePreview: View {
             : [(Self.sample, lyricSize, .bold)]
         let custom = s.lyricAlignment == 3
         let disc: CGFloat = two ? 54 : 38
+        let pill = RoundedRectangle(cornerRadius: 36, style: .continuous)
         GeometryReader { geo in
             let W = geo.size.width, H = geo.size.height
             let areaX = 12 + disc + 12, areaW = max(0, W - areaX - 16)
@@ -202,7 +510,8 @@ struct LyricCapsulePreview: View {
         .frame(maxWidth: 320)
         .frame(height: two ? 76 : 58)
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+        .clipShape(pill)
+        .ikGlow(s, shape: pill)
         .accessibilityHidden(true)
     }
 }
@@ -251,6 +560,7 @@ struct HangCapsulePreview: View {
         }
         .background(Color.black)
         .clipShape(Capsule())
+        .ikGlow(s, shape: Capsule())
         .accessibilityHidden(true)
     }
 }
@@ -280,55 +590,8 @@ struct LyricSample: View {
     }
 }
 
-// 颜色来源：强调色 / 跟随封面 / 自定义（自定义时出现取色器）。allowsDefault 时多一个“默认”（白色）
-@available(iOS 16.0, *)
-struct ColorModeRow: View {
-    var title: String
-    @Binding var mode: Int
-    @Binding var hex: String
-    var accent: Color
-    var allowsDefault = false
-
-    var body: some View {
-        let base: [(Int, String)] = [(0, "强调色"), (1, "跟随封面"), (2, "自定义")]
-        VStack(alignment: .leading, spacing: 8) {
-            Caption(title)
-            Segmented(value: $mode, options: allowsDefault ? [(3, "默认")] + base : base, accent: accent)
-            if mode == 2 {
-                ColorPicker("选择颜色", selection: Binding(
-                    get: { Color(hex: hex) },
-                    set: { hex = $0.hexString }), supportsOpacity: false)
-                    .font(.system(size: 15))
-                    .frame(minHeight: 44)
-            }
-        }
-    }
-}
-
-// 带标题和当前数值的滑块
-@available(iOS 16.0, *)
-struct SliderRow: View {
-    var title: String
-    @Binding var value: Double
-    var range: ClosedRange<Double>
-    var step: Double
-    var format = "%.0f"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Caption(title)
-                Spacer()
-                Text(String(format: format, value)).font(.system(size: 13)).monospacedDigit()
-            }
-            Slider(value: $value, in: range, step: step) { Text(title) }
-                .frame(minHeight: 44)
-        }
-    }
-}
-
 // 过渡动画的演示：一个模拟的系统岛，下面的胶囊按所选风格出现、停留、收起、再出现。
-// trigger 每变一次就从头播一遍
+// trigger 每变一次就从头播一遍。同样画在深色舞台上（调用处加 ikStageRow）
 @available(iOS 16.0, *)
 struct TransitionStage: View {
     var style: Int
@@ -397,8 +660,6 @@ struct TransitionStage: View {
         .frame(maxWidth: .infinity)
         .frame(height: 112, alignment: .top)
         .padding(.top, 10)
-        .background(Color.ikStage)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .task(id: trigger) {
             guard trigger != 0 else { return }
             play()

@@ -134,7 +134,13 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.musicStyle     = style >= 0 && style <= 2 ? style : 0;
     self.defaultCompact = (self.musicStyle == 1);
     self.recordIndicator = b(@"recordIndicator", YES);
-    self.netLyrics      = b(@"netLyrics", YES);
+    self.netLyrics      = b(@"netLyrics", NO);
+    self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);
+    self.glowBorder     = b(@"glowBorder", NO);
+    self.glowBacklight  = b(@"glowBacklight", NO);
+    NSInteger preset = (NSInteger)n(@"glowPreset", 0);
+    self.glowPreset     = preset >= 0 && preset <= 5 ? preset : 0;
+    self.glowSeconds    = clamp(n(@"glowSeconds", 5), 2, 12);
     self.spinSeconds    = MAX(1.0, n(@"spinSeconds", 8));
     self.notifDuration  = MAX(1.0, n(@"notifDuration", 5));
     // 岛的位置和大小：plist 里写了就用写的，否则按机型识别

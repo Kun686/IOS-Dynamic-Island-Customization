@@ -315,6 +315,43 @@ static void testAvatarFormats(NSString *root) {
     check(rRemove.saved && rRemoveAgain.saved && ![avatars imageForTitle:title], "removing twice is fine");
 }
 
+// 0.6.8：任何应用的自定义图标（应用级）和会话头像（按标题），以及清单
+static void testAppIcons(NSString *root) {
+    NSString *base = [root stringByAppendingPathComponent:@"icons"];
+    IKLocalAvatar *avatars = [[IKLocalAvatar alloc] initWithDirectory:[NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"WeChatAvatars"]]];
+    CGImageRef picture = avatarFixture(120, 90, 8, 0);
+    NSData *png = avatarEncode(picture, @"public.png", 1);
+    CGImageRelease(picture);
+    NSString *app = @"com.example.Chat", *wechat = @"com.tencent.xin";
+    check(![avatars imageForBundle:app title:nil] && avatars.bindings.count == 0, "no icon before binding");
+    IKAvatarSaveResult *icon = [avatars saveImageData:png forBundle:app title:nil];
+    NSURL *iconFile = [avatars imageForBundle:app title:nil];
+    check(icon.saved && iconFile && [iconFile.path containsString:@"/NotifIcons/"], "app-level icon is stored in NotifIcons");
+    check(![avatars imageForBundle:app title:@"小明"], "an app icon does not answer a conversation lookup");
+    IKAvatarSaveResult *talk = [avatars saveImageData:png forBundle:app title:@" 小明 "];
+    NSURL *talkFile = [avatars imageForBundle:app title:@"小明"];
+    check(talk.saved && talkFile && ![talkFile isEqual:iconFile], "conversation avatar is separate and title is trimmed");
+    check([[avatars imageForBundle:@"COM.EXAMPLE.CHAT" title:@"小明"] isEqual:talkFile], "bundle id compares case-insensitively");
+    check(![avatars imageForBundle:@"com.example.Other" title:@"小明"], "bindings do not leak across apps");
+    NSArray<NSDictionary *> *rows = avatars.bindings;
+    check(rows.count == 2 && [rows[0][@"title"] isEqual:@""] && [rows[1][@"title"] isEqual:@"小明"] &&
+          [rows[0][@"bundleID"] isEqual:app] && [rows[1][@"path"] isEqual:talkFile.path], "bindings list app icon first, then conversations");
+    // 微信的旧绑定（只按标题）仍然认；新绑定优先；移除时两处一起清
+    check([avatars setImageData:png forTitle:@"老朋友"] == nil && [[avatars imageForBundle:wechat title:@"老朋友"].path containsString:@"/WeChatAvatars/"],
+          "legacy WeChat title binding still answers");
+    check(![avatars imageForBundle:app title:@"老朋友"], "legacy fallback is WeChat only");
+    IKAvatarSaveResult *renew = [avatars saveImageData:png forBundle:wechat title:@"老朋友"];
+    check(renew.saved && [[avatars imageForBundle:wechat title:@"老朋友"].path containsString:@"/NotifIcons/"], "new binding wins over the legacy file");
+    IKAvatarSaveResult *gone = [avatars removeImageForBundle:wechat title:@"老朋友"];
+    check(gone.saved && ![avatars imageForBundle:wechat title:@"老朋友"] && ![avatars imageForTitle:@"老朋友"], "removing clears new and legacy files");
+    check([avatars removeImageForBundle:app title:nil].saved && ![avatars imageForBundle:app title:nil] && avatars.bindings.count == 1,
+          "removing the app icon keeps the conversation avatar");
+    check(![avatars saveImageData:png forBundle:@"" title:nil].saved &&
+          ![avatars saveImageData:[@"x" dataUsingEncoding:NSUTF8StringEncoding] forBundle:app title:nil].saved, "invalid app or image is refused");
+    NSString *longTitle = [@"" stringByPaddingToLength:300 withString:@"长" startingAtIndex:0];
+    check(![avatars saveImageData:png forBundle:app title:longTitle].saved, "titles above 256 characters are refused");
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
     store = [@(argv[1]) stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -482,6 +519,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
           "an unwritable data directory names the failing step and path");
     chmod(lockedRoot.fileSystemRepresentation, 0755);
     testAvatarFormats(store);
+    testAppIcons(store);
     if (![NSFileManager.defaultManager removeItemAtPath:store error:nil]) return 2;
     printf("HUD and settings: %d checks passed\n",count);
     return 0;

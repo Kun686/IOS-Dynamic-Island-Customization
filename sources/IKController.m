@@ -3,6 +3,7 @@
 #import "IKPrefs.h"
 #import "IKMusicCenter.h"
 #import "IKNotificationSource.h"
+#import <objc/message.h>
 
 #pragma mark - 系统岛的实际位置
 
@@ -79,7 +80,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 #pragma mark - 控制器
 
-@interface IKController ()
+@interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
@@ -92,7 +93,12 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic, copy) NSString *notifTitle;
 @property (nonatomic, copy) NSString *notifMessage;
 
-@property (nonatomic) BOOL userCollapsed;               // 用户点了一下，把歌词态收成紧凑态
+// 放歌时此刻用哪种样式（和 IKPrefs.musicStyle 同一套取值：0 歌词态、2 悬挂歌词、1 紧凑态）。
+// 点按按 歌词态 → 悬挂歌词 → 紧凑态 循环，长按反向；默认样式改了就重置成默认样式
+@property (nonatomic) NSInteger currentStyle;
+// 录屏时点一下岛：在这个时刻之前把位置让给系统岛，好让用户点系统自己的录屏指示去停止录屏
+@property (nonatomic) CFAbsoluteTime yieldUntil;
+@property (nonatomic) BOOL touchPassthrough;
 @property (nonatomic) CFAbsoluteTime pauseGraceUntil;   // 暂停后再显示几秒
 @property (nonatomic) CFAbsoluteTime pausedAt;          // 暂停的时刻，没在暂停时为 0。暂停期间歌词的进度不往前走
 @property (nonatomic) BOOL wasPlaying;
@@ -105,7 +111,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic, strong) UIImage *colorSourceImage; // 已经取过主色的封面
 @property (nonatomic, strong) UIColor *artworkColor;
 @property (nonatomic) IKState shownState;
-@property (nonatomic) NSInteger configuredStyle;        // 上次按哪种默认播放样式重置过 userCollapsed
+@property (nonatomic) NSInteger configuredStyle;        // 上次按哪种默认播放样式重置过 currentStyle
 
 // 录屏：UIScreen.captured 变化时提示，录屏期间在岛上显示红点和时长
 @property (nonatomic) BOOL screenRecording;
@@ -165,6 +171,13 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     [tap requireGestureRecognizerToFail:longPress];
     [self.island addGestureRecognizer:tap];
     [self.island addGestureRecognizer:longPress];
+    // 只用来跟踪“手指按下 / 抬起”，给按压反馈；和上面两个手势同时识别，互不影响
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pressChanged:)];
+    press.minimumPressDuration = 0;
+    press.allowableMovement = 60;
+    press.cancelsTouchesInView = NO;
+    press.delegate = self;
+    [self.island addGestureRecognizer:press];
 
     self.miniHolder = [UIView new];
     self.miniHolder.backgroundColor = [UIColor blackColor];
@@ -411,24 +424,76 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
             if ([workspace respondsToSelector:open]) [workspace performSelector:open withObject:bid];
 #pragma clang diagnostic pop
         }
+    } else if (self.shownState == IKStateRecord) {
+        // 只有录屏提示时点一下：让开，露出系统岛自己的录屏指示
+        [self yieldToSystemIsland:@"tap"];
     } else {
-        self.userCollapsed = !self.userCollapsed;
-        [self update];
+        [self cycleStyle:+1];
     }
+}
+
+- (void)pressChanged:(UILongPressGestureRecognizer *)gesture {
+    self.island.pressed = (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+// 样式循环的顺序：歌词态 → 悬挂歌词 → 紧凑态（取值见 currentStyle）
+- (void)cycleStyle:(NSInteger)step {
+    NSArray<NSNumber *> *order = @[@0, @2, @1];
+    NSUInteger at = [order indexOfObject:@(self.currentStyle)];
+    if (at == NSNotFound) at = 0;
+    NSInteger next = ((NSInteger)at + step) % (NSInteger)order.count;
+    if (next < 0) next += order.count;
+    self.currentStyle = order[next].integerValue;
+    [self update];
+}
+
+static NSString *IKStyleName(NSInteger style) {
+    return style == 1 ? @"compact" : (style == 2 ? @"hang" : @"lyric");
+}
+
+// 我们的窗口盖在系统岛上面，点不到系统岛。录屏时用户要点系统自己的录屏指示才能停止，
+// 所以让开几秒（胶囊缩回开孔）；系统岛被点开（展开）期间本来就会一直让着，见 update 里的 expanded
+- (void)yieldToSystemIsland:(NSString *)reason {
+    self.yieldUntil = CFAbsoluteTimeGetCurrent() + 6;
+    [IKPrefs log:[NSString stringWithFormat:@"record yield reason=%@", reason]];
+    [self update];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self update];
+    });
+}
+
+// 只显示录屏提示时，让整个悬浮窗不参与系统的触摸命中：点在胶囊上的那一下会直接落到下面的系统岛，
+// 系统自己弹出“停止录屏”；我们仍然能从全局触摸回调里收到这一下，用来让开。
+// CALayer 的 allowsHitTesting 是私有属性（UIWindow 的 _ignoresHitTest 用的就是它），没有这个方法时什么也不做
+- (void)setTouchPassthrough:(BOOL)touchPassthrough {
+    if (_touchPassthrough == touchPassthrough) return;
+    _touchPassthrough = touchPassthrough;
+    CALayer *layer = self.container.window.layer;
+    SEL setter = NSSelectorFromString(@"setAllowsHitTesting:");
+    BOOL supported = layer && [layer respondsToSelector:setter];
+    if (supported) ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, setter, !touchPassthrough);
+    [IKPrefs log:[NSString stringWithFormat:@"touch passthrough=%d supported=%d", touchPassthrough, supported]];
 }
 
 - (void)longPressed:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
 
+    BOOL music = self.shownState == IKStateLyric || self.shownState == IKStateLyricHang || self.shownState == IKStateMusicCompact;
     if (self.notifActive) {
         [self dismissNotification];
         [IKPrefs log:@"interaction longPress dismissNotification"];
-    } else if (self.shownState == IKStateLyric || self.shownState == IKStateLyricHang || self.shownState == IKStateMusicCompact) {
-        self.userCollapsed = !self.userCollapsed;
-        [self update];
+    } else if (self.shownState == IKStateRecord || (music && self.screenRecording && [IKPrefs shared].recordIndicator)) {
+        // 录屏期间长按：让开，好去点系统的录屏指示（放歌时点按仍然是切换样式）
+        [self yieldToSystemIsland:@"longPress"];
+    } else if (music) {
+        [self cycleStyle:-1];
         [self.island playInteractionPulse];
-        [IKPrefs log:[NSString stringWithFormat:@"interaction longPress state=%@",
-                      self.userCollapsed ? @"compact" : ([IKPrefs shared].musicStyle == 2 ? @"hang" : @"lyric")]];
+        [IKPrefs log:[NSString stringWithFormat:@"interaction longPress state=%@", IKStyleName(self.currentStyle)]];
         UIImpactFeedbackGenerator *feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
         [feedback prepare];
         [feedback impactOccurred];
@@ -607,8 +672,9 @@ typedef struct {
     CGRect base = [self coverBaseRect];
     CGFloat w = base.size.width, h = base.size.height;
     switch (state) {
-        case IKStateMusicCompact:
-        case IKStateRecord:       w = base.size.width + 2 * p.coverCompactSide; break;
+        case IKStateMusicCompact: w = base.size.width + 2 * p.coverCompactSide; break;
+        // 录屏提示比紧凑态每边再宽 12：真机截图里时长的第一位数字贴着开孔右侧被挡住了一半，让它离开孔远一点
+        case IKStateRecord:       w = base.size.width + 2 * (p.coverCompactSide + 12); break;
         // 悬挂歌词：比紧凑态只高出开孔下面那一行字
         // 高度按开孔下沿算：开孔下面留 18.5 放一行小字（默认参数下比紧凑态高约 17）
         case IKStateLyricHang:
@@ -675,7 +741,11 @@ static const UIViewAnimationOptions IKAnimOptions =
     NSUInteger token = ++self.transitionToken;
     IKIslandView *island = self.island;
     [island beginFollowingShell];
+    BOOL becomesNotif = (state == IKStateNotif && island.state != IKStateNotif);
     island.state = state;
+    // 通知的入场只播一遍，而且和胶囊弹出同时开始：图标从小弹到位、文字依次上滑。
+    // 以前内容先整个淡入，等胶囊停稳又把图标从小到大弹一次，看起来是“先放大好了，又弹一下”
+    if (becomesNotif) [island playNotifEntranceAfter:contentDelay];
     [UIView animateWithDuration:(contentDelay > 0 ? 0.2 : 0.16) delay:contentDelay options:IKAnimOptions
                      animations:^{ island.contentAlpha = 1; } completion:nil];
     [UIView animateWithDuration:duration delay:0 usingSpringWithDamping:damping initialSpringVelocity:velocity
@@ -696,7 +766,6 @@ static const UIViewAnimationOptions IKAnimOptions =
             [island setNeedsLayout];
             [island layoutIfNeeded];
         }];
-        if (state == IKStateNotif) [island playNotifEntrance];
     });
 }
 
@@ -873,6 +942,32 @@ static void IKSpringForStyle(NSInteger style, NSTimeInterval *duration, CGFloat 
 
 #pragma mark 状态
 
+static UIColor *IKHex(unsigned int v) {
+    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
+}
+
+// 流光描边和背光的预设颜色（和设置页 IKStore.swift 里的顺序一致）。5 是跟随封面：封面主色加上它的两个邻近色
+- (NSArray<UIColor *> *)glowColorsForPreset:(NSInteger)preset {
+    switch (preset) {
+        case 1: return @[IKHex(0x00F0FF), IKHex(0xFF2BD1), IKHex(0xFFE600)];
+        case 2: return @[IKHex(0xFFB347), IKHex(0xFF5E62), IKHex(0xC850C0)];
+        case 3: return @[IKHex(0xFFFFFF), IKHex(0x7FDBFF), IKHex(0x3A7BFF)];
+        case 4: return @[IKHex(0xFF3B30), IKHex(0xFF9500), IKHex(0xFFCC00), IKHex(0x34C759), IKHex(0x5AC8FA), IKHex(0xAF52DE)];
+        case 5: {
+            UIColor *base = self.artworkColor ?: [IKPrefs shared].accent;
+            CGFloat h = 0, sat = 0, b = 0, a = 0;
+            if (![base getHue:&h saturation:&sat brightness:&b alpha:&a]) return @[base, [UIColor whiteColor], base];
+            UIColor *(^shift)(CGFloat) = ^UIColor *(CGFloat d) {
+                CGFloat hue = h + d;
+                hue -= floor(hue);
+                return [UIColor colorWithHue:hue saturation:MAX(0.35, sat) brightness:MAX(0.9, b) alpha:1];
+            };
+            return @[base, shift(0.08), [UIColor colorWithHue:h saturation:sat * 0.35 brightness:1 alpha:1], shift(-0.08)];
+        }
+        default: return @[IKHex(0x35F2C5), IKHex(0x4AA8FF), IKHex(0xB36BFF), IKHex(0xFF6BD6)];
+    }
+}
+
 // 内容的大类：音乐（紧凑、歌词、悬挂歌词）、通知、录屏。换大类时旧内容淡出、胶囊收一下再弹出
 static NSInteger IKStateKind(IKState state) {
     switch (state) {
@@ -890,21 +985,23 @@ static NSInteger IKStateKind(IKState state) {
     // 默认播放样式变了：紧凑态默认收起，歌词态和悬挂歌词默认展开
     if (self.configuredStyle != p.musicStyle) {
         self.configuredStyle = p.musicStyle;
-        self.userCollapsed = (p.musicStyle == 1);
+        self.currentStyle = p.musicStyle;
     }
     // 系统岛展开时（长按、来电等）让开：那时用户要看、要点的是系统岛
-    BOOL usable = p.enabled && !self.suspended && [self isPortrait] && ![self systemIslandState].expanded;
+    BOOL usable = p.enabled && !self.suspended && [self isPortrait] && ![self systemIslandState].expanded
+        && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
     BOOL demo = usable && self.demoActive && !self.notifActive;
     BOOL recordOn = usable && self.screenRecording && p.recordIndicator;
 
-    IKState expanded = (p.musicStyle == 2) ? IKStateLyricHang : IKStateLyric;
+    IKState styled = self.currentStyle == 1 ? IKStateMusicCompact
+        : (self.currentStyle == 2 ? IKStateLyricHang : IKStateLyric);
     IKState target = IKStateHidden;
     if (usable && self.notifActive) target = IKStateNotif;
     else if (demo) target = IKStateLyric;
     else if (self.demoRetracting) target = IKStateHidden;
-    else if (musicOn) target = (p.lyricEnabled && !self.userCollapsed) ? expanded : IKStateMusicCompact;
+    else if (musicOn) target = p.lyricEnabled ? styled : IKStateMusicCompact;
     else if (recordOn) target = IKStateRecord;
 
     // 换一类内容（音乐 ↔ 通知 ↔ 录屏）：在换文字之前给旧内容拍一张快照淡出，新内容随胶囊变形淡入
@@ -917,6 +1014,14 @@ static NSInteger IKStateKind(IKState state) {
     // 悬挂歌词只有一行：歌词本身，不显示歌名
     self.island.lyricLines = (target == IKStateLyricHang) ? 1 : p.lyricLines;
     self.island.recording = recordOn;
+    // 只剩录屏提示时让点击直接落到系统岛（见 setTouchPassthrough:）；其他状态照常由胶囊接住
+    self.touchPassthrough = (target == IKStateRecord);
+    // 悬挂歌词里的封面：开着“封面转动”就是会转的圆形唱片，关掉才是不转的方形专辑图
+    self.island.hangSquareCover = !p.spinEnabled;
+    self.island.glowColors = [self glowColorsForPreset:p.glowPreset];
+    self.island.glowSeconds = p.glowSeconds;
+    self.island.glowBorder = p.glowBorder;
+    self.island.glowBacklight = p.glowBacklight;
     self.island.lyricAlignment = p.lyricAlignment;
     self.island.lyricOffsetX = p.lyricOffsetX;
     self.island.lyricOffsetY = p.lyricOffsetY;
@@ -940,7 +1045,7 @@ static NSInteger IKStateKind(IKState state) {
     self.island.lyricFontSize = p.lyricFontSize;
 
     BOOL playing = m.isPlaying || (demo && !musicOn);
-    BOOL spin = p.spinEnabled && (playing || !p.pauseStopsSpin) && target != IKStateLyricHang;
+    BOOL spin = p.spinEnabled && (playing || !p.pauseStopsSpin);
     [self.island.cover setSpinning:spin period:p.spinSeconds];
     [self.miniCover setSpinning:spin period:p.spinSeconds];
     [self.island setBarsAnimating:playing];

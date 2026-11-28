@@ -29,7 +29,13 @@ struct Settings {
     var lyricOffsetY = 0.0     // 自定义：上下偏移，正数向下
     var defaultMusicView = 0   // 0 歌词态 / 1 紧凑态 / 2 悬挂歌词
     var recordIndicator = true // 录屏时在岛上提示
-    var netLyrics = true       // 联网匹配逐句歌词时间轴
+    var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
+    var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
+    var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
+    var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
+    var glowBacklight = false  // 呼吸背光：胶囊下方一团模糊的同色光，一呼一吸
+    var glowPreset = 0         // 流光颜色预设，见 IKGlowPreset.all（0…5）
+    var glowSeconds = 5.0      // 描边转一圈用时，2…12 秒
     var notifDefaultsApplied = false // “通知应用默认全部打开”是否已经做过（只做一次，之后尊重用户的选择）
     var spinSeconds = 8.0
     var notifDuration = 5.0
@@ -55,6 +61,12 @@ struct Settings {
         if let style = d["defaultMusicView"] as? Int, (0...2).contains(style) { defaultMusicView = style }
         recordIndicator = d["recordIndicator"] as? Bool ?? recordIndicator
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
+        netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
+        wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
+        glowBorder = d["glowBorder"] as? Bool ?? glowBorder
+        glowBacklight = d["glowBacklight"] as? Bool ?? glowBacklight
+        if let preset = d["glowPreset"] as? Int, IKGlowPreset.all.indices.contains(preset) { glowPreset = preset }
+        glowSeconds = max(2, min(12, d["glowSeconds"] as? Double ?? glowSeconds))
         notifDefaultsApplied = d["notifDefaultsApplied"] as? Bool ?? notifDefaultsApplied
         placement = d["placement"] as? Int ?? placement
         coverExtraWidth = d["coverExtraWidth"] as? Double ?? coverExtraWidth
@@ -95,7 +107,16 @@ struct Settings {
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
             "recordIndicator": recordIndicator, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
+            "glowBorder": glowBorder, "glowBacklight": glowBacklight,
+            "glowPreset": glowPreset, "glowSeconds": glowSeconds,
         ]
+    }
+
+    // 当前流光预设的颜色（设置页预览用）
+    var glowColors: [Color] {
+        let all = IKGlowPreset.all
+        return all[all.indices.contains(glowPreset) ? glowPreset : 0].colors(accent: accent)
     }
 
     // 设置界面里的预览没有专辑封面，“跟随封面”时用强调色代替
@@ -105,6 +126,29 @@ struct Settings {
         case 3: return .white
         default: return Color(hex: accent)
         }
+    }
+}
+
+// 流光描边 / 呼吸背光的颜色预设。悬浮窗用同一组颜色，名字、顺序和色值两边要保持一致
+struct IKGlowPreset: Identifiable {
+    let id: Int
+    let name: String
+    let hex: [String]   // 空数组表示“跟随封面”
+
+    static let all: [IKGlowPreset] = [
+        IKGlowPreset(id: 0, name: "极光", hex: ["#35F2C5", "#4AA8FF", "#B36BFF", "#FF6BD6"]),
+        IKGlowPreset(id: 1, name: "霓虹", hex: ["#00F0FF", "#FF2BD1", "#FFE600"]),
+        IKGlowPreset(id: 2, name: "日落", hex: ["#FFB347", "#FF5E62", "#C850C0"]),
+        IKGlowPreset(id: 3, name: "冰蓝", hex: ["#FFFFFF", "#7FDBFF", "#3A7BFF"]),
+        IKGlowPreset(id: 4, name: "彩虹", hex: ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#5AC8FA", "#AF52DE"]),
+        IKGlowPreset(id: 5, name: "跟随封面", hex: []),
+    ]
+
+    // 设置页里没有专辑封面，“跟随封面”用强调色和它的明暗变化代替
+    func colors(accent: String) -> [Color] {
+        if !hex.isEmpty { return hex.map { Color(hex: $0) } }
+        let base = Color(hex: accent)
+        return [base, base.ikAdjusted(brightness: 1.25, saturation: 0.45), base, base.ikAdjusted(brightness: 0.5)]
     }
 }
 
@@ -129,6 +173,14 @@ final class Store: ObservableObject {
         // 上次如果在校准时被杀掉，描边不能一直留在屏幕上
         if s.calibrateUntil != 0 {
             s.calibrateUntil = 0
+            save()
+        }
+        // 0.6.8：联网匹配逐句歌词改成默认关。旧版本每次保存都会把当时的默认值 true 写进配置文件，
+        // 悬浮进程读到的还是 true，光改默认值对升级上来的用户不起作用。所以升级后第一次打开时关一次并记下来；
+        // 之后用户自己在歌词页打开，就一直保持打开
+        if !s.netLyricsDefaultOffApplied {
+            s.netLyrics = false
+            s.netLyricsDefaultOffApplied = true
             save()
         }
     }
@@ -214,9 +266,24 @@ extension Color {
         let c: (CGFloat) -> Int = { Int((max(0, min(1, $0)) * 255).rounded()) }
         return String(format: "#%02X%02X%02X", c(r), c(g), c(b))
     }
-    static let ikGround = Color(hex: "0B0B0D")
-    static let ikCard = Color(hex: "17171B")
+    // 同一色相的明暗变化：两个参数是乘在原来的亮度、饱和度上的系数
+    func ikAdjusted(brightness: CGFloat, saturation: CGFloat = 1) -> Color {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(self).getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return self }
+        return Color(hue: Double(h), saturation: Double(max(0, min(1, s * saturation))),
+                     brightness: Double(max(0, min(1, b * brightness))))
+    }
+    // 压在这个颜色上的文字用黑还是白：按相对亮度选，亮的底色（默认的青柠色、黄、橙）配黑字，暗的配白字
+    var ikOnColor: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let linear: (CGFloat) -> Double = { v in
+            let c = Double(max(0, min(1, v)))
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        return luminance > 0.3 ? .black : .white
+    }
+    // 岛的预览舞台。界面其余部分跟随系统的浅色 / 深色，只有这块一直是深色：岛本身是黑的，衬在深色上才看得出颜色
     static let ikStage = Color(hex: "1E1E24")
-    static let ikMuted = Color(hex: "A0A0A8")
-    static let ikText = Color(hex: "F2F2F0")
 }

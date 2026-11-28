@@ -211,6 +211,10 @@ int main(void) { @autoreleasepool {
     v.lyricLines = 1;
     v.frame = CGRectMake(0, 0, 262, 56.67);
     v.state = IKStateLyricHang;
+    [v layoutIfNeeded];
+    check(!v.cover.squared && near(v.cover.layer.cornerRadius, 13.5, 0.01),
+          "hang keeps the round spinning disc while cover spinning is on");
+    v.hangSquareCover = YES;   // “封面转动”关掉时才是不转的方形专辑图
     [v setLyric:@"Where am I without you" title:@"歌名" lineDuration:8 elapsed:2 playing:NO];
     [v layoutIfNeeded];
     UIView *bars = [v valueForKey:@"barsView"];
@@ -242,6 +246,7 @@ int main(void) { @autoreleasepool {
     v.frame = CGRectMake(0, 0, 260, 39.67);
     [v layoutIfNeeded];
     check(!v.cover.squared && near(v.cover.layer.cornerRadius, 13.5, 0.01), "compact goes back to the round disc");
+    v.hangSquareCover = NO;
 
     // ---- 录屏 ----
     UIView *dot = [v valueForKey:@"recordDot"];
@@ -264,6 +269,78 @@ int main(void) { @autoreleasepool {
     v.state = IKStateMusicCompact;
     [v layoutIfNeeded];
     check(dot.hidden, "dot gone after recording stops");
+
+    // ---- 流光描边和呼吸背光 ----
+    UIView *host = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 200)];
+    [host addSubview:v];
+    UIView *glow = [v valueForKey:@"glowBorderView"], *glowMask = [v valueForKey:@"glowMask"], *spinner = [v valueForKey:@"glowSpinner"];
+    UIView *backlight = [v valueForKey:@"backlight"];
+    NSArray<UIView *> *casters = [v valueForKey:@"casters"];
+    v.frame = CGRectMake(85, 10, 260, 40);
+    v.alpha = 1;
+    v.contentAlpha = 1;
+    v.showsProgress = YES;
+    [v layoutIfNeeded];
+    check(glow.alpha == 0 && backlight.alpha == 0, "glow is off by default");
+    check(backlight.superview == host && [host.subviews indexOfObject:backlight] < [host.subviews indexOfObject:v] &&
+          CGRectEqualToRect(backlight.frame, v.frame), "backlight sits behind the island in its superview");
+    check(CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 0.5, 0.5)), "ring at the edge while the glow border is off");
+    v.glowColors = @[UIColor.redColor, UIColor.greenColor, UIColor.blueColor];
+    v.glowBorder = YES;
+    v.glowBacklight = YES;
+    [v layoutIfNeeded];
+    check(glow.alpha == 1 && backlight.alpha == 1 && glow.maskView == glowMask, "glow border and backlight show when enabled");
+    check(CGRectEqualToRect(glowMask.frame, v.bounds) && near(glowMask.layer.cornerRadius, v.layer.cornerRadius, 0.01) &&
+          glowMask.layer.borderWidth == 2.5, "glow mask is a border ring hugging the shell");
+    check(near(spinner.center.x, 130, 0.01) && near(spinner.center.y, 20, 0.01), "conic gradient is centered on the shell");
+    check(CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 3.5, 3.5)) && near(ring.layer.cornerRadius, v.layer.cornerRadius - 3.5, 0.01),
+          "progress ring moves inside the glow border");
+    CAGradientLayer *gradient = [v valueForKey:@"glowGradient"];
+    check(gradient.colors.count == 4 && CFEqual((__bridge CFTypeRef)gradient.colors.firstObject, (__bridge CFTypeRef)gradient.colors.lastObject),
+          "gradient closes on its first color");
+    BOOL inside = YES;
+    for (UIView *caster in casters) {
+        CGRect f = caster.frame;
+        if (CGRectGetMinX(f) < 18 - 0.01 || CGRectGetMaxX(f) > 260 - 18 + 0.01 || CGRectGetMaxY(f) > 40 - 4 + 0.01 || CGRectGetMinY(f) < 40 * 0.5) inside = NO;
+        if (caster.layer.shadowOpacity < 0.5 || !caster.layer.shadowColor) inside = NO;
+    }
+    check(casters.count == 3 && inside, "backlight casters hide behind the lower half of the shell and cast shadows");
+    [v beginFollowingShell];
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
+        v.frame = CGRectMake(35, 10, 360, 95);
+        [v layoutIfNeeded];
+    } completion:nil];
+    check(hasAnimation(backlight.layer, @"bounds") && hasAnimation(glowMask.layer, @"bounds") && hasAnimation(glowMask.layer, @"cornerRadius") &&
+          hasAnimation(spinner.layer, @"position") && hasAnimation(casters[0].layer, @"bounds"),
+          "glow border, mask, gradient and backlight animate in the same block as the shell");
+    check(CGRectEqualToRect(backlight.frame, v.frame), "backlight targets the new shell frame");
+    [v stopAnimations];
+    check(!hasAnimation(backlight.layer, @"bounds") && !hasAnimation(glowMask.layer, @"bounds") && !hasAnimation(spinner.layer, @"position"),
+          "stopping the shell also stops the glow geometry");
+    v.contentAlpha = 0;
+    check(glow.alpha == 0 && backlight.alpha == 0, "glow fades with the content");
+    v.contentAlpha = 1;
+    v.alpha = 0;
+    check(backlight.alpha == 0, "backlight hides with the island");
+    v.alpha = 1;
+    v.glowBorder = NO;
+    v.glowBacklight = NO;
+    [v layoutIfNeeded];
+    check(glow.alpha == 0 && backlight.alpha == 0 && CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 0.5, 0.5)), "turning glow off restores the ring");
+
+    // ---- 通知入场只有一遍，开始前不可见 ----
+    UIView *iconView = [v valueForKey:@"iconView"];
+    v.state = IKStateNotif;
+    [v layoutIfNeeded];
+    [v playNotifEntranceAfter:0.12];
+    CAAnimation *pop = [iconView.layer animationForKey:@"notificationEntrance"], *fade = [iconView.layer animationForKey:@"notificationEntranceFade"];
+    check([pop isKindOfClass:CASpringAnimation.class] && [pop.fillMode isEqual:kCAFillModeBackwards] && [fade.fillMode isEqual:kCAFillModeBackwards],
+          "notification icon springs in and stays invisible until its start");
+    check([((CABasicAnimation *)pop).fromValue doubleValue] < 0.6 && [((CABasicAnimation *)fade).fromValue doubleValue] == 0,
+          "icon starts small and transparent");
+    check([row1.layer animationForKey:@"notificationEntrance"] && [row2.layer animationForKey:@"notificationEntranceFade"] &&
+          [row2.layer animationForKey:@"notificationEntrance"].beginTime > [row1.layer animationForKey:@"notificationEntrance"].beginTime,
+          "notification text slides in staggered");
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

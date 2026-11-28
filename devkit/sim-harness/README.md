@@ -38,6 +38,10 @@ python3 drive.py $UDID /tmp/ik morph '{"IK_SCENARIO":"hud","IK_placement":1,"IK_
 python3 drive.py $UDID /tmp/ik hang '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"hang","IK_musicStyle":2}' 1.6 2.4 2.55 3.0 5.5 9.0 14.8
 # 录屏：开始横幅 → 红点和时长 → 放歌时音柱旁的小红点 → 结束横幅（用 setScreenCaptured: 模拟 UIScreen.captured）
 python3 drive.py $UDID /tmp/ik record '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"record"}' 1.4 6.5 8.5 10.0 14.8
+# 0.6.8：换句动画不出行、点按三种样式循环（日志 states=…）、通知入场、流光描边和背光
+python3 drive.py $UDID /tmp/ik v068 '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"v068","IK_musicStyle":2,"IK_glowBorder":1,"IK_glowBacklight":1,"IK_glowPreset":0}' 2.5 3.2 4.5 6.5 8.4 8.7 11.8
+# 只有录屏提示时点一下岛：让开 6 秒再回来
+python3 drive.py $UDID /tmp/ik recordtap '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"recordtap"}' 6.8 8.2 14.3
 # 文字位置：日志里 firstRowCenterOffset 是第一行文字中心相对胶囊中线的偏移（居中应为 0，自定义应约等于 lyricOffsetX）
 python3 drive.py $UDID /tmp/ik align '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"align","IK_lyricAlignment":1}' 2.2
 # 设置页
@@ -50,7 +54,7 @@ xcrun swiftc -O contact.swift -o /tmp/ik/contact && /tmp/ik/contact /tmp/ik/shee
 
 `IK_` 开头的环境变量会覆盖对应的配置项（`placement`、`transitionStyle`、`lyricLines`、`lyricEffect`、
 `titleColorMode`、`lyricColorMode`、`coverExtraWidth`、`coverExtraHeight`、`coverOffsetY`、`coverCompactSide`、`calibrateUntil`、`titleColor`、
-`lyricAlignment`、`lyricOffsetX`、`lyricOffsetY`、`musicStyle`）。
+`lyricAlignment`、`lyricOffsetX`、`lyricOffsetY`、`musicStyle`、`glowBorder`、`glowBacklight`、`glowPreset`、`glowSeconds`、`spinEnabled`）。
 
 不想把模拟器建在用户目录里时，用 `xcrun simctl --set <目录> create …` 在工程的 `.build/` 下建设备，并设置 `IK_SIM_SET=<目录>`，`drive.py` 会带上 `--set`。
 `drive.py` 的日志是追加写入的，重跑前换一个输出目录。

@@ -31,7 +31,13 @@
 @property (nonatomic) NSInteger musicStyle;
 @property (nonatomic) BOOL defaultCompact;       // musicStyle == 1
 @property (nonatomic) BOOL recordIndicator;      // 录屏时在岛上提示（默认开）
-@property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（默认开）
+@property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）
+@property (nonatomic) BOOL wechatAutoAvatar;     // 微信：自动向系统要发送者头像（默认开）
+// 流光描边和呼吸背光
+@property (nonatomic) BOOL glowBorder;           // 沿胶囊边缘旋转的渐变描边（默认关）
+@property (nonatomic) BOOL glowBacklight;        // 胶囊下方一呼一吸的弥散背光（默认关）
+@property (nonatomic) NSInteger glowPreset;      // 0 极光 / 1 霓虹 / 2 日落 / 3 冰蓝 / 4 彩虹 / 5 跟随封面
+@property (nonatomic) double glowSeconds;        // 描边转一圈用时，2…12 秒，默认 5
 @property (nonatomic) double spinSeconds;        // 转一圈用时
 @property (nonatomic) double notifDuration;      // 通知停留秒数
 @property (nonatomic, copy) NSSet<NSString *> *notifApps;

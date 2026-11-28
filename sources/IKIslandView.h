@@ -59,6 +59,17 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 - (void)setNotifIcon:(UIImage *)icon appName:(NSString *)app round:(BOOL)round;
 - (void)setBarsAnimating:(BOOL)on;
 
+// 悬挂歌词里的封面：YES 是不转的圆角方形专辑图，NO 是和其他状态一样会转的圆形唱片
+@property (nonatomic) BOOL hangSquareCover;
+
+// 流光描边：沿胶囊边缘旋转的渐变描边（画在胶囊里面、贴着边）。
+// 呼吸背光：胶囊下方一团模糊的光，一呼一吸；它画在胶囊外面，是放在胶囊父视图里、跟着胶囊走的另一个视图。
+// glowColors 是这两样用的颜色（2–6 个），glowSeconds 是描边转一圈的秒数
+@property (nonatomic) BOOL glowBorder;
+@property (nonatomic) BOOL glowBacklight;
+@property (nonatomic, copy) NSArray<UIColor *> *glowColors;
+@property (nonatomic) double glowSeconds;
+
 // 录屏：recording 为 YES 时，音乐状态的胶囊里在音柱左边多一个闪烁的小红点；
 // IKStateRecord 状态显示红点和 recordElapsed（秒）格式化成的时长
 @property (nonatomic) BOOL recording;
@@ -69,8 +80,9 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic) BOOL showsProgress;
 @property (nonatomic) CGFloat progress; // 0...1
 
-// 通知出现时的过渡：图标弹入，文字依次上滑淡入
+// 通知出现时的过渡：图标从小弹到位，文字依次上滑淡入。delay 秒之后开始，开始前各元素保持不可见
 - (void)playNotifEntrance;
+- (void)playNotifEntranceAfter:(NSTimeInterval)delay;
 
 // 封面、文字、音柱和进度环的透明度，不影响黑色胶囊本身。收进开孔之前先把内容隐去
 @property (nonatomic) CGFloat contentAlpha;
@@ -85,6 +97,8 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 - (void)hideContentImmediately;
 // 换一类内容（音乐 ↔ 通知）前调用：旧内容留一张快照淡出，真正的内容先隐去，等过渡把新内容淡入
 - (void)crossfadeContent;
+// 手指按在岛上：内容压到 0.96；松开：带一点超调弹回去
+@property (nonatomic) BOOL pressed;
 // 点击或长按后给一个轻微回弹，确认交互已经被悬浮进程收到。
 - (void)playInteractionPulse;
 @end

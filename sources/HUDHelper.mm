@@ -237,7 +237,7 @@ NSUserDefaults *GetStandardUserDefaults(void)
 // 设置 App 会往这几个子目录写东西：备用头像、手动绑定的歌词时间轴
 static NSArray<NSString *> *IKDataSubdirectories(void)
 {
-    return @[ @"WeChatAvatars", @"Timelines" ];
+    return @[ @"WeChatAvatars", @"NotifIcons", @"Timelines" ];
 }
 
 static const uid_t IKMobileUID = 501;
