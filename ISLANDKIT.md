@@ -92,6 +92,12 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
 - 从系统传给现有通知回调的内容中读取 `INIntent.imageForParameterNamed("sender")` 或发送者的 `image`。使用 IntentsUI 的 `fetchUIImageWithCompletion:` 显示图片。支持通知内容中的 `UNNotificationAttachment` 和已有附件对象交付的内嵌图片。图片附件以最长边 160 px 的缩略图显示。原有通知令牌保护仍生效，旧通知的异步结果不会覆盖新通知。
 - 日志 `payload=intentParameter`、`payload=intentPerson` 或 `from=notificationAttachment` 表示对应通知带来了可尝试使用的图片来源，`display=applied` 表示异步图片确实写入当前胶囊。只有系统代理且系统拒绝或超时时，继续使用可用头像或应用图标。
 
+## 0.7.3 的流媒体进度与通知补图
+
+- 插件复用 `clock.plist` 发布本曲播放位置和速率。匹配当前播放会话的 AVPlayerItem 优先。流媒体没有可配对的 AssetURL 时，使用播放器已经上报到 `MPNowPlayingInfoCenter` 的 position 和 rate。暂停、拖动与换歌都受会话限制。设置页的播放诊断会列出仍然新鲜的插件时钟及来源。
+- 时间轴在当前位置没有歌词时，可以显示播放器在八秒内刚上报的单句。正常间奏没有新歌词时显示曲目信息。悬挂歌词在原生岛收窄时仍可显示，覆盖歌词态为偏移后的开孔和文字预留足够高度。
+- 系统通知的补充回调只更新当前仍在显示、且应用和通知 ID 都一致的那条通知。补交的原始发送者图可替换应用图标或先到的附件，通知不会重播也不会延长。日志 `source=updatedIntent` 或 `source=updatedAttachment` 表示来源。旧微信样本的代理取图仍不可用。
+
 关于页去掉了“致谢”，改成本版更新内容和“检查更新”的入口（`IKReleaseNotes`、`IKUpdateCheck.endpoint`，后者为 nil 时按钮只提示还没接入）。
 TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行”一行只剩一行字，状态文字挪到这一组下面，图标和下面各行的图标对齐。
 

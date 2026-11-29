@@ -379,6 +379,10 @@ int main(void) { @autoreleasepool {
           "fitted while recording: the red dot replaces the bars and can be hit");
     f.recording = NO;
     check(![f recordDotHit:CGPointMake(CGRectGetMidX(fDot.frame), CGRectGetMidY(fDot.frame))], "no dot target when not recording");
+    f.frame = CGRectMake(0, 0, 154, fitBand + 22);
+    [f layoutIfNeeded];
+    check(!fRow.hidden && CGRectGetMaxY(fRow.frame) <= f.bounds.size.height - 2,
+          "a narrow fitted island still has room for the complete lyric below the cutout");
     f.fitInset = 0;
     f.cutoutBand = 38.17;
     f.state = IKStateMusicCompact;

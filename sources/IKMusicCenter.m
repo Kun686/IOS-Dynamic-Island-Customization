@@ -185,13 +185,14 @@ static BOOL IKWriteNetTimeline(NSString *bid, NSDictionary *track, IKNetLyricsRe
 @property(nonatomic, copy) NSDictionary *rawTrack, *pairedBase;
 @property(nonatomic, strong) NSNumber *queueIndex;
 @property(nonatomic, copy) NSString *playerLine, *loggedSession, *lastDiagnostic;
-@property(nonatomic) double playerLineExpiry;
+@property(nonatomic) double playerLineExpiry, playerLineChangedAt;
 @property(nonatomic) NSInteger loggedField;
 @property(nonatomic) int loggedReadErrno;
 @property(nonatomic, strong) UIImage *artwork;
 @property(nonatomic, strong) NSData *artworkData;
 @property(nonatomic) BOOL isPlaying, lyricsBridgeActive, singleCue;
 @property(nonatomic) double systemDiscontinuity;
+@property(nonatomic) BOOL systemHasPosition;
 @property(nonatomic) double duration, bridgeLyricElapsed, bridgeLyricDuration;
 @property(nonatomic, copy) NSString *bridgeLyric, *bridgeNextLyric, *bridgeTitle;
 @property(nonatomic, copy) NSArray<NSDictionary *> *bridgeLyricWords;
@@ -285,7 +286,8 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     if (!IKPlayerPosition(self.nativeClock,self.mediaApplicationID,self.recording,self.isPlaying,
                           now,NSDate.date.timeIntervalSince1970,&samplePosition,&sampleRate)) return NO;
     if ([self.nativeClock[@"uptime"] doubleValue] < self.systemDiscontinuity &&
-        ((sampleRate == 0 && self.clock.speed > 0) || fabs(samplePosition-[self.clock positionAt:now]) > 0.35)) return NO;
+        ((sampleRate == 0 && self.clock.speed > 0) ||
+         (self.systemHasPosition && fabs(samplePosition-[self.clock positionAt:now]) > 0.35))) return NO;
     if (position) *position = samplePosition;
     if (rate) *rate = sampleRate;
     return YES;
@@ -380,6 +382,8 @@ static NSDictionary *IKSnapshot(NSString *path) {
     self.recording = self.pairedBase ?: self.tracker.recording;
     self.playerLine = paired ? IKFreshPlayerLyric(s,self.tracker,self.rawTrack) : nil;
     self.playerLineExpiry = paired ? [s[@"uptime"] doubleValue]+10 : 0;
+    self.playerLineChangedAt = self.playerLine && [s[@"lyricUptime"] isKindOfClass:NSNumber.class]
+        ? [s[@"lyricUptime"] doubleValue] : 0;
     if (IKSupportedPlayer(bid)) {
         NSURL *file = [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"active-recording.plist"]];
         [self.tracker writeSnapshotTo:file canonical:self.recording force:force];
@@ -402,6 +406,15 @@ static NSDictionary *IKSnapshot(NSString *path) {
 - (NSString *)reportedLyric {
     return self.playerLine.length && NSProcessInfo.processInfo.systemUptime <= self.playerLineExpiry
         ? self.playerLine : self.tracker.carLyric;
+}
+
+- (NSString *)recentReportedLyric {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    double hostAge = now - self.playerLineChangedAt;
+    if (self.playerLine.length && now <= self.playerLineExpiry && self.playerLineChangedAt > 0 &&
+        hostAge >= 0 && hostAge <= 8) return self.playerLine;
+    double systemAge = now - self.tracker.lyricUpdatedAt;
+    return self.tracker.lyricUpdatedAt > 0 && systemAge >= 0 && systemAge <= 8 ? self.tracker.carLyric : nil;
 }
 
 - (void)loadPlayerClock {
@@ -664,12 +677,16 @@ static NSDictionary *IKSnapshot(NSString *path) {
     BOOL same = !boundary && !hostSwitched;
     id rate = info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoPlaybackRate];
     id stamp = info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoTimestamp];
+    NSNumber *position = info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoElapsedTime];
+    BOOL validPosition = [position isKindOfClass:NSNumber.class] && isfinite(position.doubleValue) && position.doubleValue >= 0;
+    self.systemHasPosition = validPosition || (same && self.systemHasPosition);
     double now = NSProcessInfo.processInfo.systemUptime;
     double previous = [self.clock positionAt:now];
-    [self.clock updatePosition:info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoElapsedTime]
+    [self.clock updatePosition:position
                          stamp:[stamp isKindOfClass:NSDate.class] ? stamp : nil playing:playing
                           rate:rate ? [rate doubleValue] : 1 sameTrack:same wall:NSDate.date uptime:now];
-    if (self.isPlaying != playing || (same && fabs([self.clock positionAt:now]-previous) > 0.35)) self.systemDiscontinuity = now;
+    if (self.isPlaying != playing || (same && validPosition && fabs([self.clock positionAt:now]-previous) > 0.35))
+        self.systemDiscontinuity = now;
     self.isPlaying = playing;
     self.title = IKLyricString(raw[@"title"],512) ?: self.recording[@"title"];
     self.artist = IKLyricString(raw[@"artist"],512) ?: self.recording[@"artist"];
@@ -692,6 +709,8 @@ static NSDictionary *IKSnapshot(NSString *path) {
     self.rawTrack = nil;
     self.recording = nil;
     self.nativeClock = nil;
+    self.systemHasPosition = NO;
+    self.systemDiscontinuity = 0;
     self.queueIndex = nil;
     self.loadedKey = nil;
     self.clock = [IKPlaybackClock new];
@@ -874,6 +893,14 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSString *missing = denied ? [@"启动记录存在，但" stringByAppendingString:denied] : @"未读到启动记录";
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
             bid, phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
+        NSDictionary *clock = IKSnapshot(IKAdjacentFile(path, @"clock.plist"));
+        double position, speed;
+        if ([@[@"metadata", @"item"] containsObject:clock[@"clockSource"] ?: @""] &&
+            IKPlayerPosition(clock, bid, clock, YES, NSProcessInfo.processInfo.systemUptime, NSDate.date.timeIntervalSince1970,
+                             &position, &speed)) {
+            [parts addObject:[NSString stringWithFormat:@"%@ 插件时钟来源=%@ 进度=%.2fs 速率=%.2f",
+                bid, clock[@"clockSource"], position, speed]];
+        }
         NSString *history = path ? IKDiagnosticHistory([NSURL fileURLWithPath:path.stringByDeletingLastPathComponent],bid) : nil;
         if (!history) history = IKDiagnosticSummary(IKSnapshot(IKAdjacentFile(path,IKPlaybackDiagnosticsName)),bid,
                                                    NSProcessInfo.processInfo.systemUptime,NSDate.date.timeIntervalSince1970);
@@ -911,11 +938,13 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSString *build = IKPlayerVersion(native[@"build"]);
         if (brief && ![build isEqual:@"?"]) {
             if ([build compare:@"0.7.0" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.2 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
+                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.3 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
             else if ([build compare:@"0.7.1" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.2 的插件，才有每个字的时间（逐字填色）"];
+                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，才有每个字的时间（逐字填色）"];
             else if ([build compare:@"0.7.2" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.2 的插件，以修正切歌时串词"];
+                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，以修正切歌时串词"];
+            else if ([build compare:@"0.7.3" options:NSNumericSearch] == NSOrderedAscending)
+                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，以同步流媒体播放进度"];
         }
         if (!brief) {
             NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
@@ -923,7 +952,7 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
             if (denied)
                 brief = [NSString stringWithFormat:@"插件在运行，但本 App 读不到它写的文件：%@。请确认装的是 0.6.9 或更新的安装包（带读取应用数据容器的权限）", denied];
             else brief = [launch[@"phase"] isKindOfClass:NSString.class]
-                ? @"检测到旧版插件（没有即时上报），请换成 0.7.2 的插件后重新打开播放器"
+                ? @"检测到旧版插件（没有即时上报），请换成 0.7.3 的插件后重新打开播放器"
                 : @"没有检测到插件";
         }
         [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];

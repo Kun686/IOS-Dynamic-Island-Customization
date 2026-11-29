@@ -613,6 +613,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @property (nonatomic, strong) NSMutableSet<NSString *> *dumpedSections; // 每个应用只记一次结构
 @property (nonatomic, strong) id observer;
 @property (nonatomic, strong) NSMutableOrderedSet<NSString *> *seen; // 同一条通知会从多个 feed 各来一次
+@property (nonatomic, copy) void (^updateDeliveredImage)(id bulletin);
 @end
 
 @implementation IKNotificationSource
@@ -680,7 +681,11 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     IKNotifLog(@"补发：%@ feed=%llu", IKString(bulletin, @"sectionID"), feed);
 }
 
-- (void)observer:(id)observer modifyBulletin:(id)bulletin {}
+- (void)observer:(id)observer modifyBulletin:(id)bulletin {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.updateDeliveredImage) self.updateDeliveredImage(bulletin);
+    });
+}
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
 - (void)observer:(id)observer noteServerConnectionStateChanged:(BOOL)connected {
     IKNotifLog(@"与通知服务的连接：%@", connected ? @"已连接" : @"已断开");
@@ -816,8 +821,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             IKNotifLog(@"结构 icon=%@", IKDescribeProperties(icon));
         }
 
-        BOOL avatarIsSender = avatar != nil && ![avatarFrom isEqualToString:@"applicationIcon"]
-            && ![avatarFrom isEqualToString:@"customAppIcon"] && ![avatarFrom isEqualToString:@"notificationAttachment"];
+        BOOL imageIsAttachment = [@[@"notificationAttachment", @"primaryAttachment", @"additionalAttachments"] containsObject:avatarFrom];
+        BOOL appIcon = !avatar || [avatarFrom isEqual:@"applicationIcon"] || [avatarFrom isEqual:@"customAppIcon"];
+        BOOL avatarIsSender = !appIcon && !imageIsAttachment;
         NSUInteger notificationToken = [ctl showNotificationWithBundle:bundleID
                                                                 appName:appName ?: bundleID
                                                                   title:title.length ? title : subtitle
@@ -825,10 +831,20 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender];
 
-        // 微信的 contentURL 是系统代理 URL，头像需要异步从代理解码，避免阻塞 BBObserver 主线程。
-        // 用户给这个会话指定了头像时不再去换；微信的自动获取关掉时也不去要
-        if (autoAvatar && (!avatar || [avatarFrom isEqualToString:@"applicationIcon"] || [avatarFrom isEqualToString:@"senderCache"] ||
-            [avatarFrom isEqualToString:@"customAppIcon"] || [avatarFrom isEqualToString:@"notificationAttachment"])) {
+        self.updateDeliveredImage = nil;
+        // 用户指定的会话头像和已经收到的真实头像不需要被替换。
+        if (autoAvatar && (appIcon || [avatarFrom isEqual:@"senderCache"] || imageIsAttachment)) {
+            BOOL (^automaticEnabled)(void) = ^BOOL{
+                return ![bundleID isEqualToString:@"com.tencent.xin"] || [IKPrefs shared].wechatAutoAvatar;
+            };
+            __block BOOL senderApplied = NO;
+            void (^showSender)(UIImage *, NSString *) = ^(UIImage *resolved, NSString *source) {
+                if (!resolved || senderApplied || !automaticEnabled()) return;
+                if (senderKey) [IKAvatarCache() setObject:resolved forKey:senderKey
+                    cost:(resolved.CGImage ? CGImageGetBytesPerRow(resolved.CGImage) * CGImageGetHeight(resolved.CGImage) : 65536)];
+                senderApplied = [ctl updateNotificationImage:resolved isSender:YES token:notificationToken];
+                IKNotifLog(@"头像阶段 source=%@ display=%@", source, senderApplied ? @"applied" : @"superseded");
+            };
             id contentURL = IKValue(context, @"contentURL");
             NSURL *remoteURL = IKRemoteImageURLFromValue(contentURL, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(context, 0);
@@ -837,17 +853,42 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(attachments, 0);
             NSString *originalSource = nil;
             INImage *original = IKSenderIntentImage(bulletin, &originalSource);
+            if (bulletinID.length) {
+                double expires = NSProcessInfo.processInfo.systemUptime + [IKPrefs shared].notifDuration;
+                __block BOOL mayShowAttachment = appIcon;
+                __block BOOL fetchingRevision = NO;
+                __block INImage *lastOriginal = original;
+                self.updateDeliveredImage = ^(id revision) {
+                    if (senderApplied || NSProcessInfo.processInfo.systemUptime > expires ||
+                        ![IKString(revision, @"sectionID") isEqualToString:bundleID] ||
+                        ![IKString(revision, @"bulletinID") isEqualToString:bulletinID] || !automaticEnabled()) return;
+
+                    if (mayShowAttachment) {
+                        UIImage *photo = IKNotificationAttachmentImage(IKValue(revision, @"content"),
+                            IKValue(revision, @"primaryAttachment"), IKValue(revision, @"additionalAttachments"));
+                        if (photo) {
+                            BOOL applied = [ctl updateNotificationImage:photo isSender:NO token:notificationToken];
+                            mayShowAttachment = NO;
+                            IKNotifLog(@"头像阶段 source=updatedAttachment display=%@", applied ? @"applied" : @"superseded");
+                        }
+                    }
+                    NSString *source = nil;
+                    INImage *revised = IKSenderIntentImage(revision, &source);
+                    if (!revised || [revised isEqual:lastOriginal] || fetchingRevision) return;
+                    lastOriginal = revised;
+                    fetchingRevision = YES;
+                    IKFetchIntentsImage(revised, ^(UIImage *image) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            fetchingRevision = NO;
+                            if (image) showSender(image, @"updatedIntent");
+                        });
+                    });
+                };
+            }
             if (remoteURL || original) {
                 IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-");
-                IKResolveSenderImage(original, remoteURL, senderKey, ^(UIImage *resolved, NSString *source) {
-                    if ([bundleID isEqualToString:@"com.tencent.xin"] && ![IKPrefs shared].wechatAutoAvatar) return;
-                    if (senderKey) [IKAvatarCache() setObject:resolved forKey:senderKey
-                        cost:(resolved.CGImage ? CGImageGetBytesPerRow(resolved.CGImage) * CGImageGetHeight(resolved.CGImage) : 65536)];
-                    BOOL applied = [ctl updateNotificationAvatar:resolved forBundle:bundleID
-                                     title:title.length ? title : subtitle message:message token:notificationToken];
-                    IKNotifLog(@"头像阶段 source=%@ display=%@", source, applied ? @"applied" : @"superseded");
-                });
+                IKResolveSenderImage(original, remoteURL, senderKey, showSender);
             }
         }
     });

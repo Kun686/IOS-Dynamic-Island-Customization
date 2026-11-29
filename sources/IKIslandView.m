@@ -1553,8 +1553,9 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         : (fit.width >= (notif ? 200 : 104) && fit.height >= (two ? 42 : 24));
     if (hang) {
         // 悬挂歌词：文字那一行在开孔下沿，左右夹在封面和音柱之间
-        textFits = self.coversCutout ? (fit.height >= bandHeight + 17 && fit.width >= self.cutoutWidth + 40)
-                                     : (fit.width >= 120 && fit.height >= 22);
+        textFits = self.coversCutout
+            ? (fit.height >= bandHeight + (fitted ? 19 : 17) && fit.width >= self.cutoutWidth + (fitted ? 0 : 40))
+            : (fit.width >= 120 && fit.height >= 22);
         if (self.coversCutout) decorFits = decorFits && fit.height >= 33;
     }
     // 贴合时两侧放不下“音柱 + 红点”：放歌同时录屏就只显示红点

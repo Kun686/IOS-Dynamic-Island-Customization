@@ -160,8 +160,9 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 @property(nonatomic) NSUInteger streamRevision;
 @property(nonatomic, copy) NSArray *lastInput;
 @property(nonatomic, copy) NSDictionary *lastClock;
+@property(nonatomic, strong) IKPlaybackClock *metadataClock;
+@property(nonatomic, copy) NSString *clockSession;
 @property(nonatomic) BOOL clearedClock;
-@property(nonatomic, copy) NSDictionary *lastTrack;
 @property(nonatomic, strong) IKRecordingTracker *tracker;
 @property(nonatomic) BOOL publishedRecording;
 @property(nonatomic, copy) NSDictionary *lyricEvidence;
@@ -203,7 +204,7 @@ static double IKFootprintMB(void) {
 
 @implementation IKPlayerLyrics
 - (void)watchItem:(AVPlayerItem *)item track:(NSDictionary *)track {
-    if (self.observedItem == item && (item ? IKSameRecording(track,self.observedTrack) : !self.output)) return;
+    if (self.observedItem == item && (item ? [track[@"playSession"] isEqual:self.observedTrack[@"playSession"]] : !self.output)) return;
     AVPlayerItem *previous = self.observedItem;
     if (self.output && [previous.outputs containsObject:self.output]) [previous removeOutput:self.output];
     self.observedItem = item;
@@ -298,39 +299,72 @@ static double IKFootprintMB(void) {
     if (data.length && data.length <= IKMaxLyricBytes && [data writeToURL:self.file options:NSDataWritingAtomic error:nil]) {
         self.lyricEvidence = @{@"source":source,@"key":field ?: @"",@"lines":@(lines.count)};
         self.lastInput = input;
-        self.lastTrack = track;
         return YES;
     }
     return NO;
 }
 
-- (void)publishClockForBundle:(NSString *)bundle {
+- (void)publishClockForBundle:(NSString *)bundle info:(NSDictionary *)info {
+    NSDictionary *track = self.tracker.recording;
+    NSString *session = track[@"playSession"];
+    if (self.clockSession != session && ![self.clockSession isEqualToString:session]) {
+        self.clockSession = session;
+        self.metadataClock = nil;
+    }
+    double uptime = NSProcessInfo.processInfo.systemUptime;
+    NSDate *now = NSDate.date;
+    NSNumber *elapsed = info[MPNowPlayingInfoPropertyElapsedPlaybackTime];
+    id rateValue = info[MPNowPlayingInfoPropertyPlaybackRate];
+    double publishedRate = [rateValue isKindOfClass:NSNumber.class] ? [rateValue doubleValue] : NAN;
+    BOOL validRate = isfinite(publishedRate) && publishedRate >= 0 && publishedRate <= 8;
+    double duration = [track[@"duration"] doubleValue];
+    BOOL validElapsed = [elapsed isKindOfClass:NSNumber.class] && isfinite(elapsed.doubleValue) &&
+        elapsed.doubleValue >= 0 && (duration <= 0 || elapsed.doubleValue <= duration + 2);
+
+    // An MPNowPlayingInfo snapshot can repeat the last position or omit it during pause/resume.
+    // Keep that anchor within one session, including when an AVPlayerItem is available.
+    if (session && (validElapsed || validRate) && (self.metadataClock || (validElapsed && validRate))) {
+        BOOL continuing = self.metadataClock != nil;
+        if (!continuing) self.metadataClock = [IKPlaybackClock new];
+        double speed = validRate ? publishedRate : self.metadataClock.speed;
+        [self.metadataClock updatePosition:validElapsed ? elapsed : nil stamp:nil playing:speed > 0
+                                      rate:speed sameTrack:continuing wall:now uptime:uptime];
+    }
     AVPlayerItem *item = self.observedItem;
     CMTimebaseRef timebase = item.timebase;
-    NSDictionary *track = self.observedTrack;
+    double position = NAN, rate = NAN;
+    NSString *source = nil;
+    if (timebase && session && [self.observedTrack[@"playSession"] isEqual:session]) {
+        position = CMTimeGetSeconds(item.currentTime);
+        rate = CMTimebaseGetEffectiveRate(timebase);
+        if (isfinite(position) && position >= 0 && isfinite(rate) && rate >= 0 && rate <= 8) source = @"item";
+    }
+    if (!source && self.metadataClock && (validElapsed || validRate)) {
+        position = [self.metadataClock positionAt:uptime];
+        rate = self.metadataClock.speed;
+        source = @"metadata";
+    }
     NSURL *file = [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"clock.plist"];
-    if (!timebase || !IKSameRecording(track,self.lastTrack)) {
+    if (!source) {
         if (self.clearedClock) return;
         if ([NSFileManager.defaultManager fileExistsAtPath:file.path]) {
             if (![NSFileManager.defaultManager removeItemAtURL:file error:nil]) return;
-            self.lastClock = nil;
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKClockChangedDarwin), NULL, NULL, true);
         }
+        self.lastClock = nil;
         self.clearedClock = YES;
         return;
     }
-    double uptime = NSProcessInfo.processInfo.systemUptime;
-    double position = CMTimeGetSeconds(item.currentTime);
-    double rate = CMTimebaseGetEffectiveRate(timebase);
-    if (!isfinite(position) || position < 0 || !isfinite(rate) || rate < 0 || rate > 8) return;
+    if (duration > 0) position = MIN(duration, position);
     NSDictionary *last = self.lastClock;
     double dt = uptime - [last[@"uptime"] doubleValue];
     double predicted = [last[@"position"] doubleValue] + dt*[last[@"rate"] doubleValue];
-    if (IKSameRecording(last,track) && dt < 4 && fabs(rate-[last[@"rate"] doubleValue]) < 0.001 &&
+    if ([last[@"playSession"] isEqual:session] && [last[@"clockSource"] isEqual:source] &&
+        dt < 4 && fabs(rate-[last[@"rate"] doubleValue]) < 0.001 &&
         fabs(position-predicted) < 0.035) return;
     NSMutableDictionary *sample = [track mutableCopy];
-    [sample addEntriesFromDictionary:@{@"bundleID":bundle, @"position":@(position), @"rate":@(rate),
-                                       @"uptime":@(uptime), @"wall":@(NSDate.date.timeIntervalSince1970)}];
+    [sample addEntriesFromDictionary:@{@"bundleID":bundle, @"clockSource":source, @"position":@(position), @"rate":@(rate),
+                                       @"uptime":@(uptime), @"wall":@(now.timeIntervalSince1970)}];
     if ([sample writeToURL:file atomically:YES]) {
         self.clearedClock = NO;
         self.lastClock = sample;
@@ -665,13 +699,14 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
     }
     @try {
         [self refreshHostOptions];
-        if ([self writeInfo:info bundle:bundle]) {
+        BOOL timelineChanged = [self writeInfo:info bundle:bundle];
+        [self publishClockForBundle:bundle info:info];
+        if (timelineChanged) {
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
         }
         IKWritePlaybackSignals(self.file.URLByDeletingLastPathComponent,bundle,info,self.accessEvents,self.jumpEvents,self.lyricEvidence);
         if (self.publishedRecording)
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKRecordingChangedDarwin), NULL, NULL, true);
-        [self publishClockForBundle:bundle];
         [self recordPhase:info.count ? @"sampling" : @"idle" bundle:bundle];
         [self beatSession:info ?: @{} state:nil clean:NO];
         [self writeNativeStatus:bundle];

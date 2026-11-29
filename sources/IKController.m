@@ -1,5 +1,6 @@
 #import "IKController.h"
 #import "IKIslandView.h"
+#import "IKCoverLayout.h"
 #import "IKPrefs.h"
 #import "IKMusicCenter.h"
 #import "IKNotificationSource.h"
@@ -256,11 +257,8 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     IKMusicCenter *m = [IKMusicCenter shared];
     NSString *song = IKLyricString(m.recording[@"title"],512) ?: m.title;
     NSString *artist = IKLyricString(m.recording[@"artist"],512) ?: m.artist;
-    if (m.lyricsBridgeActive) {
-        if (!m.bridgeLyric.length) {
-            [self.island setTitle:m.bridgeTitle ?: song subtitle:artist playing:m.isPlaying];
-            return;
-        }
+    if (m.lyricsBridgeActive) song = m.bridgeTitle ?: song;
+    if (m.lyricsBridgeActive && m.bridgeLyric.length) {
         double speed = m.playbackSpeed > 0 ? m.playbackSpeed : 1;
         NSMutableArray *words = nil;
         for (NSDictionary *w in m.bridgeLyricWords) {
@@ -276,7 +274,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
                        playing:(m.isPlaying && m.playbackSpeed > 0)];
         return;
     }
-    NSString *lyric = m.reportedLyric;
+    NSString *lyric = m.lyricsBridgeActive ? m.recentReportedLyric : m.reportedLyric;
     if (!lyric.length) {
         [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
@@ -388,17 +386,22 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     return token;
 }
 
+- (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
+    if (!image || !self.notifActive || token != self.notifToken) return NO;
+    [self.island setNotifIcon:image appName:self.notifAppName round:isSender];
+    return YES;
+}
+
 - (BOOL)updateNotificationAvatar:(UIImage *)avatar
                         forBundle:(NSString *)bundleID
                             title:(NSString *)title
                           message:(NSString *)message
                             token:(NSUInteger)token {
     if (token != 0 && token != self.notifToken) return NO;
-    if (!avatar || !self.notifActive || ![self.notifBundle isEqualToString:bundleID]
+    if (![self.notifBundle isEqualToString:bundleID]
         || ![self.notifTitle isEqualToString:(title.length ? title : self.notifAppName)]
         || ![(self.notifMessage ?: @"") isEqualToString:(message ?: @"")]) return NO;
-    [self.island setNotifIcon:avatar appName:self.notifAppName round:YES];
-    return YES;
+    return [self updateNotificationImage:avatar isSender:YES token:self.notifToken];
 }
 
 - (void)updateNotificationAvatar:(UIImage *)avatar
@@ -709,7 +712,8 @@ static const CGFloat IKFitMargin = 4.5;
         CGRect native = [self systemIslandState].frame;
         CGRect fit = CGRectInset(native, -IKFitMargin, -IKFitMargin);
         // 悬挂歌词：原生岛下沿再往下 22，放一行小字
-        if (state == IKStateLyricHang) fit.size.height = CGRectGetMaxY(native) + 22 - fit.origin.y;
+        if (state == IKStateLyricHang)
+            fit.size.height = MAX(CGRectGetMaxY(native), CGRectGetMaxY([self cutoutRect])) + 22 - fit.origin.y;
         if (fit.origin.x < 6) fit = CGRectMake(6, fit.origin.y, MAX(0, sw - 12), fit.size.height);
         return fit;
     }
@@ -723,7 +727,13 @@ static const CGFloat IKFitMargin = 4.5;
             w = base.size.width + 2 * p.coverCompactSide;
             h = CGRectGetMaxY([self cutoutRect]) - base.origin.y + 18.5;
             break;
-        case IKStateLyric:        w = wide; h += (p.lyricLines >= 2) ? 55 : 39; break;
+        case IKStateLyric: {
+            BOOL two = p.lyricLines >= 2;
+            CGFloat band = CGRectGetMaxY([self cutoutRect]) - base.origin.y;
+            w = wide;
+            h = MAX(h + (two ? 55 : 39), IKCoverLyricsHeight(band, two));
+            break;
+        }
         // 听歌时来通知：窄一些，右边放得下小封面时再把小封面显示出来
         case IKStateNotif:        w = musicOn ? MIN(wide, 300) : wide; h += 55; break;
         default: break;

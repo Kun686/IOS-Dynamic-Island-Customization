@@ -106,6 +106,35 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check(fabs(center.currentElapsed - 7.95) < 0.001, "the lyric shift does not change the playback clock");
     [IKPrefs shared].lyricShift = 0;
     [center refreshLyricTiming];
+
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"播放器刚上报的歌词",
+                 @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
+    [center refresh];
+    check(center.lyricsBridgeActive && !center.bridgeLyric && [center.recentReportedLyric isEqual:@"播放器刚上报的歌词"],
+          "a valid timeline in a gap can fall back to the fresh live line");
+    IKRecordingTracker *tracker = [center valueForKey:@"tracker"];
+    [tracker setValue:@(NSProcessInfo.processInfo.systemUptime - 9) forKey:@"lyricUpdatedAt"];
+    check(!center.recentReportedLyric && !center.bridgeLyric, "a genuinely quiet gap does not reuse a stale line");
+
+    NSString *directory = path.stringByDeletingLastPathComponent;
+    [center clearPlayerScope];
+    double stamp = NSProcessInfo.processInfo.systemUptime - 0.1, wall = NSDate.date.timeIntervalSince1970 - 0.1;
+    NSDictionary *host = @{@"bundleID":player, @"playSession":@"karaoke-fixture", @"externalID":@"karaoke",
+                           @"title":@"逐字", @"artist":@"歌手", @"duration":@98, @"uptime":@(stamp), @"wall":@(wall)};
+    check([host writeToFile:[directory stringByAppendingPathComponent:@"recording.plist"] atomically:YES], "write the matching host session");
+    NSMutableDictionary *clockPacket = [host mutableCopy];
+    [clockPacket addEntriesFromDictionary:@{@"clockSource":@"metadata", @"position":@8.5, @"rate":@1}];
+    check([clockPacket writeToFile:[directory stringByAppendingPathComponent:@"clock.plist"] atomically:YES], "write the published host clock");
+    playing = YES;
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98};
+    [center refresh];
+    check([center.bridgeLyric isEqual:@"下句"] && center.currentElapsed >= 8.5 && center.currentElapsed < 9,
+          "select the correct line using the host clock when MediaRemote has no elapsed position");
+    check([[IKMusicCenter playbackDiagnosticReport] containsString:@"com.tencent.QQMusic 插件时钟来源=metadata"],
+          "the diagnostic exposes the latest usable player clock");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@2.25};
+    [center refresh];
+    check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3, "a newer system seek suppresses the old host anchor");
 }
 
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {
@@ -443,7 +472,7 @@ static void testNativeSync(void) {
     NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
     check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
           [status[1] hasPrefix:@"网易云音乐：没有检测到插件"], "settings page status per player");
-    check([status[0] containsString:@"这是旧版插件，请换成 0.7.2 的插件"], "an old plugin build is called out");
+    check([status[0] containsString:@"这是旧版插件，请换成 0.7.3 的插件"], "an old plugin build is called out");
     NSMutableDictionary *current = [native mutableCopy];
     current[@"build"] = @"0.7.0";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
@@ -452,6 +481,9 @@ static void testNativeSync(void) {
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     check([[IKMusicCenter playerPluginStatus][0] containsString:@"切歌时串词"], "0.7.1 is asked to upgrade for the track matching fix");
     current[@"build"] = @"0.7.2";
+    [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    check([[IKMusicCenter playerPluginStatus][0] containsString:@"流媒体播放进度"], "0.7.2 is asked to upgrade for the streaming clock");
+    current[@"build"] = @"0.7.3";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     check(![[IKMusicCenter playerPluginStatus][0] containsString:@"请换成"], "the current plugin build is not called out");
     [native writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];

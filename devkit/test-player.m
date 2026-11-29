@@ -301,6 +301,30 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
 
     NSString *bid = @IK_PLAYER_BUNDLE;
     NSURL *folder = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
+    IKPlayerLyrics *stream = [IKPlayerLyrics new];
+    NSURL *sessionFolder = [folder URLByAppendingPathComponent:@"stream-clock" isDirectory:YES];
+    [NSFileManager.defaultManager removeItemAtURL:sessionFolder error:nil];
+    stream.file = [sessionFolder URLByAppendingPathComponent:@"lyrics.plist"];
+    NSURL *clockFile = [sessionFolder URLByAppendingPathComponent:@"clock.plist"];
+    NSMutableDictionary *streamInfo = [@{MPNowPlayingInfoPropertyExternalContentIdentifier:@"stream-first",
+        MPMediaItemPropertyTitle:@"流媒体", MPMediaItemPropertyArtist:@"作者", MPMediaItemPropertyPlaybackDuration:@120,
+        MPNowPlayingInfoPropertyElapsedPlaybackTime:@64, MPNowPlayingInfoPropertyPlaybackRate:@1} mutableCopy];
+    [stream consumeInfo:streamInfo bundle:bid];
+    NSDictionary *streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
+    check([streamClock[@"clockSource"] isEqual:@"metadata"] && fabs([streamClock[@"position"] doubleValue] - 64) < 0.05 &&
+          [streamClock[@"rate"] isEqual:@1], "stream with no AssetURL publishes the metadata clock");
+    streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
+    [stream consumeInfo:streamInfo bundle:bid];
+    streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
+    check([streamClock[@"rate"] isEqual:@0] && [streamClock[@"position"] doubleValue] >= 64,
+          "a repeated elapsed value does not rewind on pause");
+    streamInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @82;
+    [stream consumeInfo:streamInfo bundle:bid];
+    check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"position"] isEqual:@82], "publish a paused seek immediately");
+    streamInfo[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"stream-second";
+    [streamInfo removeObjectForKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
+    [stream consumeInfo:streamInfo bundle:bid];
+    check(![NSFileManager.defaultManager fileExistsAtPath:clockFile.path], "a new stream with no position clears the old clock");
     IKPlayerLyrics *player = [IKPlayerLyrics new];
     player.file = [folder URLByAppendingPathComponent:@"Library/IslandKit/lyrics.plist"];
     NSURL *audio = [folder URLByAppendingPathComponent:@"song.m4a"];

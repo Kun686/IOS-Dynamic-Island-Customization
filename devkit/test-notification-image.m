@@ -16,6 +16,7 @@ static BOOL presentedAsSender;
 
 @implementation IKPrefs
 @synthesize wechatAutoAvatar = _wechatAutoAvatar;
+@synthesize notifDuration = _notifDuration;
 + (instancetype)shared {
     static IKPrefs *prefs;
     if (!prefs) prefs = [IKPrefs new];
@@ -37,15 +38,14 @@ static BOOL presentedAsSender;
     presentedAsSender = isSender;
     return ++presentations;
 }
-- (BOOL)updateNotificationAvatar:(UIImage *)avatar forBundle:(NSString *)bundleID title:(NSString *)title
-                         message:(NSString *)message token:(NSUInteger)token {
+- (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
     if (token != presentations) {
         rejectedUpdates++;
         return NO;
     }
     acceptedUpdates++;
-    presentedImage = avatar;
-    presentedAsSender = YES;
+    presentedImage = image;
+    presentedAsSender = isSender;
     return YES;
 }
 @end
@@ -132,6 +132,7 @@ int main(int argc, char **argv) { @autoreleasepool {
 
     IKNotificationSource *notifications = [IKNotificationSource new];
     [IKPrefs shared].wechatAutoAvatar = YES;
+    [IKPrefs shared].notifDuration = 5;
     [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == 1; }, "the real bulletin handler presents the image");
     check(presentedImage.size.width == 160 && !presentedAsSender, "an attachment is shown as an image and not a sender portrait");
@@ -151,6 +152,27 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(!presentedAsSender && acceptedUpdates == 1 && [log containsString:@"payload=intentParameter"] &&
           [[log componentsSeparatedByString:@"payload=intentParameter"] count] == 3,
           "the switch skips the request and the diagnostic records only the source");
+
+    [IKPrefs shared].wechatAutoAvatar = YES;
+    FixtureBulletin *placeholder = bulletin(nil, nil);
+    [notifications handleBulletin:placeholder feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == 6; }, "present the notification before its image arrives");
+    FixtureBulletin *attachmentUpdate = bulletin(content, nil);
+    attachmentUpdate.bulletinID = placeholder.bulletinID;
+    [notifications observer:nil modifyBulletin:attachmentUpdate];
+    waitFor(^BOOL{ return presentedImage.size.width == 160; }, "show the image supplied in a later revision of the visible notification");
+    check(presentations == 6 && !presentedAsSender, "the later attachment does not replay the notification or become a portrait");
+
+    FixtureBulletin *senderUpdate = bulletin(nil, payload);
+    senderUpdate.bulletinID = placeholder.bulletinID;
+    [notifications observer:nil modifyBulletin:senderUpdate];
+    waitFor(^BOOL{ return presentedAsSender; }, "a later revision can provide the real sender image");
+    check(presentedImage.size.width == 240 && presentations == 6, "the original sender image replaces an earlier attachment without replaying");
+    [notifications handleBulletin:bulletin(nil,nil) feed:1 fresh:YES];
+    [notifications observer:nil modifyBulletin:attachmentUpdate];
+    waitFor(^BOOL{ return presentations == 7; }, "present a different notification");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, false);
+    check(presentedImage.size.width != 160 && !presentedAsSender, "ignore a late file attachment for another message");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }
