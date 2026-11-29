@@ -276,6 +276,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [m refresh];
     check([m.bridgeLyric isEqual:@"导入当前"] && [m.bridgeSource isEqual:@"import"] &&
           [settingsTarget()[@"mode"] isEqual:@"已绑定本地时间轴"], "import beats the current network timeline");
+    [fm removeItemAtURL:lrc error:nil];
+    m.loadedKey = nil;
+    [m refresh];
+    NSString *mode = settingsTarget()[@"mode"];
+    check(m.importFailure.length && [mode containsString:@"原文件读不到"] && [m.bridgeSource isEqual:@"net"],
+          "a missing bookmarked original is reported and the current live source remains available");
     check(![IKMusicCenter removeImport:settingsTarget()], "remove import");
     [m refresh];
     check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:@"如果那两个字没有颤抖"], "the current network timeline returns after removing the import");

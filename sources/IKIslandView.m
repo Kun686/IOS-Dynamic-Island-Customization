@@ -1287,6 +1287,22 @@ static const NSUInteger IKCasterCount = 3;
     return row.text.length > 0;
 }
 
+static CGRect IKPlaybackViewFrame(UIView *view) {
+    if (!view) return CGRectNull;
+    UIWindow *window = view.window;
+    CALayer *shown = view.layer.presentationLayer, *shownWindow = window.layer.presentationLayer;
+    CGRect inWindow = shown && shownWindow ? [shown convertRect:shown.bounds toLayer:shownWindow]
+                                         : [view convertRect:view.bounds toView:window];
+    id<UICoordinateSpace> screen = window.screen.coordinateSpace;
+    return screen ? [window convertRect:inWindow toCoordinateSpace:screen] : inWindow;
+}
+
+- (NSDictionary *)playbackGeometryForLyricRow:(NSUInteger)row {
+    IKLineView *line = row == 1 ? self.row1 : row == 2 ? self.row2 : nil;
+    return @{@"capsule":IKDiagnosticFrame(IKPlaybackViewFrame(self)), @"row":IKDiagnosticFrame(IKPlaybackViewFrame(line)),
+             @"textWidth":@(line.textWidth), @"fitted":@(self.coversCutout && self.fitInset > 0)};
+}
+
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing {
     self.textKind = IKTextKindPlain;
     [self applyTextStyles];

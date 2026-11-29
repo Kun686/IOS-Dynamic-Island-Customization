@@ -12,6 +12,17 @@
 
 static const NSUInteger IKLiveLyricsLimit = IKMaxLyricBytes + 16384;
 
+static id IKLiveSocketFailure(NSDictionary **status, NSString *stage, int error) {
+    if (status) *status = @{@"stage":stage, @"errno":@(error)};
+    return nil;
+}
+
+static int IKLiveDirectoryError(NSError *error) {
+    if ([error.domain isEqual:NSPOSIXErrorDomain]) return (int)error.code;
+    NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+    return [underlying isKindOfClass:NSError.class] && [underlying.domain isEqual:NSPOSIXErrorDomain] ? (int)underlying.code : 0;
+}
+
 static NSString *IKLiveLyricsAddress(NSURL *directory, struct sockaddr_un *address) {
     if (!directory.isFileURL) return nil;
     NSString *path = [directory.path stringByAppendingPathComponent:@"ls"];
@@ -32,14 +43,15 @@ static BOOL IKConfigureLiveSocket(int fd) {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal)) == 0;
 }
 
-static BOOL IKWaitLiveSocket(int fd, short events, double deadline) {
+static int IKWaitLiveSocket(int fd, short events, double deadline) {
     struct pollfd entry = {.fd = fd, .events = events};
     while (YES) {
         double remaining = deadline - NSProcessInfo.processInfo.systemUptime;
-        if (remaining <= 0) return NO;
+        if (remaining <= 0) return ETIMEDOUT;
         int ready = poll(&entry, 1, (int)ceil(remaining * 1000));
-        if (ready > 0) return (entry.revents & (events | POLLHUP)) != 0;
-        if (ready == 0 || errno != EINTR) return NO;
+        if (ready > 0) return (entry.revents & (events | POLLHUP | POLLERR)) ? 0 : EBADF;
+        if (ready == 0) return ETIMEDOUT;
+        if (errno != EINTR) return errno;
     }
 }
 
@@ -47,7 +59,7 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
     const uint8_t *bytes = data.bytes;
     NSUInteger offset = 0;
     double deadline = NSProcessInfo.processInfo.systemUptime + 0.2;
-    while (offset < data.length && IKWaitLiveSocket(fd, POLLOUT, deadline)) {
+    while (offset < data.length && IKWaitLiveSocket(fd, POLLOUT, deadline) == 0) {
         ssize_t count = send(fd, bytes + offset, data.length - offset, 0);
         if (count > 0) offset += (NSUInteger)count;
         else if (count == 0 || (errno != EINTR && errno != EAGAIN)) break;
@@ -61,37 +73,42 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
 
 @implementation IKLiveLyricsPublisher
 - (instancetype)initWithDirectory:(NSURL *)directory {
-    return [self initWithDirectory:directory readerUID:geteuid()];
+    return [self initWithDirectory:directory readerUID:geteuid() status:NULL];
 }
 
 - (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID {
+    return [self initWithDirectory:directory readerUID:readerUID status:NULL];
+}
+
+- (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID status:(NSDictionary **)status {
     if (!(self = [super init])) return nil;
     struct sockaddr_un address;
-    NSString *path = IKLiveLyricsAddress(directory, &address);
-    if (!path || ![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES
-                                                          attributes:@{NSFilePosixPermissions:@0755} error:nil]) return nil;
+    if (!IKLiveLyricsAddress(directory, &address)) return IKLiveSocketFailure(status, @"address", directory.isFileURL ? ENAMETOOLONG : EINVAL);
+    NSError *directoryError = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES
+                                                attributes:@{NSFilePosixPermissions:@0755} error:&directoryError])
+        return IKLiveSocketFailure(status, @"create-directory", IKLiveDirectoryError(directoryError));
     int dir = open(directory.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (dir < 0) return nil;
-    struct stat directoryInfo;
-    if (fstat(dir, &directoryInfo) != 0 || directoryInfo.st_uid != geteuid() || (directoryInfo.st_mode & 0022)) {
-        close(dir);
-        return nil;
-    }
-    int lock = openat(dir, "ls.lock", O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (lock < 0) { close(dir); return nil; }
-    struct stat lockInfo;
-    if (fstat(lock, &lockInfo) != 0 || !S_ISREG(lockInfo.st_mode) || lockInfo.st_uid != geteuid() || flock(lock, LOCK_EX | LOCK_NB) != 0) {
-        close(lock);
-        close(dir);
-        return nil;
-    }
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) { close(lock); close(dir); return nil; }
-    BOOL bound = NO;
+    if (dir < 0) return IKLiveSocketFailure(status, @"open-directory", errno);
+    int lock = -1, fd = -1;
+    BOOL ownsNode = NO, listening = NO;
     const struct sockaddr *endpoint = (const struct sockaddr *)&address;
-    if (IKConfigureLiveSocket(fd)) {
-        bound = bind(fd, endpoint, address.sun_len) == 0;
-        if (!bound && errno == EADDRINUSE) {
+    @try {
+        struct stat directoryInfo;
+        if (fstat(dir, &directoryInfo) != 0) return IKLiveSocketFailure(status, @"stat-directory", errno);
+        if (directoryInfo.st_uid != geteuid()) return IKLiveSocketFailure(status, @"directory-owner", EPERM);
+        if (directoryInfo.st_mode & 0022) return IKLiveSocketFailure(status, @"directory-mode", EACCES);
+        lock = openat(dir, "ls.lock", O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (lock < 0) return IKLiveSocketFailure(status, @"open-lock", errno);
+        struct stat lockInfo;
+        if (fstat(lock, &lockInfo) != 0) return IKLiveSocketFailure(status, @"stat-lock", errno);
+        if (!S_ISREG(lockInfo.st_mode) || lockInfo.st_uid != geteuid()) return IKLiveSocketFailure(status, @"verify-lock", EPERM);
+        if (flock(lock, LOCK_EX | LOCK_NB) != 0) return IKLiveSocketFailure(status, @"lock", errno);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return IKLiveSocketFailure(status, @"create-socket", errno);
+        if (!IKConfigureLiveSocket(fd)) return IKLiveSocketFailure(status, @"socket-options", errno);
+        int bindError = bind(fd, endpoint, address.sun_len) == 0 ? 0 : errno;
+        if (bindError == EADDRINUSE) {
             // An app killed without cleanup can leave its socket inode behind.
             struct stat stale, current;
             int probe = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -100,48 +117,57 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
                     S_ISSOCK(stale.st_mode) && (stale.st_uid == geteuid() || stale.st_uid == readerUID) && connect(probe, endpoint, address.sun_len) < 0 &&
                     errno == ECONNREFUSED && fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 &&
                     current.st_dev == stale.st_dev && current.st_ino == stale.st_ino && unlinkat(dir, "ls", 0) == 0)
-                    bound = bind(fd, endpoint, address.sun_len) == 0;
+                    bindError = bind(fd, endpoint, address.sun_len) == 0 ? 0 : errno;
                 close(probe);
             }
         }
-    }
-    struct stat inode = {0}, reachable;
-    BOOL valid = bound && fstatat(dir, "ls", &inode, AT_SYMLINK_NOFOLLOW) == 0 && S_ISSOCK(inode.st_mode) &&
-        inode.st_uid == geteuid() && lstat(address.sun_path, &reachable) == 0 &&
-        reachable.st_dev == inode.st_dev && reachable.st_ino == inode.st_ino;
-    BOOL owned = valid && (readerUID == geteuid() || fchownat(dir, "ls", readerUID, (gid_t)-1, AT_SYMLINK_NOFOLLOW) == 0);
-    if (!owned || fchmodat(dir, "ls", 0600, AT_SYMLINK_NOFOLLOW) != 0 || listen(fd, 4) != 0) {
-        if (valid) unlinkat(dir, "ls", 0);
-        close(fd);
-        close(lock);
-        close(dir);
-        return nil;
-    }
-    dispatch_queue_t queue = dispatch_queue_create("com.islandkit.lyrics.socket",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-    _listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
-    __weak typeof(self) weakSelf = self;
-    dispatch_source_set_event_handler(_listener, ^{
-        @autoreleasepool {
-            int peer = accept(fd, NULL, NULL);
-            if (peer < 0) return;
-            uid_t uid;
-            gid_t group;
-            if (IKConfigureLiveSocket(peer) && getpeereid(peer, &uid, &group) == 0 && (uid == 0 || uid == geteuid() || uid == readerUID))
-                IKSendLiveLyrics(peer, weakSelf.payload);
-            close(peer);
+        if (bindError) return IKLiveSocketFailure(status, @"bind", bindError);
+        struct stat inode, reachable;
+        if (fstatat(dir, "ls", &inode, AT_SYMLINK_NOFOLLOW) != 0) return IKLiveSocketFailure(status, @"stat-node", errno);
+        if (!S_ISSOCK(inode.st_mode) || inode.st_uid != geteuid()) return IKLiveSocketFailure(status, @"verify-node", EPERM);
+        if (lstat(address.sun_path, &reachable) != 0) return IKLiveSocketFailure(status, @"stat-node", errno);
+        if (reachable.st_dev != inode.st_dev || reachable.st_ino != inode.st_ino) return IKLiveSocketFailure(status, @"verify-node", ESTALE);
+        ownsNode = YES;
+        if (readerUID != geteuid() && fchownat(dir, "ls", readerUID, (gid_t)-1, AT_SYMLINK_NOFOLLOW) != 0)
+            return IKLiveSocketFailure(status, @"node-owner", errno);
+        if (fchmodat(dir, "ls", 0600, AT_SYMLINK_NOFOLLOW) != 0) return IKLiveSocketFailure(status, @"node-mode", errno);
+        if (listen(fd, 4) != 0) return IKLiveSocketFailure(status, @"listen", errno);
+        dispatch_queue_t queue = dispatch_queue_create("com.islandkit.lyrics.socket",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        _listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
+        if (!_listener) return IKLiveSocketFailure(status, @"listen-source", ENOMEM);
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(_listener, ^{
+            @autoreleasepool {
+                int peer = accept(fd, NULL, NULL);
+                if (peer < 0) return;
+                uid_t uid;
+                gid_t group;
+                if (IKConfigureLiveSocket(peer) && getpeereid(peer, &uid, &group) == 0 && (uid == 0 || uid == geteuid() || uid == readerUID))
+                    IKSendLiveLyrics(peer, weakSelf.payload);
+                close(peer);
+            }
+        });
+        dispatch_source_set_cancel_handler(_listener, ^{
+            struct stat current;
+            if (fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 && current.st_dev == inode.st_dev && current.st_ino == inode.st_ino)
+                unlinkat(dir, "ls", 0);
+            close(fd);
+            close(lock);
+            close(dir);
+        });
+        listening = YES;
+        dispatch_resume(_listener);
+        if (status) *status = @{@"stage":@"ready", @"errno":@0};
+        return self;
+    } @finally {
+        if (!listening) {
+            if (ownsNode) unlinkat(dir, "ls", 0);
+            if (fd >= 0) close(fd);
+            if (lock >= 0) close(lock);
+            close(dir);
         }
-    });
-    dispatch_source_set_cancel_handler(_listener, ^{
-        struct stat current;
-        if (fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 && current.st_dev == inode.st_dev && current.st_ino == inode.st_ino)
-            unlinkat(dir, "ls", 0);
-        close(fd);
-        close(lock);
-        close(dir);
-    });
-    dispatch_resume(_listener);
-    return self;
+    }
 }
 
 - (void)dealloc { if (_listener) dispatch_source_cancel(_listener); }
@@ -155,43 +181,56 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
 @end
 
 NSDictionary *IKReadLiveLyrics(NSURL *directory) {
+    return IKReadLiveLyricsWithStatus(directory, NULL);
+}
+
+NSDictionary *IKReadLiveLyricsWithStatus(NSURL *directory, NSDictionary **status) {
     struct sockaddr_un address;
-    if (!IKLiveLyricsAddress(directory, &address)) return nil;
+    if (!IKLiveLyricsAddress(directory, &address)) return IKLiveSocketFailure(status, @"address", directory.isFileURL ? ENAMETOOLONG : EINVAL);
     struct stat inode;
-    if (lstat(address.sun_path, &inode) != 0 || !S_ISSOCK(inode.st_mode)) return nil;
+    if (lstat(address.sun_path, &inode) != 0) return IKLiveSocketFailure(status, @"stat-node", errno);
+    if (!S_ISSOCK(inode.st_mode)) return IKLiveSocketFailure(status, @"verify-node", ENOTSOCK);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return nil;
+    if (fd < 0) return IKLiveSocketFailure(status, @"create-socket", errno);
     NSMutableData *data = [NSMutableData data];
-    BOOL complete = NO;
     double deadline = NSProcessInfo.processInfo.systemUptime + 0.25;
-    if (IKConfigureLiveSocket(fd)) {
-        BOOL connected = connect(fd, (const struct sockaddr *)&address, address.sun_len) == 0;
-        if (!connected && errno == EINPROGRESS && IKWaitLiveSocket(fd, POLLOUT, deadline)) {
-            int error = 0;
-            socklen_t length = sizeof(error);
-            connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0;
-        }
-        uid_t uid;
-        gid_t group;
-        if (connected && getpeereid(fd, &uid, &group) == 0 && (uid == inode.st_uid || uid == 0)) {
-            uint8_t bytes[8192];
-            while (IKWaitLiveSocket(fd, POLLIN, deadline)) {
-                ssize_t count = recv(fd, bytes, sizeof(bytes), 0);
-                if (count == 0) { complete = YES; break; }
-                if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-                if (count < 0 || (NSUInteger)count > IKLiveLyricsLimit - data.length) break;
-                [data appendBytes:bytes length:(NSUInteger)count];
+    @try {
+        if (!IKConfigureLiveSocket(fd)) return IKLiveSocketFailure(status, @"socket-options", errno);
+        int error = connect(fd, (const struct sockaddr *)&address, address.sun_len) == 0 ? 0 : errno;
+        if (error == EINPROGRESS) {
+            error = IKWaitLiveSocket(fd, POLLOUT, deadline);
+            if (!error) {
+                socklen_t length = sizeof(error);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0) error = errno;
             }
         }
+        if (error) return IKLiveSocketFailure(status, @"connect", error);
+        uid_t uid;
+        gid_t group;
+        if (getpeereid(fd, &uid, &group) != 0) return IKLiveSocketFailure(status, @"peer", errno);
+        if (uid != inode.st_uid && uid != 0) return IKLiveSocketFailure(status, @"peer", EPERM);
+        uint8_t bytes[8192];
+        for (;;) {
+            int waitError = IKWaitLiveSocket(fd, POLLIN, deadline);
+            if (waitError) return IKLiveSocketFailure(status, @"read", waitError);
+            ssize_t count = recv(fd, bytes, sizeof(bytes), 0);
+            if (count == 0) break;
+            if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (count < 0) return IKLiveSocketFailure(status, @"read", errno);
+            if ((NSUInteger)count > IKLiveLyricsLimit - data.length) return IKLiveSocketFailure(status, @"read-limit", EMSGSIZE);
+            [data appendBytes:bytes length:(NSUInteger)count];
+        }
+    } @finally {
+        close(fd);
     }
-    close(fd);
-    if (!complete || !data.length) return nil;
+    if (!data.length) return IKLiveSocketFailure(status, @"empty", 0);
     id packet = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nil error:nil];
-    if (![packet isKindOfClass:NSDictionary.class]) return nil;
+    if (![packet isKindOfClass:NSDictionary.class]) return IKLiveSocketFailure(status, @"decode", EINVAL);
     for (NSString *key in @[@"recording", @"timeline", @"clock"]) {
         id value = packet[key];
-        if (value && ![value isKindOfClass:NSDictionary.class]) return nil;
+        if (value && ![value isKindOfClass:NSDictionary.class]) return IKLiveSocketFailure(status, @"decode", EINVAL);
     }
+    if (status) *status = @{@"stage":@"ok", @"errno":@0};
     return packet;
 }
 

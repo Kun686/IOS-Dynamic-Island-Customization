@@ -26,8 +26,8 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (BOOL)refreshLyricsBridge { return NO; }
 - (void)advanceLyricsBridge {}
 - (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
-                     lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow {}
-+ (void)requestPlaybackSnapshot:(void (^)(void))completion { completion(); }
+                     lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow geometry:(NSDictionary *)geometry {}
++ (void)requestPlaybackSnapshot:(void (^)(BOOL))completion { completion(YES); }
 - (void)refreshLyricTiming {}
 + (NSString *)playbackDiagnosticReport { return nil; }
 + (NSString *)sampleReportAtURL:(NSURL *)folder { return nil; }

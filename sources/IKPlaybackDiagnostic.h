@@ -12,6 +12,7 @@
 
 // Retain symbol-shaped field names. Values, absolute paths and arbitrary strings stay out of diagnostics.
 BOOL IKMetadataSymbol(id key);
+NSString *IKLyricTransportSummary(id status);
 BOOL IKLyricSymbol(NSString *key);
 NSDictionary *IKLyricFileShape(NSURL *url);
 NSString *IKFileShapeSummary(NSDictionary *shape);

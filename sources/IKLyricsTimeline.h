@@ -27,9 +27,11 @@ NSData *IKReadLyricFile(NSURL *url);
 @interface IKLiveLyricsPublisher : NSObject
 - (instancetype)initWithDirectory:(NSURL *)directory;
 - (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID;
+- (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID status:(NSDictionary **)status;
 - (BOOL)publishSnapshot:(NSDictionary *)snapshot;
 @end
 NSDictionary *IKReadLiveLyrics(NSURL *directory);
+NSDictionary *IKReadLiveLyricsWithStatus(NSURL *directory, NSDictionary **status);
 
 NSString *IKDecodeLyricText(NSData *data);
 NSArray<NSString *> *IKRecordingFilenames(NSString *bundle, NSDictionary *track);

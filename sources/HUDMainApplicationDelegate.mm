@@ -100,10 +100,8 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     // 设置页会在滑块拖动时连续发通知。相同上下文和层级已经登记成功时跳过，
     // 只有真正改变层级或窗口上下文时才重新登记。
     SEL unregisterSelector = NSSelectorFromString(@"unregisterWindowWithContextID:");
-    if (!force && _hasRegisteredWindow && _registeredContextID == contextId
-        && fabs(_registeredWindowLevel - windowLevel) < 0.5) {
-        return;
-    }
+    BOOL changed = !_hasRegisteredWindow || _registeredContextID != contextId || fabs(_registeredWindowLevel - windowLevel) >= 0.5;
+    if (!force && !changed) return;
     if (_hasRegisteredWindow && [_windowHostingController respondsToSelector:unregisterSelector]) {
         NSMethodSignature *unregisterSignature = [NSMethodSignature signatureWithObjCTypes:"v@:I"];
         NSInvocation *unregisterInvocation = [NSInvocation invocationWithMethodSignature:unregisterSignature];
@@ -124,7 +122,7 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     _registeredWindowLevel = windowLevel;
     _hasRegisteredWindow = YES;
 #pragma clang diagnostic pop
-    [IKPrefs log:[NSString stringWithFormat:@"windowLevel applied=%.0f context=%u", windowLevel, contextId]];
+    if (changed) [IKPrefs log:[NSString stringWithFormat:@"windowLevel applied=%.0f context=%u", windowLevel, contextId]];
 }
 
 - (void)scheduleWindowLevelRegistrationRetries {

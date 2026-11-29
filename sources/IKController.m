@@ -1035,8 +1035,14 @@ static NSInteger IKStateKind(IKState state) {
     IKIslandView *island = self.island;
     IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
     NSUInteger lyricRow = state == IKStateLyric ? (island.lyricLines >= 2 ? 2 : 1) : state == IKStateLyricHang ? 1 : 0;
+    NSMutableDictionary *geometry = [[island playbackGeometryForLyricRow:lyricRow] mutableCopy];
+    geometry[@"native"] = IKDiagnosticFrame([self systemIslandState].frame);
+    CGRect cutout = [self cutoutRect];
+    id<UICoordinateSpace> screen = self.container.window.screen.coordinateSpace;
+    if (screen) cutout = [self.container convertRect:cutout toCoordinateSpace:screen];
+    geometry[@"cutoutBottom"] = @(CGRectGetMaxY(cutout));
     [[IKMusicCenter shared] recordHUDPlaybackState:state hiddenRows:island.hiddenTextRows
-                                           visible:island.isTextContentVisible lyricText:island.showsLyricText lyricRow:lyricRow];
+                                           visible:island.isTextContentVisible lyricText:island.showsLyricText lyricRow:lyricRow geometry:geometry];
 }
 
 - (void)update {

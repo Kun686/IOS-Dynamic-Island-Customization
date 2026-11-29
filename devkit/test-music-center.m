@@ -139,6 +139,7 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     [center refresh];
     check([center.bridgeLyric isEqual:@"下句"] && center.currentElapsed >= 8.5 && center.currentElapsed < 9,
           "select the correct line using the host clock when MediaRemote has no elapsed position");
+    [center publishHUDPlaybackSnapshot];
     check([[IKMusicCenter playbackDiagnosticReport] containsString:@"com.tencent.QQMusic 插件时钟来源=metadata"],
           "the diagnostic exposes the latest usable player clock");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@2.25};
@@ -151,31 +152,42 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     [center refreshLyricTiming];
     check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3,
           "prefer a known system position even to a newer metadata snapshot");
-    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:1];
+    NSDictionary *geometry = @{@"fitted":@YES, @"capsule":@[@10,@8,@190,@65], @"row":@[@20,@51,@170,@16],
+                               @"native":@[@15,@12,@180,@36], @"textWidth":@183.5, @"cutoutBottom":@46};
+    [NSFileManager.defaultManager removeItemAtPath:IKHUDPlaybackPath() error:nil];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:1 geometry:geometry];
     check(![NSFileManager.defaultManager fileExistsAtPath:IKHUDPlaybackPath()], "rendering keeps the snapshot in memory");
-    __block BOOL exported = NO;
-    [IKMusicCenter requestPlaybackSnapshot:^{ exported = YES; }];
+    __block BOOL exported = NO, responded = NO;
+    [IKMusicCenter requestPlaybackSnapshot:^(BOOL received) { exported = YES; responded = received; }];
     // Feed the real Darwin handler directly, independent of notifyd in the test host.
     IKLyricsBridgeChanged(NULL, NULL, CFSTR(IKRequestHUDPlaybackDarwin), NULL, NULL);
     double deadline = NSProcessInfo.processInfo.systemUptime + 2;
     while (!exported && NSProcessInfo.processInfo.systemUptime < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
-    check(exported && IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"], "a request publishes a snapshot before export completes");
+    check(exported && responded && IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"], "a request publishes a snapshot before export completes");
     NSString *report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"悬浮窗播放快照"] && [report containsString:@"clock=system systemPosition=1"] &&
           [report containsString:@"lines=2 first=1.000 last=10.000 selected=1"] &&
           [report containsString:@"island state=2 contentVisible=1 hiddenRows=2 lyricText=1 lyricRow=1"] && ![report containsString:@"上句"],
           "diagnostic exports the selected lyric number and layout without lyric text");
+    check([report containsString:@"geometry fitted=1 capsule=[10.0 8.0 190.0 65.0] row=[20.0 51.0 170.0 16.0] textWidth=183.5 native=[15.0 12.0 180.0 36.0] cutoutBottom=46.0"],
+          "export the screen layout and the calibrated cutout as numeric geometry");
+    NSMutableDictionary *beforeSleep = [center.hudPlaybackSnapshot mutableCopy];
+    beforeSleep[@"wall"] = @([beforeSleep[@"wall"] doubleValue] - 120);
+    center.hudPlaybackSnapshot = beforeSleep;
+    [center publishHUDPlaybackSnapshot];
+    check([IKHUDPlaybackSummary(IKHUDPlaybackSample()) containsString:@"geometry fitted=1"],
+          "a fresh reply keeps pre-sleep layout available even when wall and uptime ages differ");
 
     NSUInteger beforeHidden = messages.count;
-    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2 geometry:nil];
     check(center.hiddenLyricSince > 0 && messages.count == beforeHidden, "begin timing a selected lyric hidden in the second row");
     center.hiddenLyricSince -= 2.1;
-    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
-    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2 geometry:nil];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2 geometry:nil];
     NSString *hiddenEvent = [NSString stringWithFormat:@"11-29 23:03:35 %@\n", messages.lastObject];
     check(messages.count == beforeHidden + 1 && [hiddenEvent containsString:@"state=2 selected=1 row=2 hiddenRows=2 contentVisible=1"],
           "persist one event if a selected row stays hidden for two seconds");
-    [center recordHUDPlaybackState:1 hiddenRows:3 visible:YES lyricText:NO lyricRow:0];
+    [center recordHUDPlaybackState:1 hiddenRows:3 visible:YES lyricText:NO lyricRow:0 geometry:nil];
     check(center.hiddenLyricSince == 0 && messages.count == beforeHidden + 1, "compact mode intentionally hides lyrics");
 
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@15};
@@ -197,8 +209,8 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
                        encoding:NSUTF8StringEncoding error:nil], "write a logged gap for the export test");
     playing = NO;
     [center refresh];
-    [center recordHUDPlaybackState:2 hiddenRows:3 visible:YES lyricText:NO lyricRow:1];
-    check([IKHUDPlaybackSummary() containsString:@"selected=1"], "subsequent renders do not rewrite the saved snapshot");
+    [center recordHUDPlaybackState:2 hiddenRows:3 visible:YES lyricText:NO lyricRow:1 geometry:nil];
+    check([IKHUDPlaybackSummary(IKHUDPlaybackSample()) containsString:@"selected=1"], "subsequent renders do not rewrite the saved snapshot");
     [center publishHUDPlaybackSnapshot];
     report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"last=10.000 selected=0"] &&
@@ -209,9 +221,9 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     NSNumber *lastPublishedAt = IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"];
     exported = NO;
     double requestedAt = NSProcessInfo.processInfo.systemUptime;
-    [IKMusicCenter requestPlaybackSnapshot:^{ exported = YES; }];
+    [IKMusicCenter requestPlaybackSnapshot:^(BOOL received) { exported = YES; responded = received; }];
     while (!exported && NSProcessInfo.processInfo.systemUptime < requestedAt + 2) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
-    check(exported && NSProcessInfo.processInfo.systemUptime - requestedAt >= IKPlaybackSnapshotTimeout &&
+    check(exported && !responded && NSProcessInfo.processInfo.systemUptime - requestedAt >= IKPlaybackSnapshotTimeout &&
           [IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"] isEqual:lastPublishedAt],
           "a nonresponding HUD releases export after the deadline and preserves the old snapshot");
 }
@@ -241,6 +253,26 @@ static void testLiveHandoff(IKMusicCenter *center) {
     check([settingsTarget()[@"mode"] isEqual:@"播放器时间轴"] &&
           ![NSFileManager.defaultManager fileExistsAtPath:[store stringByAppendingPathComponent:@"active-recording.plist"]],
           "settings queries the live track without writing a recording file");
+    [center publishHUDPlaybackSnapshot];
+    check([[IKMusicCenter playbackDiagnosticReport] containsString:@"歌词桥接=内存（悬浮窗 stage=ok errno=0 playing=1"],
+          "export the HUD's successful socket read");
+    [NSFileManager.defaultManager removeItemAtURL:[folder URLByAppendingPathComponent:@"ls"] error:nil];
+    playing = NO;
+    [center refresh];
+    [center requestHUDPlaybackSnapshot];
+    deadline = NSProcessInfo.processInfo.systemUptime + 1;
+    while (center.hudSnapshotPending && NSProcessInfo.processInfo.systemUptime < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    NSString *failedRead = [NSString stringWithFormat:@"stage=stat-node errno=%d playing=0 retainedTimeline=1", ENOENT];
+    check(!center.hudSnapshotPending && [center.bridgeLyric isEqual:@"此刻歌词"] &&
+          [[IKMusicCenter playbackDiagnosticReport] containsString:failedRead],
+          "a paused read failure gets exported while preserving the current timeline");
+    NSString *event = [NSString stringWithFormat:@"lyric bridge app=%@ stage=stat-node errno=%d playing=0", bundle, ENOENT];
+    check([messages containsObject:event], "a changed bridge error is recorded in the HUD log");
+    NSString *logLine = [NSString stringWithFormat:@"11-30 01:23:45 %@\n", event];
+    [logLine writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    check([[IKMusicCenter playbackDiagnosticReport] containsString:event], "transport changes survive report filtering");
+    playing = YES;
     metadata = @{@"Title":@"下一首", @"Artist":@"新歌歌手", @"Duration":@100.5, @"ElapsedTime":@0, @"QueueIndex":@35};
     [center refresh];
     check(!center.lyricsBridgeActive, "do not display the previous socket timeline for an equal-duration next track");

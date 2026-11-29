@@ -7,6 +7,7 @@
 #import "IKPrefs.h"
 #import "IKNetLyrics.h"
 #import <objc/message.h>
+#import <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -61,8 +62,8 @@ static NSString *IKAdjacentFile(NSString *playerPath, NSString *name) {
     return [playerPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
 }
 
-static NSDictionary *IKReadPlayerPacket(NSString *path) {
-    return path.length ? IKReadLiveLyrics([NSURL fileURLWithPath:path.stringByDeletingLastPathComponent isDirectory:YES]) : nil;
+static NSDictionary *IKReadPlayerPacket(NSString *path, NSDictionary **status) {
+    return IKReadLiveLyricsWithStatus(path.length ? [NSURL fileURLWithPath:path.stringByDeletingLastPathComponent isDirectory:YES] : nil, status);
 }
 
 static NSDictionary *IKSnapshot(NSString *path);
@@ -171,6 +172,9 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 @property(nonatomic, copy) NSString *title, *artist, *album, *mediaApplicationID, *playerPath;
 @property(nonatomic, copy) NSDictionary *recording, *nativeClock;
 @property(nonatomic, copy) NSDictionary *playerPacket;
+@property(nonatomic, copy) NSDictionary *playerReadStatus;
+@property(nonatomic) double playerReadAt;
+@property(nonatomic) BOOL playerReadPlaying, hudSnapshotPending;
 @property(nonatomic) BOOL playerReadPending, playerReadAgain;
 @property(nonatomic) NSUInteger playerScope;
 @property(nonatomic, strong) IKLiveLyricsPublisher *activeRecordingPublisher;
@@ -181,6 +185,7 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 - (void)publishActiveRecording;
 - (void)logPlayerDiagnostic;
 - (void)publishHUDPlaybackSnapshot;
+- (void)requestHUDPlaybackSnapshot;
 @property(nonatomic, strong) IKRecordingTracker *tracker;
 @property(nonatomic, copy) NSDictionary *rawTrack, *pairedBase;
 @property(nonatomic, strong) NSNumber *queueIndex;
@@ -212,6 +217,7 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 @property(nonatomic) NSUInteger generation;
 // 当前时间轴来源：import / player / net / legacy。
 @property(nonatomic, copy) NSString *bridgeSource;
+@property(nonatomic, copy) NSString *importFailure;
 // 联网查询的状态。netToken 在换歌、换播放器、关开关时递增，用来丢弃过期回调
 @property(nonatomic, copy) NSString *netSession;
 @property(nonatomic, copy) NSArray *netQueryKey;
@@ -236,7 +242,7 @@ static void IKLyricsBridgeChanged(CFNotificationCenterRef center, void *observer
         IKMusicCenter *m = [IKMusicCenter shared];
         if (diagnostic) { [m logPlayerDiagnostic]; return; }
         if (request) { [m syncRecording]; [m publishActiveRecording]; return; }
-        if (snapshot) { [m publishHUDPlaybackSnapshot]; return; }
+        if (snapshot) { [m requestHUDPlaybackSnapshot]; return; }
         [m requestPlayerPacket];
         if (recording) [m syncRecording];
         else if (clockOnly) [m loadPlayerClock];
@@ -347,19 +353,19 @@ static NSDictionary *IKSnapshot(NSString *path) {
     return [value isKindOfClass:NSDictionary.class] ? value : nil;
 }
 
-static NSDictionary *IKImportedTimeline(NSString *path, double duration) {
-    NSDictionary *binding = IKSnapshot(path);
+static NSDictionary *IKImportedTimeline(NSDictionary *binding, double duration, NSString **failure) {
     NSData *bookmark = binding[@"bookmark"];
     if (!bookmark) return binding;
-    if (![bookmark isKindOfClass:NSData.class]) return nil;
+    if (![bookmark isKindOfClass:NSData.class]) { if (failure) *failure = @"bookmark"; return nil; }
     NSURL *original = [NSURL URLByResolvingBookmarkData:bookmark options:NSURLBookmarkResolutionWithoutUI
                                          relativeToURL:nil bookmarkDataIsStale:nil error:nil];
-    if (!original.isFileURL) return nil;
+    if (!original.isFileURL) { if (failure) *failure = @"resolve"; return nil; }
     BOOL scoped = [original startAccessingSecurityScopedResource];
     NSData *bytes = IKReadLyricFile(original);
     if (scoped) [original stopAccessingSecurityScopedResource];
+    if (!bytes) { if (failure) *failure = @"read"; return nil; }
     NSArray *lines = IKParseTimedLyrics(IKDecodeLyricText(bytes), duration);
-    if (!lines.count) return nil;
+    if (!lines.count) { if (failure) *failure = @"parse"; return nil; }
     NSMutableDictionary *timeline = [binding mutableCopy];
     timeline[@"lines"] = lines;
     return timeline;
@@ -379,30 +385,48 @@ static NSURL *IKActiveRecordingDirectory(void) {
     if (!self.activeRecordingPublisher) return;
     NSMutableDictionary *recording = [[self.tracker snapshotAtUptime:now wall:NSDate.date.timeIntervalSince1970] mutableCopy];
     if (self.recording) [recording addEntriesFromDictionary:self.recording];
-    [self.activeRecordingPublisher publishSnapshot:@{@"recording":recording ?: @{}, @"source":self.bridgeSource ?: @""}];
+    [self.activeRecordingPublisher publishSnapshot:@{@"recording":recording ?: @{}, @"source":self.bridgeSource ?: @"",
+                                                     @"importFailure":self.importFailure ?: @""}];
 }
 
 - (void)requestPlayerPacket {
     NSString *path = self.playerPath;
-    if (!path.length) return;
+    if (!path.length) {
+        if (self.hudSnapshotPending) [self publishHUDPlaybackSnapshot];
+        return;
+    }
     if (self.playerReadPending) { self.playerReadAgain = YES; return; }
     self.playerReadPending = YES;
     NSUInteger scope = self.playerScope;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *packet = IKReadPlayerPacket(path);
+        NSDictionary *status = nil;
+        NSDictionary *packet = IKReadPlayerPacket(path, &status);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.playerReadPending = NO;
-            if (packet && scope == self.playerScope && [path isEqualToString:self.playerPath]) {
-                self.playerPacket = packet;
-                [self syncRecording];
-                [self loadPlayerClock];
-                [self refreshLyricsBridge];
-                [[NSNotificationCenter defaultCenter] postNotificationName:IKMusicDidChangeNotification object:self];
+            BOOL current = scope == self.playerScope && [path isEqualToString:self.playerPath];
+            if (current) {
+                BOOL playing = self.isPlaying;
+                if (![status isEqual:self.playerReadStatus]) {
+                    NSString *brief = IKLyricTransportSummary(status);
+                    if (brief && IKSupportedPlayer(self.mediaApplicationID))
+                        [IKPrefs log:[NSString stringWithFormat:@"lyric bridge app=%@ %@ playing=%d", self.mediaApplicationID, brief, playing]];
+                }
+                self.playerReadStatus = status;
+                self.playerReadAt = NSProcessInfo.processInfo.systemUptime;
+                self.playerReadPlaying = playing;
+                // A transient failure leaves the last validated timeline available to this recording.
+                if (packet) {
+                    self.playerPacket = packet;
+                    [self syncRecording];
+                    [self loadPlayerClock];
+                    [self refreshLyricsBridge];
+                    [[NSNotificationCenter defaultCenter] postNotificationName:IKMusicDidChangeNotification object:self];
+                }
+                if (self.hudSnapshotPending) [self publishHUDPlaybackSnapshot];
             }
-            if (self.playerReadAgain) {
-                self.playerReadAgain = NO;
-                [self requestPlayerPacket];
-            }
+            BOOL again = self.playerReadAgain || self.hudSnapshotPending;
+            self.playerReadAgain = NO;
+            if (again) [self requestPlayerPacket];
         });
     });
 }
@@ -519,7 +543,13 @@ static NSURL *IKActiveRecordingDirectory(void) {
     NSUInteger playerIndex = imports.count, netEnd = playerIndex + 1 + (net != nil);
     NSMutableArray *key = [NSMutableArray arrayWithObject:bid ?: @""];
     for (NSUInteger i = 0; i < files.count; i++) {
-        if (i == playerIndex && self.playerPacket) [key addObject:self.playerPacket[@"timeline"] ?: NSNull.null];
+        if (i == playerIndex && self.playerPacket) {
+            NSDictionary *timeline = self.playerPacket[@"timeline"];
+            id revision = timeline[@"revision"], session = timeline[@"playSession"];
+            id stamp = [revision isKindOfClass:NSNumber.class] && [session isKindOfClass:NSString.class]
+                ? @[session, revision] : timeline;
+            [key addObject:stamp ?: NSNull.null];
+        }
         else if (i > playerIndex && i < netEnd) [key addObject:net];
         else [key addObject:IKFileStamp(files[i])];
     }
@@ -531,6 +561,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
         self.bridgeLines = nil;
         self.bridgeTitle = nil;
         self.bridgeSource = nil;
+        NSString *previousImportFailure = self.importFailure;
+        self.importFailure = nil;
         self.singleCue = NO;
         // 播放器只给了当前一句（没有整首时间轴）时先记下，联网缓存有整首就用联网的
         NSDictionary *cue = nil, *chosen = nil;
@@ -539,8 +571,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
             if (key[i+1] == NSNull.null) continue;
             BOOL fromNet = i > playerIndex && i < netEnd;
             BOOL fromLivePlayer = i == playerIndex && self.playerPacket != nil;
-            NSDictionary *d = fromLivePlayer ? self.playerPacket[@"timeline"] : fromNet ? net :
-                i < playerIndex ? IKImportedTimeline(files[i], self.duration) : IKSnapshot(files[i]);
+            NSDictionary *d = fromLivePlayer ? self.playerPacket[@"timeline"] : fromNet ? net : IKSnapshot(files[i]);
             if (!d || [d[@"active"] isEqual:@NO]) continue;
             if (fromLivePlayer && ![d[@"playSession"] isEqual:self.pairedBase[@"playSession"]]) continue;
             NSString *declared = IKLyricString(d[@"bundleID"], 256);
@@ -551,6 +582,11 @@ static NSURL *IKActiveRecordingDirectory(void) {
             id persistent = [d[@"unstablePersistentID"] isEqual:@YES] ? nil : d[@"persistentID"];
             NSDictionary *identity = IKTrackIdentity(d[@"externalID"], persistent, d[@"title"] ?: d[@"trackTitle"], d[@"artist"], dur);
             if (!fromLivePlayer && !IKSameRecording(track, identity)) continue;
+            if (i < playerIndex) {
+                NSString *failure = nil;
+                d = IKImportedTimeline(d, self.duration, &failure);
+                if (!d) { self.importFailure = failure; continue; }
+            }
             NSArray *rows = IKNormalizeLyricLines(d[@"lines"] ?: d[@"timeline"] ?: d[@"lyricsLines"], ms, self.duration);
             if (!rows.count) rows = IKParseTimedLyrics(d[@"lrc"] ?: d[@"lyrics"], self.duration);
             BOOL single = NO;
@@ -587,9 +623,12 @@ static NSURL *IKActiveRecordingDirectory(void) {
             self.bridgeTitle = chosen[@"title"] == NSNull.null ? nil : chosen[@"title"];
             self.singleCue = [chosen[@"single"] boolValue];
             self.bridgeSource = chosen[@"kind"];
+            if ([self.bridgeSource isEqual:@"import"]) self.importFailure = nil;
             [IKPrefs log:[NSString stringWithFormat:@"lyrics timeline app=%@ source=%@%@ lines=%lu karaoke=%d",
                           bid, chosen[@"source"], chosen[@"field"], (unsigned long)rows.count, IKKaraokeLineCount(rows) > 0]];
         }
+        if (self.importFailure && ![self.importFailure isEqual:previousImportFailure] && IKSupportedPlayer(bid))
+            [IKPrefs log:[NSString stringWithFormat:@"lyric import app=%@ stage=%@", bid, self.importFailure]];
     }
     self.lyricsBridgeActive = self.bridgeLines.count > 0;
     [self refreshLyricTiming];
@@ -769,7 +808,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
 }
 
 - (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
-                     lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow {
+                     lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow geometry:(NSDictionary *)geometry {
     double uptime = NSProcessInfo.processInfo.systemUptime;
     IKPlaybackReading reading = self.lyricReading;
     NSUInteger selected = self.lyricLineNumber;
@@ -798,13 +837,33 @@ static NSURL *IKActiveRecordingDirectory(void) {
         @"lines":@(self.bridgeLines.count), @"selected":@(selected), @"uptime":@(uptime), @"wall":@(NSDate.date.timeIntervalSince1970),
         @"position":@(reading.position), @"selection":@(self.lyricSelectionPosition), @"rate":@(reading.rate),
         @"selectionUptime":@(self.lyricSelectionUptime),
+        @"geometry":geometry ?: @{},
         @"first":@([self.bridgeLines.firstObject[@"start"] doubleValue]), @"last":@([self.bridgeLines.lastObject[@"end"] doubleValue])};
 }
 
+- (void)requestHUDPlaybackSnapshot {
+    self.hudSnapshotPending = YES;
+    if (!self.playerReadPending) [self requestPlayerPacket];
+}
+
 - (void)publishHUDPlaybackSnapshot {
-    NSMutableDictionary *sample = [self.hudPlaybackSnapshot mutableCopy];
-    if (!sample) return;
-    sample[@"publishedAt"] = @(NSProcessInfo.processInfo.systemUptime);
+    self.hudSnapshotPending = NO;
+    NSMutableDictionary *sample = [self.hudPlaybackSnapshot mutableCopy] ?: [NSMutableDictionary dictionary];
+    double now = NSProcessInfo.processInfo.systemUptime, wall = NSDate.date.timeIntervalSince1970;
+    sample[@"publishedAt"] = @(now);
+    sample[@"publishedWall"] = @(wall);
+    if (IKSupportedPlayer(self.mediaApplicationID)) {
+        NSDictionary *status = self.playerReadStatus ?: (self.playerPath.length ? @{@"stage":@"waiting", @"errno":@0}
+                                                                                : @{@"stage":@"no-container", @"errno":@(ENOENT)});
+        sample[@"bridge"] = @{@"app":self.mediaApplicationID, @"status":status, @"uptime":@(self.playerReadAt),
+            @"playing":@(self.playerReadStatus ? self.playerReadPlaying : self.isPlaying),
+            @"retainedTimeline":@(self.playerPacket && [self.bridgeSource isEqual:@"player"] && ![status[@"stage"] isEqual:@"ok"])};
+        id source = self.nativeClock[@"clockSource"];
+        double position = 0, rate = 0;
+        if ([@[@"metadata", @"item"] containsObject:source ?: NSNull.null] &&
+            IKPlayerPosition(self.nativeClock, self.mediaApplicationID, self.recording, self.isPlaying, now, wall, &position, &rate))
+            sample[@"pluginClock"] = @{@"source":source, @"position":@(position), @"rate":@(rate)};
+    }
     [sample writeToFile:IKHUDPlaybackPath() atomically:YES];
 }
 
@@ -864,6 +923,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
     self.recording = nil;
     self.nativeClock = nil;
     self.playerPacket = nil;
+    self.playerReadStatus = nil;
+    self.playerReadAt = 0;
     self.playerScope++;
     self.systemHasPosition = NO;
     self.systemDiscontinuity = 0;
@@ -882,6 +943,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
     self.netQueryKey = nil;
     self.netInFlight = NO;
     self.bridgeSource = nil;
+    self.importFailure = nil;
     self.netTimeline = nil;
     self.lyricGapSession = nil;
     self.lyricGapSince = 0;
@@ -927,7 +989,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
 static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
     NSDictionary *raw = IKSystemTrack(info);
     NSString *playerPath = IKPlayerLyricsPath(bid);
-    NSDictionary *memory = IKReadPlayerPacket(playerPath);
+    NSDictionary *memory = IKReadPlayerPacket(playerPath, NULL);
     NSDictionary *live = memory ? memory[@"recording"] : IKSnapshot(IKAdjacentFile(playerPath,@"recording.plist"));
     NSDictionary *hud = IKReadLiveLyrics(IKActiveRecordingDirectory());
     NSDictionary *hudRecording = hud ? hud[@"recording"] : IKSnapshot([IKDataDir stringByAppendingPathComponent:@"active-recording.plist"]);
@@ -957,8 +1019,16 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
     if (!hasLines && [hud[@"source"] isEqual:@"net"] && IKSameRecording(hudRecording, target))
         target[@"mode"] = @"联网时间轴（QQ 音乐/网易云）";
     // A manual binding points to the source file; it also accepts legacy imported timelines.
+    BOOL hasBinding = NO, readableBinding = NO;
     for (NSURL *url in IKImportURLs(bid,target)) {
-        if (IKSameRecording(target,IKSnapshot(url.path))) { target[@"mode"] = @"已绑定本地时间轴"; break; }
+        NSDictionary *binding = IKSnapshot(url.path);
+        if (!IKSameRecording(target,binding)) continue;
+        hasBinding = YES;
+        if (IKImportedTimeline(binding, [target[@"duration"] doubleValue], NULL)) { readableBinding = YES; break; }
+    }
+    if (hasBinding) {
+        BOOL unreadableInHUD = IKSameRecording(hudRecording,target) && [@[@"bookmark", @"resolve", @"read", @"parse"] containsObject:hud[@"importFailure"] ?: @""];
+        target[@"mode"] = readableBinding && !unreadableInHUD ? @"已绑定本地时间轴" : @"已绑定本地时间轴 · 原文件读不到，请重新选择";
     }
     return target;
 }
@@ -1033,21 +1103,35 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
     return [IKDataDir stringByAppendingPathComponent:name];
 }
 
-static NSString *IKHUDPlaybackSummary(void) {
+static NSDictionary *IKHUDPlaybackSample(void) {
     NSDictionary *sample = IKSnapshot(IKHUDPlaybackPath());
+    id uptime = sample[@"publishedWall"] ? sample[@"publishedAt"] : sample[@"uptime"];
+    id wall = sample[@"publishedWall"] ?: sample[@"wall"];
+    if (![uptime isKindOfClass:NSNumber.class] || ![wall isKindOfClass:NSNumber.class]) return nil;
+    double age = NSProcessInfo.processInfo.systemUptime - [uptime doubleValue];
+    double wallAge = NSDate.date.timeIntervalSince1970 - [wall doubleValue];
+    return isfinite(age) && isfinite(wallAge) && age >= 0 && fabs(wallAge - age) <= 2 ? sample : nil;
+}
+
+static NSString *IKHUDRectSummary(id frame) {
+    if (![frame isKindOfClass:NSArray.class] || [frame count] != 4) return @"-";
+    for (id value in frame) if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue])) return @"-";
+    return [NSString stringWithFormat:@"[%.1f %.1f %.1f %.1f]",
+            [frame[0] doubleValue], [frame[1] doubleValue], [frame[2] doubleValue], [frame[3] doubleValue]];
+}
+
+static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
     for (NSString *key in @[@"uptime", @"wall", @"state", @"hiddenRows", @"visible", @"lyricText", @"clock", @"systemPosition",
             @"playing", @"lines", @"selected", @"position", @"selection", @"selectionUptime", @"rate", @"first", @"last"]) {
         id value = sample[key];
         if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue])) return nil;
     }
     double now = NSProcessInfo.processInfo.systemUptime;
-    double age = now - [sample[@"uptime"] doubleValue];
-    double wallAge = NSDate.date.timeIntervalSince1970 - [sample[@"wall"] doubleValue];
-    if (age < 0 || fabs(wallAge - age) > 2) return nil;
+    double age = MAX(0, NSDate.date.timeIntervalSince1970 - [sample[@"wall"] doubleValue]);
     double selectionUptime = [sample[@"selectionUptime"] doubleValue];
     NSString *selectionAge = selectionUptime > 0 && selectionUptime <= now
         ? [NSString stringWithFormat:@"%.1f", now - selectionUptime] : @"-";
-    return [NSString stringWithFormat:@"悬浮窗播放快照（%.1f 秒前）\n"
+    NSString *summary = [NSString stringWithFormat:@"悬浮窗播放快照（布局 %.1f 秒前）\n"
             "  clock=%@ systemPosition=%d position=%.3f selection=%.3f selectionAge=%@ rate=%.3f playing=%d\n"
             "  timeline lines=%lu first=%.3f last=%.3f selected=%lu\n"
             "  island state=%ld contentVisible=%d hiddenRows=%lu lyricText=%d lyricRow=%lu",
@@ -1057,14 +1141,20 @@ static NSString *IKHUDPlaybackSummary(void) {
             [sample[@"last"] doubleValue], [sample[@"selected"] unsignedLongValue], [sample[@"state"] longValue],
             [sample[@"visible"] boolValue], [sample[@"hiddenRows"] unsignedLongValue], [sample[@"lyricText"] boolValue],
             [sample[@"lyricRow"] isKindOfClass:NSNumber.class] ? [sample[@"lyricRow"] unsignedLongValue] : 0UL];
+    NSDictionary *geometry = [sample[@"geometry"] isKindOfClass:NSDictionary.class] ? sample[@"geometry"] : nil;
+    if (!geometry.count) return summary;
+    return [summary stringByAppendingFormat:@"\n  geometry fitted=%d capsule=%@ row=%@ textWidth=%.1f native=%@ cutoutBottom=%.1f",
+        IKNumber(geometry[@"fitted"]) != 0, IKHUDRectSummary(geometry[@"capsule"]), IKHUDRectSummary(geometry[@"row"]),
+        IKNumber(geometry[@"textWidth"]), IKHUDRectSummary(geometry[@"native"]), IKNumber(geometry[@"cutoutBottom"])];
 }
 
-static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(void)) {
-    id stamp = IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"];
+static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(BOOL)) {
+    id stamp = IKHUDPlaybackSample()[@"publishedAt"];
     double publishedAt = [stamp isKindOfClass:NSNumber.class] ? [stamp doubleValue] : 0;
     double now = NSProcessInfo.processInfo.systemUptime;
-    if ((publishedAt >= requestedAt && publishedAt <= now) || now - requestedAt >= IKPlaybackSnapshotTimeout) {
-        completion();
+    BOOL received = publishedAt >= requestedAt && publishedAt <= now;
+    if (received || now - requestedAt >= IKPlaybackSnapshotTimeout) {
+        completion(received);
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -1072,7 +1162,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     });
 }
 
-+ (void)requestPlaybackSnapshot:(void (^)(void))completion {
++ (void)requestPlaybackSnapshot:(void (^)(BOOL))completion {
     double requestedAt = NSProcessInfo.processInfo.systemUptime;
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKRequestHUDPlaybackDarwin), NULL, NULL, true);
     IKWaitForHUDPlaybackSnapshot(requestedAt, completion);
@@ -1081,6 +1171,8 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
 + (NSString *)playbackDiagnosticReport {
     NSString *release = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
     NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"IslandKit 播放诊断 " stringByAppendingString:release]];
+    NSDictionary *hud = IKHUDPlaybackSample();
+    NSDictionary *bridge = [hud[@"bridge"] isKindOfClass:NSDictionary.class] ? hud[@"bridge"] : nil;
     for (NSString *bid in @[@"com.tencent.QQMusic",@"com.netease.cloudmusic"]) {
         NSString *path = IKPlayerLyricsPath(bid);
         NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
@@ -1100,15 +1192,22 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         NSString *missing = denied ? [@"启动记录存在，但" stringByAppendingString:denied] : @"未读到启动记录";
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
             bid, phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
-        NSDictionary *memory = IKReadPlayerPacket(path);
-        NSDictionary *clock = memory ? memory[@"clock"] : IKSnapshot(IKAdjacentFile(path, @"clock.plist"));
-        if (phase) [parts addObject:[NSString stringWithFormat:@"%@ 歌词桥接=%@", bid, memory ? @"内存" : @"未收到内存快照"]];
-        double position = 0, speed = 0;
-        if ([@[@"metadata", @"item"] containsObject:clock[@"clockSource"] ?: @""] &&
-            IKPlayerPosition(clock, bid, clock, YES, NSProcessInfo.processInfo.systemUptime, NSDate.date.timeIntervalSince1970,
-                             &position, &speed)) {
-            [parts addObject:[NSString stringWithFormat:@"%@ 插件时钟来源=%@ 进度=%.2fs 速率=%.2f",
-                bid, clock[@"clockSource"], position, speed]];
+        if ([bridge[@"app"] isKindOfClass:NSString.class] && [bridge[@"app"] caseInsensitiveCompare:bid] == NSOrderedSame) {
+            NSDictionary *status = [bridge[@"status"] isKindOfClass:NSDictionary.class] ? bridge[@"status"] : nil;
+            NSString *brief = IKLyricTransportSummary(status);
+            if (brief) {
+                double readAt = IKNumber(bridge[@"uptime"]), age = NSProcessInfo.processInfo.systemUptime - readAt;
+                NSString *ageText = readAt > 0 && age >= 0 ? [NSString stringWithFormat:@"%.1f", age] : @"-";
+                [parts addObject:[NSString stringWithFormat:@"%@ 歌词桥接=%@（悬浮窗 %@ playing=%d retainedTimeline=%d readAge=%@）",
+                    bid, [status[@"stage"] isEqual:@"ok"] ? @"内存" : @"未收到新包", brief,
+                    [bridge[@"playing"] isEqual:@YES], [bridge[@"retainedTimeline"] isEqual:@YES], ageText]];
+            }
+            NSDictionary *clock = [hud[@"pluginClock"] isKindOfClass:NSDictionary.class] ? hud[@"pluginClock"] : nil;
+            if ([@[@"metadata", @"item"] containsObject:clock[@"source"] ?: NSNull.null])
+                [parts addObject:[NSString stringWithFormat:@"%@ 插件时钟来源=%@ 进度=%.2fs 速率=%.2f",
+                    bid, clock[@"source"], IKNumber(clock[@"position"]), IKNumber(clock[@"rate"])]];
+        } else if (phase) {
+            [parts addObject:[NSString stringWithFormat:@"%@ 歌词桥接=悬浮窗未采样", bid]];
         }
         NSString *history = path ? IKDiagnosticHistory([NSURL fileURLWithPath:path.stringByDeletingLastPathComponent],bid) : nil;
         if (!history) history = IKDiagnosticSummary(IKSnapshot(IKAdjacentFile(path,IKPlaybackDiagnosticsName)),bid,
@@ -1120,7 +1219,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         NSString *file = IKFileShapeSummary(IKSnapshot(IKSelectedShapePath(bid)));
         if (file) [parts addObject:[NSString stringWithFormat:@"%@ selected/%@",bid,file]];
     }
-    [parts addObject:IKHUDPlaybackSummary() ?: @"未读到本次开机的悬浮窗播放快照。"];
+    [parts addObject:IKHUDPlaybackSummary(hud) ?: (hud ? @"悬浮窗已应答，尚无歌词布局快照。" : @"未读到本次开机的悬浮窗播放快照。")];
     // Older HUDs already recorded these events. Export only known fields, never free-form log lines.
     NSURL *url = [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"island.log"]];
     NSString *log = [[NSString alloc] initWithData:IKReadLyricFile(url) ?: [NSData data] encoding:NSUTF8StringEncoding];
@@ -1128,6 +1227,8 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric field=[0-3]"
         "|lyric gap seconds=\\d{1,8}\\.\\d clock=(?:system|item|metadata|estimated) position=-?\\d{1,8}\\.\\d{3} lines=\\d{1,4}(?: phase=(?:before|between|after) first=\\d{1,8}\\.\\d{3} last=\\d{1,8}\\.\\d{3})?"
         "|lyric hidden seconds=\\d{1,8}\\.\\d state=(?:2|4) selected=\\d{1,4} row=[12] hiddenRows=[0-3] contentVisible=[01] lyricText=[01]"
+        "|lyric bridge app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=[a-z-]{1,24} errno=\\d{1,3} playing=[01]"
+        "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
         "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)"
         "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"

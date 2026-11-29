@@ -397,6 +397,9 @@ int main(void) { @autoreleasepool {
     check(bottom == CGRectGetMaxY(nativePill) && !fRow.hidden &&
           CGRectGetMinY(shell) + CGRectGetMinY(fRow.frame) >= CGRectGetMaxY(nativePill) + 2.9,
           "fitted lyric clears the real native outline even when its bottom is below the calibrated cutout");
+    NSDictionary *geometry = [f playbackGeometryForLyricRow:1];
+    check([geometry[@"fitted"] isEqual:@YES] && [geometry[@"capsule"] count] == 4 && [geometry[@"row"] count] == 4 &&
+          [geometry[@"textWidth"] doubleValue] > 0, "layout report contains fitted capsule, row and measured text width");
     f.fitInset = 0;
     f.cutoutBand = 38.17;
     f.state = IKStateMusicCompact;

@@ -4,6 +4,12 @@
 
 typedef struct { CGRect first, second; BOOL fits; } IKCoverTextLayout;
 
+static inline NSArray<NSNumber *> *IKDiagnosticFrame(CGRect frame) {
+    if (CGRectIsNull(frame) || !isfinite(frame.origin.x) || !isfinite(frame.origin.y) ||
+        !isfinite(frame.size.width) || !isfinite(frame.size.height)) return @[];
+    return @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
+}
+
 static inline CGFloat IKHangCutoutBottom(CGRect cutout, CGRect native) {
     return MAX(CGRectGetMaxY(cutout), CGRectGetMaxY(native));
 }

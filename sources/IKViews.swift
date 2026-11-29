@@ -763,13 +763,14 @@ struct LyricView: View {
         let sample = sampleReport
         exportingReport = true
         Task {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                IKMusicCenter.requestPlaybackSnapshot { continuation.resume() }
+            let hudResponded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                IKMusicCenter.requestPlaybackSnapshot { continuation.resume(returning: $0) }
             }
             let (text, failure) = await Task.detached { () -> (String, String?) in
                 let history = IKMusicCenter.playbackDiagnosticReport()
                 // 第一行是本 App 临时目录和数据目录的情况，自定义图标、导出失败时靠它判断是不是权限问题
-                let text = [IKAppStorageDiagnostic(), history, sample].compactMap { $0 }.joined(separator: "\n")
+                let requestStatus = hudResponded ? nil : "本次导出未收到悬浮窗应答，快照可能是上一次的记录。"
+                let text = [IKAppStorageDiagnostic(), requestStatus, history, sample].compactMap { $0 }.joined(separator: "\n")
                 guard IKEnsureDataDirectoryWritable() else {
                     return (text, "数据目录 /var/mobile/Library/IslandKit 不可写，请在首页把运行开关关掉再打开后重试")
                 }
@@ -1009,7 +1010,7 @@ struct LyricView: View {
                     }
                 }
                 .disabled(queryingTrack)
-                if sourceMode == "已绑定本地时间轴" {
+                if sourceMode?.hasPrefix("已绑定本地时间轴") == true {
                     IKActionButton("移除这首歌的绑定", systemImage: "trash", kind: .destructive) {
                         let selectedTrack = target
                         queryingTrack = true
@@ -1367,11 +1368,12 @@ struct AboutView: View {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "播放器和联网歌词只保留当前曲目，手动选文件保存原件引用",
-        "贴合原生岛时将悬挂歌词放在真实下沿以下",
-        "图片代理诊断增加参数名，便于排查微信头像失败",
+        "播放诊断记录插件监听和悬浮窗读取的阶段与错误码",
+        "增加歌词行和原生岛的屏幕位置，减少重复窗口日志",
+        "手动选取的歌词原文件读不到时，在歌词来源中提示重新选择",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.6", "歌词在当前播放会话中使用内存，调整贴合时的悬挂歌词下沿"),
         ("0.7.5", "启动时自检通知图片解码，按需导出悬浮窗快照"),
         ("0.7.4", "系统播放进度优先，增加悬浮窗选句和通知更新诊断"),
         ("0.7.3", "增加流媒体进度兜底，改善原生岛较窄时的悬挂歌词排版"),

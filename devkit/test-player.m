@@ -6,6 +6,10 @@
 #import "IKPlaybackDiagnostic.h"
 #import "IKPlaybackDiagnostics.h"
 #import <math.h>
+#import <errno.h>
+#import <sys/socket.h>
+#import <sys/un.h>
+#import <unistd.h>
 
 @interface IKPlayerLyrics : NSObject
 @property(nonatomic, strong) NSURL *file;
@@ -307,12 +311,43 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     if (!streamDir) return 2;
     NSURL *sessionFolder = [NSURL fileURLWithPath:@(streamDir) isDirectory:YES];
     stream.file = [sessionFolder URLByAppendingPathComponent:@"lyrics.plist"];
+    NSDictionary *readStatus = nil;
+    check(!IKReadLiveLyricsWithStatus(sessionFolder, &readStatus) &&
+          [readStatus isEqual:@{@"stage":@"stat-node", @"errno":@(ENOENT)}], "report a missing listener with its errno");
+    NSURL *node = [sessionFolder URLByAppendingPathComponent:@"ls"];
+    check([@"placeholder" writeToURL:node atomically:YES encoding:NSUTF8StringEncoding error:nil], "create a conflicting fixture node");
+    check(!IKReadLiveLyricsWithStatus(sessionFolder, &readStatus) &&
+          [readStatus isEqual:@{@"stage":@"verify-node", @"errno":@(ENOTSOCK)}], "distinguish a regular file from a socket");
+    IKPlayerLyrics *failedPublisher = [IKPlayerLyrics new];
+    failedPublisher.file = stream.file;
+    [failedPublisher consumeInfo:@{} bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
+    NSURL *statusFile = [sessionFolder URLByAppendingPathComponent:IKNativeSyncName];
+    NSDictionary *failed = [NSDictionary dictionaryWithContentsOfURL:statusFile];
+    check([failed[@"transport"] isEqual:@{@"stage":@"bind", @"errno":@(EADDRINUSE)}] &&
+          [IKNativeSyncSummary(failed,bid) containsString:[NSString stringWithFormat:@"插件歌词监听 stage=bind errno=%d", EADDRINUSE]],
+          "persist the listener failure in the plugin's normal status report");
+    [NSFileManager.defaultManager removeItemAtURL:node error:nil];
+
+    int silent = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un address = {0};
+    address.sun_family = AF_UNIX;
+    strlcpy(address.sun_path, node.fileSystemRepresentation, sizeof(address.sun_path));
+    address.sun_len = SUN_LEN(&address);
+    check(silent >= 0 && bind(silent, (const struct sockaddr *)&address, address.sun_len) == 0 && listen(silent, 1) == 0,
+          "create a local listener that never sends a packet");
+    check(!IKReadLiveLyricsWithStatus(sessionFolder, &readStatus) &&
+          [readStatus isEqual:@{@"stage":@"read", @"errno":@(ETIMEDOUT)}], "distinguish an unresponsive listener from a missing node");
+    close(silent);
+    [NSFileManager.defaultManager removeItemAtURL:node error:nil];
     NSMutableDictionary *streamInfo = [@{MPNowPlayingInfoPropertyExternalContentIdentifier:@"stream-first",
         MPMediaItemPropertyTitle:@"流媒体", MPMediaItemPropertyArtist:@"作者", MPMediaItemPropertyPlaybackDuration:@120,
         MPNowPlayingInfoPropertyElapsedPlaybackTime:@64, MPNowPlayingInfoPropertyPlaybackRate:@1} mutableCopy];
     double observedAt = NSProcessInfo.processInfo.systemUptime - 0.75;
     [stream consumeInfo:streamInfo bundle:bid observedAt:observedAt];
-    NSDictionary *streamClock = IKReadLiveLyrics(sessionFolder)[@"clock"];
+    NSDictionary *streamClock = IKReadLiveLyricsWithStatus(sessionFolder, &readStatus)[@"clock"];
+    check([readStatus isEqual:@{@"stage":@"ok", @"errno":@0}] &&
+          [[[NSDictionary dictionaryWithContentsOfURL:statusFile] objectForKey:@"transport"] isEqual:@{@"stage":@"ready", @"errno":@0}],
+          "a successful server and reader report their own independent stages");
     double expectedPosition = 64 + [streamClock[@"uptime"] doubleValue] - observedAt;
     check([streamClock[@"clockSource"] isEqual:@"metadata"] && expectedPosition >= 64.75 &&
           fabs([streamClock[@"position"] doubleValue] - expectedPosition) < 0.01 &&

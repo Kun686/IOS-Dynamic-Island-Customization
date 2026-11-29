@@ -10,6 +10,19 @@ BOOL IKMetadataSymbol(id key) {
     return YES;
 }
 
+NSString *IKLyricTransportSummary(id status) {
+    if (![status isKindOfClass:NSDictionary.class]) return nil;
+    id stage = status[@"stage"], error = status[@"errno"];
+    NSArray *stages = @[@"ready", @"ok", @"waiting", @"no-container", @"address", @"create-directory", @"open-directory",
+        @"stat-directory", @"directory-owner", @"directory-mode", @"open-lock", @"stat-lock", @"verify-lock", @"lock",
+        @"create-socket", @"socket-options", @"bind", @"stat-node", @"verify-node", @"node-owner", @"node-mode",
+        @"listen", @"listen-source", @"publish", @"connect", @"peer", @"read", @"read-limit", @"empty", @"decode"];
+    if (![stages containsObject:stage ?: NSNull.null] || ![error isKindOfClass:NSNumber.class]) return nil;
+    NSInteger code = [error integerValue];
+    if (code < 0 || code > 999) return nil;
+    return [NSString stringWithFormat:@"stage=%@ errno=%ld", stage, (long)code];
+}
+
 BOOL IKLyricSymbol(NSString *key) {
     NSString *lower = key.lowercaseString;
     return [lower containsString:@"lyric"] || [lower containsString:@"lrc"] ||
@@ -228,6 +241,8 @@ NSString *IKNativeSyncSummary(NSDictionary *packet, NSString *bundle) {
         bundle, IKPlayerVersion(packet[@"build"]), [packet[@"infoHook"] isEqual:@YES] ? @"已接入" : @"未接入", (long)IKCount(packet[@"infoCalls"]),
         state, (long)IKCount(host[@"classes"]), (long)IKCount(host[@"hooks"]), (long)IKCount(host[@"offers"]),
         (long)IKCount(host[@"candidates"]), (long)IKCount(host[@"adopted"]), [host[@"confirmed"] isEqual:@YES], type]];
+    NSString *transport = IKLyricTransportSummary(packet[@"transport"]);
+    if (transport) [lines addObject:[@"  插件歌词监听 " stringByAppendingString:transport]];
     NSMutableArray *names = [NSMutableArray array];
     NSArray *rawNames = [host[@"names"] isKindOfClass:NSArray.class] ? host[@"names"] : @[];
     for (id name in rawNames) if (names.count < 16 && IKHookName(name)) [names addObject:name];

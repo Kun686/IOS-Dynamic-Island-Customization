@@ -68,6 +68,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic, readonly) NSUInteger hiddenTextRows;
 @property (nonatomic, readonly, getter=isTextContentVisible) BOOL textContentVisible;
 @property (nonatomic, readonly) BOOL showsLyricText;
+- (NSDictionary *)playbackGeometryForLyricRow:(NSUInteger)row;
 
 // round：YES 时按头像显示成圆形，NO 时按应用图标显示成圆角方形
 - (void)setNotifIcon:(UIImage *)icon appName:(NSString *)app round:(BOOL)round;

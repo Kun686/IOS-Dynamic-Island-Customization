@@ -8,6 +8,7 @@
 #import <os/lock.h>
 #import <mach/mach.h>
 #import <unistd.h>
+#import <errno.h>
 
 #ifndef IK_PLUGIN_BUILD
 #define IK_PLUGIN_BUILD "dev"
@@ -166,7 +167,9 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
 @property(nonatomic, strong) IKRecordingTracker *tracker;
 @property(nonatomic, copy) NSDictionary *recordingSample, *timelineSample;
+@property(nonatomic) NSUInteger timelineRevision;
 @property(nonatomic, strong) IKLiveLyricsPublisher *livePublisher;
+@property(nonatomic, copy) NSDictionary *liveStatus;
 @property(nonatomic) double liveRetryAt, livePublishedAt;
 @property(nonatomic, copy) NSDictionary *lyricEvidence;
 @property(nonatomic) NSUInteger accessEvents, jumpEvents;
@@ -291,6 +294,7 @@ static double IKFootprintMB(void) {
     snapshot[@"schema"] = @2;
     snapshot[@"bundleID"] = bundle;
     snapshot[@"active"] = @(track != nil);
+    snapshot[@"revision"] = @(++self.timelineRevision);
     snapshot[@"source"] = source;
     snapshot[@"lines"] = lines;
     if (field) snapshot[@"sourceKey"] = field;
@@ -363,18 +367,29 @@ static double IKFootprintMB(void) {
     self.lastClock = sample;
 }
 
+- (void)recordLiveStatus:(NSDictionary *)status {
+    if (!status || [status isEqual:self.liveStatus]) return;
+    self.liveStatus = status;
+    self.nativeDirty = YES;
+    self.nativeWrittenAt = 0;
+}
+
 - (void)publishLivePlayback:(BOOL)changed {
     double now = NSProcessInfo.processInfo.systemUptime;
     if (!self.livePublisher && self.file && now >= self.liveRetryAt) {
         self.liveRetryAt = now + 5;
-        self.livePublisher = [[IKLiveLyricsPublisher alloc] initWithDirectory:self.file.URLByDeletingLastPathComponent];
+        NSDictionary *status = nil;
+        self.livePublisher = [[IKLiveLyricsPublisher alloc] initWithDirectory:self.file.URLByDeletingLastPathComponent
+                                                                    readerUID:geteuid() status:&status];
+        [self recordLiveStatus:status];
     }
     if (!self.livePublisher || (!changed && now - self.livePublishedAt < 4)) return;
     NSDictionary *packet = @{@"recording":self.recordingSample ?: @{}, @"timeline":self.timelineSample ?: @{}, @"clock":self.lastClock ?: @{}};
     if ([self.livePublisher publishSnapshot:packet]) {
+        if (![self.liveStatus[@"stage"] isEqual:@"ready"]) [self recordLiveStatus:@{@"stage":@"ready", @"errno":@0}];
         self.livePublishedAt = now;
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
-    }
+    } else [self recordLiveStatus:@{@"stage":@"publish", @"errno":@(EMSGSIZE)}];
 }
 
 - (void)recordPhase:(NSString *)phase bundle:(NSString *)bundle {
@@ -437,7 +452,8 @@ static double IKFootprintMB(void) {
         @"adopted":@(MIN(self.hostAdopted,999999)), @"confirmed":@(self.hostConfirmed), @"type":self.hostType ?: @""};
     NSDictionary *packet = @{@"schema":@1, @"bundleID":bundle, @"build":@IK_PLUGIN_BUILD, @"uptime":@(now),
         @"wall":@(NSDate.date.timeIntervalSince1970), @"infoHook":@(self.infoHooked), @"infoCalls":@(MIN(self.infoCalls,999999)),
-        @"host":host, @"trace":[self.trace copy] ?: @[], @"mb":@(IKFootprintMB()), @"sessions":self.pastSessions ?: @[]};
+        @"host":host, @"trace":[self.trace copy] ?: @[], @"mb":@(IKFootprintMB()), @"sessions":self.pastSessions ?: @[],
+        @"transport":self.liveStatus ?: @{@"stage":@"waiting", @"errno":@0}};
     NSURL *file = [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:IKNativeSyncName];
     if ([packet writeToURL:file atomically:YES]) {
         self.nativeDirty = NO;
