@@ -62,6 +62,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // words：这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。有它时填色按字走，没有时整句匀速
 - (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
+- (void)invalidateLyricProgress;
 
 // round：YES 时按头像显示成圆形，NO 时按应用图标显示成圆角方形
 - (void)setNotifIcon:(UIImage *)icon appName:(NSString *)app round:(BOOL)round;

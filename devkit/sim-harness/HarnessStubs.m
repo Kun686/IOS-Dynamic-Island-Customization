@@ -25,6 +25,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (void)refresh {}
 - (BOOL)refreshLyricsBridge { return NO; }
 - (void)advanceLyricsBridge {}
+- (void)refreshLyricTiming {}
 + (NSString *)playbackDiagnosticReport { return nil; }
 + (NSString *)sampleReportAtURL:(NSURL *)folder { return nil; }
 + (NSArray<NSString *> *)playerPluginStatus { return @[@"QQ 音乐：插件 0.7.1 已接入即时上报（最后上报：刚刚）；内部歌词：未开启"]; }

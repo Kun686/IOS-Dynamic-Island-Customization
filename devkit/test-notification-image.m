@@ -1,0 +1,156 @@
+#import <Intents/INInteraction.h>
+#import <Intents/INPerson.h>
+#import <Intents/INPersonHandle.h>
+#import <Intents/INSendMessageIntent.h>
+#import <UserNotifications/UserNotifications.h>
+#import "IKController.h"
+#import "IKPrefs.h"
+
+static NSString *logFile;
+#define IKNotifLogPath logFile
+#import "../sources/IKNotificationSource.m"
+
+static NSUInteger checks, presentations, acceptedUpdates, rejectedUpdates;
+static UIImage *presentedImage;
+static BOOL presentedAsSender;
+
+@implementation IKPrefs
+@synthesize wechatAutoAvatar = _wechatAutoAvatar;
++ (instancetype)shared {
+    static IKPrefs *prefs;
+    if (!prefs) prefs = [IKPrefs new];
+    return prefs;
+}
+@end
+
+@implementation IKController
++ (instancetype)shared {
+    static IKController *controller;
+    if (!controller) controller = [IKController new];
+    return controller;
+}
+- (BOOL)shouldTakeBundle:(NSString *)bundleID { return YES; }
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)isSender {
+    presentedImage = avatar;
+    presentedAsSender = isSender;
+    return ++presentations;
+}
+- (BOOL)updateNotificationAvatar:(UIImage *)avatar forBundle:(NSString *)bundleID title:(NSString *)title
+                         message:(NSString *)message token:(NSUInteger)token {
+    if (token != presentations) {
+        rejectedUpdates++;
+        return NO;
+    }
+    acceptedUpdates++;
+    presentedImage = avatar;
+    presentedAsSender = YES;
+    return YES;
+}
+@end
+
+@interface FixtureBulletin : NSObject
+@property(nonatomic, copy) NSString *sectionID, *bulletinID, *title, *message;
+@property(nonatomic, copy) NSDictionary *context;
+@property(nonatomic, strong) id content;
+@end
+@implementation FixtureBulletin
+@end
+
+// Catalyst CLI processes cannot register attachments with the system. Substitute the
+// delivered attachment object; use real notification content and the normal file decoder.
+@interface FixtureAttachment : UNNotificationAttachment
+@property(nonatomic, copy) NSURL *fixtureURL;
+@end
+@implementation FixtureAttachment
+- (NSURL *)URL { return self.fixtureURL; }
+@end
+
+static void check(BOOL ok, const char *name) {
+    if (!ok) { fprintf(stderr, "FAIL %s\n", name); exit(1); }
+    checks++;
+}
+
+static void waitFor(BOOL (^ready)(void), const char *name) {
+    double deadline = NSProcessInfo.processInfo.systemUptime + 2;
+    while (!ready() && NSProcessInfo.processInfo.systemUptime < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check(ready(), name);
+}
+
+static FixtureBulletin *bulletin(id content, NSDictionary *context) {
+    FixtureBulletin *b = [FixtureBulletin new];
+    b.sectionID = @"com.tencent.xin";
+    b.bulletinID = NSUUID.UUID.UUIDString;
+    b.title = @"fixture sender";
+    b.message = @"fixture message";
+    b.content = content;
+    b.context = context;
+    return b;
+}
+
+int main(int argc, char **argv) { @autoreleasepool {
+    if (argc != 2) return 2;
+    NSURL *directory = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
+    logFile = [directory URLByAppendingPathComponent:@"notif.log"].path;
+    [NSFileManager.defaultManager removeItemAtPath:logFile error:nil];
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(240,120) format:format];
+    NSData *bytes = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+        [UIColor.orangeColor setFill];
+        [context fillRect:CGRectMake(0,0,240,120)];
+    }];
+    UIImage *inlineImage = IKNotificationAttachmentImage(nil, nil, @[@{@"imageData":bytes}]);
+    check(inlineImage.size.width == 160 && inlineImage.size.height == 80, "decode embedded notification bytes as a bounded thumbnail");
+    check(!IKNotificationAttachmentImage(nil, nil, @[@{@"imageData":[@"not an image" dataUsingEncoding:NSUTF8StringEncoding]}]),
+          "non-image data is not displayed");
+    check(!IKDeliveredAttachmentImage([NSURL URLWithString:@"https://example.invalid/avatar.png"]),
+          "attachment handling does not fetch a URL in the payload");
+
+    NSURL *picture = [directory URLByAppendingPathComponent:@"fixture.png"];
+    check([bytes writeToURL:picture atomically:YES], "prepare a real attachment file");
+    FixtureAttachment *file = class_createInstance(FixtureAttachment.class, 0);
+    file.fixtureURL = picture;
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.attachments = @[file];
+    check(IKNotificationAttachmentImage(content, nil, nil).size.width == 160, "take the image from notification content attachments");
+
+    INPersonHandle *handle = [[INPersonHandle alloc] initWithValue:@"fixture" type:INPersonHandleTypeUnknown];
+    INPerson *sender = [[INPerson alloc] initWithPersonHandle:handle nameComponents:nil displayName:@"fixture sender"
+                                                      image:nil contactIdentifier:nil customIdentifier:@"fixture"];
+    INSendMessageIntent *intent = [[INSendMessageIntent alloc] initWithRecipients:nil outgoingMessageType:0 content:nil
+       speakableGroupName:nil conversationIdentifier:nil serviceName:nil sender:sender attachments:nil];
+    [intent setImage:[INImage imageWithImageData:bytes] forParameterNamed:@"sender"];
+    INInteraction *interaction = [[INInteraction alloc] initWithIntent:intent response:nil];
+    NSDictionary *payload = @{@"interaction":interaction};
+    FixtureBulletin *withAvatar = bulletin(nil, payload);
+    NSString *source = nil;
+    check(!intent.sender.image && IKSenderIntentImage(withAvatar, &source) && [source isEqual:@"intentParameter"],
+          "find the sender image stored on the intent parameter with no person image");
+
+    IKNotificationSource *notifications = [IKNotificationSource new];
+    [IKPrefs shared].wechatAutoAvatar = YES;
+    [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == 1; }, "the real bulletin handler presents the image");
+    check(presentedImage.size.width == 160 && !presentedAsSender, "an attachment is shown as an image and not a sender portrait");
+    [notifications handleBulletin:withAvatar feed:1 fresh:YES];
+    waitFor(^BOOL{ return acceptedUpdates == 1; }, "the SDK sender image is applied to the displayed notification");
+    check(presentedImage.size.width == 240 && presentedAsSender, "the notification shows the sender pixels as an avatar");
+
+    [notifications handleBulletin:withAvatar feed:1 fresh:YES];
+    [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
+    waitFor(^BOOL{ return rejectedUpdates == 1; }, "a sender image callback for a replaced notification is rejected");
+    check(presentedImage.size.width == 160 && !presentedAsSender, "a late avatar leaves the newer notification image intact");
+
+    [IKPrefs shared].wechatAutoAvatar = NO;
+    [notifications handleBulletin:withAvatar feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == 5; }, "a notification is still presented with auto-avatar disabled");
+    NSString *log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check(!presentedAsSender && acceptedUpdates == 1 && [log containsString:@"payload=intentParameter"] &&
+          [[log componentsSeparatedByString:@"payload=intentParameter"] count] == 3,
+          "the switch skips the request and the diagnostic records only the source");
+    printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
+    return 0;
+} }

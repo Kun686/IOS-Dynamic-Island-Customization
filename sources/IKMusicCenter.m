@@ -493,8 +493,7 @@ static NSDictionary *IKSnapshot(NSString *path) {
         }
     }
     self.lyricsBridgeActive = self.bridgeLines.count > 0;
-    [self advanceLyricsBridge];
-    [self scheduleBoundary];
+    [self refreshLyricTiming];
     [self considerNetLyrics];
     return changed;
 }
@@ -616,6 +615,11 @@ static NSDictionary *IKSnapshot(NSString *path) {
     self.bridgeLyricWords = words;
     NSUInteger next = IKNextLyricIndex(self.bridgeLines, pos);
     self.bridgeNextLyric = next < self.bridgeLines.count ? self.bridgeLines[next][@"text"] : nil;
+}
+
+- (void)refreshLyricTiming {
+    [self advanceLyricsBridge];
+    [self scheduleBoundary];
 }
 
 - (void)scheduleBoundary {
@@ -907,9 +911,11 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSString *build = IKPlayerVersion(native[@"build"]);
         if (brief && ![build isEqual:@"?"]) {
             if ([build compare:@"0.7.0" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.1 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
+                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.2 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
             else if ([build compare:@"0.7.1" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.1 的插件，才有每个字的时间（逐字填色）"];
+                brief = [brief stringByAppendingString:@"。请换成 0.7.2 的插件，才有每个字的时间（逐字填色）"];
+            else if ([build compare:@"0.7.2" options:NSNumericSearch] == NSOrderedAscending)
+                brief = [brief stringByAppendingString:@"。请换成 0.7.2 的插件，以修正切歌时串词"];
         }
         if (!brief) {
             NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
@@ -917,7 +923,7 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
             if (denied)
                 brief = [NSString stringWithFormat:@"插件在运行，但本 App 读不到它写的文件：%@。请确认装的是 0.6.9 或更新的安装包（带读取应用数据容器的权限）", denied];
             else brief = [launch[@"phase"] isKindOfClass:NSString.class]
-                ? @"检测到旧版插件（没有即时上报），请换成 0.7.1 的插件后重新打开播放器"
+                ? @"检测到旧版插件（没有即时上报），请换成 0.7.2 的插件后重新打开播放器"
                 : @"没有检测到插件";
         }
         [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];

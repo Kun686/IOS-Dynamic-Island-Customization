@@ -128,6 +128,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic) CGRect targetFrame;
 @property (nonatomic) BOOL targetShowsMini;
 @property (nonatomic) BOOL hideInFlight;                 // 正在收起，还没隐藏
+@property (nonatomic) double renderedLyricShift;
 - (void)musicChanged;
 - (void)update;
 - (void)playTransitionDemo;
@@ -1027,6 +1028,11 @@ static NSInteger IKStateKind(IKState state) {
     if (self.configuredStyle != p.musicStyle) {
         self.configuredStyle = p.musicStyle;
         self.currentStyle = p.musicStyle;
+    }
+    if (self.renderedLyricShift != p.lyricShift) {
+        self.renderedLyricShift = p.lyricShift;
+        [m refreshLyricTiming];
+        if (m.lyricsBridgeActive) [self.island invalidateLyricProgress];
     }
     // 系统岛展开时（长按、来电等）让开：那时用户要看、要点的是系统岛
     BOOL usable = p.enabled && !self.suspended && [self isPortrait] && ![self systemIslandState].expanded

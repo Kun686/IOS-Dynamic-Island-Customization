@@ -32,6 +32,8 @@ extern NSString *const IKMusicDidChangeNotification;
 - (BOOL)refreshLyricsBridge;
 // 用已缓存的时间轴推进当前句，不读文件；由悬浮窗的 0.25 秒计时器调用。
 - (void)advanceLyricsBridge;
+// 微调改动时立即重选当前句，并重排下一次换句。
+- (void)refreshLyricTiming;
 
 @property (nonatomic, readonly) double playbackSpeed;
 @property (nonatomic, readonly, copy) NSDictionary *recording;

@@ -397,7 +397,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 }
 
 // 填色前沿随时间走的折线。有每个字的时间（QRC / YRC）时按字：每个字在自己的时间段里铺过自己那几个字的宽度，
-// 字与字之间停住，整行在时长结束时铺满；只有整句的时间时就是从 0 到 1 的一条直线。
+// 字与字之间停住。两句重叠时保留每个字原来的速度，过渡到下一句时再截断曲线。
 // 文字、字体、时长或字的时间变了才重算（量每个字的宽度要走一遍文字排版）
 - (void)rebuildFillCurve {
     NSString *text = self.text ?: @"";
@@ -413,15 +413,15 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
             if (index >= text.length) return 1;
             return MAX(0, MIN(1, [[text substringToIndex:index] sizeWithAttributes:attrs].width / tw));
         };
-        // 折线上的点时间严格递增、值不下降；字的时间都压在时长之内，最后一点落在（时长，1）
+        // 折线的时间递增，填色值不下降。保留晚于换句时间的点，才能在截断时算出正确的填色比例。
         void (^add)(double, double) = ^(double t, double v) {
             double lastT = times.lastObject.doubleValue, lastV = values.lastObject.doubleValue;
-            t = MIN(D, t);
+            t = MAX(0, t);
             v = MAX(lastV, MIN(1, v));
             if (t <= lastT + 1e-6) {
                 if (v <= lastV + 1e-6) return;
-                if (lastT >= D - 1e-6) { values[values.count - 1] = @(v); return; }
-                t = MIN(D, lastT + 0.001);
+                if (t == 0 && lastT == 0) { values[0] = @(v); return; }
+                t = lastT + 0.001;
             }
             [times addObject:@(t)];
             [values addObject:@(v)];
@@ -429,13 +429,15 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         for (NSDictionary *w in self.words) {
             NSUInteger loc = [w[@"location"] unsignedIntegerValue], len = [w[@"length"] unsignedIntegerValue];
             double s = [w[@"start"] doubleValue], e = [w[@"end"] doubleValue];
-            if (!isfinite(s) || !isfinite(e) || loc >= text.length) continue;
-            add(s, fractionAt(loc));
-            add(e, fractionAt(MIN(text.length, loc + len)));
+            if (!isfinite(s) || !isfinite(e) || e <= s || loc >= text.length || !len) continue;
+            double from = fractionAt(loc), to = fractionAt(loc + MIN(text.length - loc, len));
+            if (s < 0 && e > 0) from += (to - from) * (-s / (e - s));
+            add(s, from);
+            add(e, to);
         }
-        // 最后一个字之后还有时间就停住等到行尾；字没盖到的尾巴在行尾前铺完
+        // 最后一个字之后还有时间才把剩余文字补齐。
         if (times.lastObject.doubleValue < D - 1e-6) { [times addObject:@(D)]; [values addObject:@1]; }
-        else values[values.count - 1] = @1;
+        else if (times.lastObject.doubleValue <= D) values[values.count - 1] = @1;
     } else {
         [times addObject:@(MAX(D, 0.001))];
         [values addObject:@1];
@@ -577,6 +579,11 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     NSArray<NSNumber *> *T = self.fillTimes, *V = self.fillValues;
     for (NSUInteger i = 1; i < T.count; i++) {
         double t0 = T[i-1].doubleValue, t1 = T[i].doubleValue, v0 = V[i-1].doubleValue, v1 = V[i].doubleValue;
+        if (t0 >= self.duration) break;
+        if (t1 > self.duration) {
+            v1 = v0 + (v1 - v0) * (self.duration - t0) / (t1 - t0);
+            t1 = self.duration;
+        }
         if (t1 <= now) continue;
         if (scrolls && t1 > t0 && v1 > v0) {
             for (NSNumber *f in @[@(f1), @(f2)]) {
@@ -1247,6 +1254,11 @@ static const NSUInteger IKCasterCount = 3;
 }
 
 #pragma mark 文字
+
+- (void)invalidateLyricProgress {
+    [self.row1 invalidate];
+    [self.row2 invalidate];
+}
 
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message {
     self.textKind = IKTextKindNotif;

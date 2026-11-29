@@ -182,11 +182,11 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 @property(atomic) BOOL hostEnabled;
 @property(nonatomic, copy) NSString *hostState, *hostType, *hostSession, *hostEvaluatedLyric;
 @property(nonatomic, copy) NSDictionary *hostHooks;
-@property(nonatomic, strong) NSMutableArray<NSDictionary *> *hostCandidates;
+@property(nonatomic, strong) NSMutableArray<NSMutableDictionary *> *hostCandidates;
 @property(nonatomic, copy) NSArray *hostLines;
 @property(nonatomic) NSUInteger hostOffers, hostRevision, hostEvaluated, hostChoiceToken, hostAdopted, hostMisses;
 @property(nonatomic) double hostSessionAt;
-@property(nonatomic) BOOL hostConfirmed;
+@property(nonatomic) BOOL hostConfirmed, hostEvaluatedWithPosition;
 // 这次运行的记录（session.plist）和之前几次的（sessions.plist），用来看播放器是不是在播放中被结束
 @property(nonatomic, strong) NSMutableDictionary *session;
 @property(nonatomic, copy) NSArray<NSDictionary *> *pastSessions;
@@ -269,7 +269,7 @@ static double IKFootprintMB(void) {
         [self watchItem:nil track:nil];
     NSURL *url = assetURL.isFileURL ? assetURL : nil;
     NSArray *published = track ? IKPublishedInputs(info,self.lastInput[1]) : @[];
-    [self evaluateHostTimeline:track];
+    [self evaluateHostTimeline:track position:info[MPNowPlayingInfoPropertyElapsedPlaybackTime]];
     NSArray *input = @[track ?: @{}, published, url ?: NSNull.null, @(self.streamRevision), @(self.hostChoiceToken)];
     if ([self.lastInput isEqual:input]) return NO;
     NSString *source = @"idle", *field = nil;
@@ -565,7 +565,10 @@ static double IKFootprintMB(void) {
             NSUInteger same = [self.hostCandidates indexOfObjectPassingTest:^BOOL(NSDictionary *c, NSUInteger i, BOOL *stop) {
                 return [c[@"payload"] isEqual:candidate[@"payload"]];
             }];
-            if (same != NSNotFound) [self.hostCandidates removeObjectAtIndex:same];
+            if (same != NSNotFound) {
+                entry[@"session"] = self.hostCandidates[same][@"session"];
+                [self.hostCandidates removeObjectAtIndex:same];
+            }
             [self.hostCandidates insertObject:entry atIndex:0];
             while (self.hostCandidates.count > 3) [self.hostCandidates removeLastObject];
             self.hostRevision++;
@@ -574,9 +577,17 @@ static double IKFootprintMB(void) {
     } @catch (__unused NSException *e) {}
 }
 
-// 给当前这首歌挑一份候选。有车载歌词时必须对得上（候选里有这一句）才用；
-// 没有车载歌词可对照时，只认这首歌开始前 20 秒以内送来的最新一份
-- (void)evaluateHostTimeline:(NSDictionary *)track {
+// 预加载的时间轴需要与当前句及附近的播放位置一致，才可以归到新曲目。
+static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, double position) {
+    double low = MAX(0, position - 2), high = position + 2;
+    NSUInteger first = IKCurrentLyricIndex(lines, low);
+    if (first == NSNotFound) first = IKNextLyricIndex(lines, low);
+    NSUInteger limit = IKNextLyricIndex(lines, high);
+    if (first >= limit) return NO;
+    return IKTimelineContainsLyric([lines subarrayWithRange:NSMakeRange(first, limit-first)], lyric);
+}
+
+- (void)evaluateHostTimeline:(NSDictionary *)track position:(NSNumber *)position {
     if (!self.hostCandidates) return;
     NSString *session = track[@"playSession"] ?: @"";
     if (![session isEqual:self.hostSession ?: @""]) {
@@ -592,45 +603,59 @@ static double IKFootprintMB(void) {
         return;
     }
     NSString *car = self.tracker.carLyric ?: @"";
-    if (self.hostEvaluated == self.hostRevision && [car isEqual:self.hostEvaluatedLyric ?: @""]) return;
+    BOOL hasPosition = [position isKindOfClass:NSNumber.class] && isfinite(position.doubleValue) && position.doubleValue >= 0;
+    if (self.hostEvaluated == self.hostRevision && [car isEqual:self.hostEvaluatedLyric ?: @""] &&
+        (!hasPosition || self.hostEvaluatedWithPosition)) return;
     BOOL newLyric = ![car isEqual:self.hostEvaluatedLyric ?: @""];
     self.hostEvaluated = self.hostRevision;
     self.hostEvaluatedLyric = car;
+    self.hostEvaluatedWithPosition = hasPosition;
     double duration = [track[@"duration"] doubleValue];
-    NSArray *chosen = nil, *plain = nil;
-    NSString *type = nil, *plainType = nil;
-    BOOL confirmed = NO, plainConfirmed = NO;
-    for (NSDictionary *candidate in self.hostCandidates) {
+    NSArray *chosen = nil;
+    NSMutableDictionary *selected = nil;
+    BOOL confirmed = NO, hasWords = NO;
+    for (NSMutableDictionary *candidate in self.hostCandidates) {
+        NSString *owner = candidate[@"session"];
+        if (owner && ![owner isEqual:session]) continue;
+        double received = [candidate[@"uptime"] doubleValue];
+        BOOL prefetch = !owner && received < self.hostSessionAt;
+        if (prefetch && (!car.length || !hasPosition || received < self.hostSessionAt - 20)) continue;
         NSArray *lines = IKResolveHostCandidate(candidate, duration);
         if (!lines) continue;
-        BOOL match = NO;
-        if (car.length) {
-            if (!IKTimelineContainsLyric(lines, car)) continue;
-            match = YES;
-        } else if ([candidate[@"uptime"] doubleValue] < self.hostSessionAt - 20) {
-            break;
+        BOOL match = car.length && (prefetch ? IKPrefetchMatches(lines, car, position.doubleValue) :
+                                    IKTimelineContainsLyric(lines, car));
+        if (car.length && !match) continue;
+        if (match) candidate[@"session"] = session;
+        // 确认候选属于本曲后，再在同曲的版本中优先选带字时间的那份。
+        BOOL words = IKKaraokeLineCount(lines) > 0;
+        if (!selected || (words && !hasWords)) {
+            selected = candidate;
+            chosen = lines;
+            confirmed = match;
+            hasWords = words;
         }
-        // 同一首歌 QQ 音乐会先后经过 LRC 和 QRC 两个解析器（#204 的诊断里两种都读到了）：
-        // 要带每个字时间的那份，岛上才能逐字填色；没有的话退回只有整句时间的
-        if (IKKaraokeLineCount(lines)) { chosen = lines; type = candidate[@"type"]; confirmed = match; break; }
-        if (!plain) { plain = lines; plainType = candidate[@"type"]; plainConfirmed = match; }
     }
-    if (!chosen && plain) { chosen = plain; type = plainType; confirmed = plainConfirmed; }
     if (!chosen && car.length && self.hostLines && !self.hostConfirmed) {
         // 还没核对过的那份对不上刚出现的车载歌词：连着两句都对不上才放弃（车载歌词偶尔会夹一句不在歌词里的提示）
         if (newLyric) self.hostMisses++;
         if (self.hostMisses < 2) return;
     }
     if (!chosen && self.hostConfirmed) return; // 核对过的不因为某一句对不上就丢
-    if (chosen) self.hostMisses = 0;
+    if (selected) {
+        selected[@"session"] = session;
+        self.hostMisses = 0;
+    }
     if (chosen != self.hostLines && ![chosen isEqual:self.hostLines]) {
         self.hostLines = chosen;
-        self.hostType = chosen ? type : nil;
+        self.hostType = selected[@"type"];
         self.hostChoiceToken++;
         if (chosen) self.hostAdopted++;
         self.nativeDirty = YES;
     }
-    if (chosen) self.hostConfirmed = confirmed;
+    if (selected && self.hostConfirmed != confirmed) {
+        self.hostConfirmed = confirmed;
+        self.nativeDirty = YES;
+    }
 }
 
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle {
@@ -648,7 +673,7 @@ static double IKFootprintMB(void) {
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKRecordingChangedDarwin), NULL, NULL, true);
         [self publishClockForBundle:bundle];
         [self recordPhase:info.count ? @"sampling" : @"idle" bundle:bundle];
-        [self beatSession:info state:nil clean:NO];
+        [self beatSession:info ?: @{} state:nil clean:NO];
         [self writeNativeStatus:bundle];
     } @catch (__unused NSException *exception) {
         [self recordPhase:@"sample-error" bundle:bundle];

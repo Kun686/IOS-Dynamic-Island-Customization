@@ -16,6 +16,12 @@ static NSMutableArray<NSString *> *messages;
 + (instancetype)imageWithData:(NSData *)data { return data.length ? [self new] : nil; }
 @end
 @implementation IKPrefs
+@synthesize lyricShift = _lyricShift;
++ (instancetype)shared {
+    static IKPrefs *prefs;
+    if (!prefs) prefs = [IKPrefs new];
+    return prefs;
+}
 + (void)log:(NSString *)message { [messages addObject:message]; }
 @end
 
@@ -88,6 +94,18 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
     [center refresh];
     check(!center.bridgeLyric.length && !center.bridgeLyricWords, "between lines there are no words either");
+    playing = NO;
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98,
+                 @"QueueIndex":@3, @"ElapsedTime":@7.95};
+    [center refresh];
+    check(!center.bridgeLyric, "paused just before the second line");
+    [IKPrefs shared].lyricShift = 0.1;
+    [center refreshLyricTiming];
+    check([center.bridgeLyric isEqual:@"下句"] && fabs(center.bridgeLyricElapsed - 0.05) < 0.01 && ![center valueForKey:@"boundary"],
+          "a small shift crosses the line boundary immediately without scheduling a timer when paused");
+    check(fabs(center.currentElapsed - 7.95) < 0.001, "the lyric shift does not change the playback clock");
+    [IKPrefs shared].lyricShift = 0;
+    [center refreshLyricTiming];
 }
 
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {
@@ -425,12 +443,15 @@ static void testNativeSync(void) {
     NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
     check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
           [status[1] hasPrefix:@"网易云音乐：没有检测到插件"], "settings page status per player");
-    check([status[0] containsString:@"这是旧版插件，请换成 0.7.1 的插件"], "an old plugin build is called out");
+    check([status[0] containsString:@"这是旧版插件，请换成 0.7.2 的插件"], "an old plugin build is called out");
     NSMutableDictionary *current = [native mutableCopy];
     current[@"build"] = @"0.7.0";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     check([[IKMusicCenter playerPluginStatus][0] containsString:@"才有每个字的时间"], "0.7.0 is asked to upgrade for character times");
     current[@"build"] = @"0.7.1";
+    [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    check([[IKMusicCenter playerPluginStatus][0] containsString:@"切歌时串词"], "0.7.1 is asked to upgrade for the track matching fix");
+    current[@"build"] = @"0.7.2";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     check(![[IKMusicCenter playerPluginStatus][0] containsString:@"请换成"], "the current plugin build is not called out");
     [native writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];

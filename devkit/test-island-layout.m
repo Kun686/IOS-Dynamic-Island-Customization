@@ -411,6 +411,18 @@ int main(void) { @autoreleasepool {
     [k layoutIfNeeded];
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
     check(fill.values.count == 2 && near([fill.values[0] doubleValue], 0.75, 0.06) && near(fill.duration, 0.75, 0.01), "resuming inside the second character continues from there");
+    NSArray *overlap = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1},
+                         @{@"start":@1, @"end":@3.5, @"location":@1, @"length":@1}];
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.5 playing:NO];
+    check(near(kMask.transform.m11, 0.60, 0.04), "at 2.5 seconds the overlapping word is only 20 percent filled");
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.5 playing:YES];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(near(fill.duration, 0.5, 0.01) && near([fill.values.lastObject doubleValue], 0.70, 0.04),
+          "the animation stops at the next line without accelerating the outgoing word");
+    [k invalidateLyricProgress];
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.6 playing:YES];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill && near(fill.duration, 0.4, 0.02), "a 0.1 second manual adjustment rephases the active animation");
     [k setLyric:@"上句" title:@"歌名" lineDuration:3.5 elapsed:0 playing:YES];
     [k layoutIfNeeded];
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];

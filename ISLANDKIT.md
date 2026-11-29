@@ -85,6 +85,13 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
 `devkit/test-host-model.m`（QRC 优先于 LRC）、`devkit/test-music-center.m`（`bridgeLyricWords` 相对句首、日志 `karaoke=1`）、
 `devkit/test-island-layout.m`（暂停在两个字之间、播放时关键帧的时间和值、从第二个字中间继续、没有字时间时的直线）。
 
+## 0.7.2 的歌词时序与通知图片
+
+- 已选中的播放器内部时间轴与当次播放会话绑定。换歌前取得的未归属候选，只有和新曲目上报的当前句、附近播放位置一致时才可采用。选好同曲候选后，优先使用带字时间的一份。播放器只提供相似时长而没有可核对的句子时，等待本次会话收到候选。播放器清空播放信息时，运行记录同时将播放速率设为零。
+- 胶囊在下一句的时间点换句。上一句的字时间跨过该边界时，按原字时长插值到边界，填色和滚动停在对应进度。时间微调改动后立即按当前偏移重新选句和计算填色，暂停时也生效。
+- 从系统传给现有通知回调的内容中读取 `INIntent.imageForParameterNamed("sender")` 或发送者的 `image`。使用 IntentsUI 的 `fetchUIImageWithCompletion:` 显示图片。支持通知内容中的 `UNNotificationAttachment` 和已有附件对象交付的内嵌图片。图片附件以最长边 160 px 的缩略图显示。原有通知令牌保护仍生效，旧通知的异步结果不会覆盖新通知。
+- 日志 `payload=intentParameter`、`payload=intentPerson` 或 `from=notificationAttachment` 表示对应通知带来了可尝试使用的图片来源，`display=applied` 表示异步图片确实写入当前胶囊。只有系统代理且系统拒绝或超时时，继续使用可用头像或应用图标。
+
 关于页去掉了“致谢”，改成本版更新内容和“检查更新”的入口（`IKReleaseNotes`、`IKUpdateCheck.endpoint`，后者为 nil 时按钮只提示还没接入）。
 TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行”一行只剩一行字，状态文字挪到这一组下面，图标和下面各行的图标对齐。
 
@@ -434,7 +441,7 @@ TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行�
   会话头像显示成圆形，应用级图标显示成圆角方形。`notif.log` 的 `from=` 相应是 `customConversation` / `customAppIcon`。
 - 微信的“自动获取发送者头像”开关（`wechatAutoAvatar`，默认开）只控制上面第二步：关掉后不再向系统要头像，也不做异步替换。
   在用户这台 iOS 16.6 上系统一直返回 6002，这一步目前要不到图，实际起作用的是自定义头像。
-- 11 月 28 日的 `notif.log` 里，微信的 `INRemoteImageProxy` 取图每次都是 `IntentsErrorDomain 6002`，公开接口 5 秒超时。这一版没有改自动取图，只修了备用头像保存不了的问题。
+- 11 月 28 日的 `notif.log` 里，微信的 `INRemoteImageProxy` 取图每次都是 `IntentsErrorDomain 6002`，公开接口 5 秒超时。此样本能否通过通知携带的原始图片字段取得头像，需用 0.7.2 在真机上验证。
 - 播放器只提供无时间戳单句时，未绑定本地时间轴的歌曲仍依赖车载歌词。插件支持公开媒体元数据和明文歌词，流媒体供应商的专有歌词格式仍需按版本验证。
 - 系统岛展开时（长按、来电等）胶囊会让开，不去盖它。读不到系统岛位置的系统上做不到，
   展开的系统岛会被胶囊挡住一部分。

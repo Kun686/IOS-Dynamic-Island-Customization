@@ -3,11 +3,18 @@
 #import "IKPrefs.h"
 #import "IKNotificationSource.h"
 #import "IKController.h"
+#import <ImageIO/ImageIO.h>
+#import <Intents/INIntent.h>
+#import <IntentsUI/INImage+IntentsUI.h>
+#import <UserNotifications/UNNotificationAttachment.h>
+#import <UserNotifications/UNNotificationContent.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
 
+#ifndef IKNotifLogPath
 #define IKNotifLogPath @"/var/mobile/Library/IslandKit/notif.log"
+#endif
 
 static void IKNotifLog(NSString *fmt, ...) {
     va_list args;
@@ -70,6 +77,10 @@ static id IKValue(id obj, NSString *key) {
     }
 }
 
+static id IKPayloadField(id object, NSString *key) {
+    return [object isKindOfClass:NSDictionary.class] ? [(NSDictionary *)object objectForKey:key] : IKValue(object, key);
+}
+
 static NSString *IKPathShape(NSString *path) {
     if (path.length == 0) return @"-";
     NSArray<NSString *> *components = path.pathComponents;
@@ -126,17 +137,6 @@ static NSString *IKValueShape(id value) {
 
 static UIImage *IKImageFromValueEnhanced(id value);
 static UIImage *IKImageFromRemoteURL(NSURL *url);
-
-static Class IKINImageClass(void) {
-    static Class imageClass;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dlopen("/System/Library/Frameworks/Intents.framework/Intents", RTLD_LAZY);
-        dlopen("/System/Library/Frameworks/IntentsUI.framework/IntentsUI", RTLD_LAZY);
-        imageClass = NSClassFromString(@"INImage");
-    });
-    return imageClass;
-}
 
 static void IKLogINImageMethodsOnce(id imageObject) {
     if (!imageObject) return;
@@ -350,32 +350,53 @@ static NSCache *IKAvatarCache(void) {
     return cache;
 }
 
-static id IKSenderIntentImage(id bulletin) {
-    id context = IKValue(bulletin, @"context");
-    if (![context isKindOfClass:NSDictionary.class]) return nil;
-    id interaction = context[@"interaction"];
-    id intent = IKValue(interaction, @"intent");
-    id image = IKValue(IKValue(intent, @"sender"), @"image");
-    return [image isKindOfClass:IKINImageClass()] ? image : nil;
+static INImage *IKSenderIntentImage(id bulletin, NSString **source) {
+    id context = IKPayloadField(bulletin, @"context");
+    id interaction = IKPayloadField(context, @"interaction") ?: IKPayloadField(IKPayloadField(context, @"userInfo"), @"interaction");
+    if (!interaction) interaction = IKPayloadField(IKPayloadField(bulletin, @"userInfo"), @"interaction");
+    if (!interaction) interaction = IKPayloadField(IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo"), @"interaction");
+    id intent = [interaction isKindOfClass:INIntent.class] ? interaction : IKPayloadField(interaction, @"intent");
+    if (!intent) intent = IKPayloadField(context, @"intent");
+    if ([intent isKindOfClass:INIntent.class]) {
+        @try {
+            INImage *image = [(INIntent *)intent imageForParameterNamed:@"sender"];
+            if ([image isKindOfClass:INImage.class]) {
+                *source = @"intentParameter";
+                return image;
+            }
+        } @catch (__unused NSException *exception) {}
+    }
+    id image = IKPayloadField(IKPayloadField(intent, @"sender"), @"image");
+    if (![image isKindOfClass:INImage.class]) return nil;
+    *source = @"intentPerson";
+    return image;
 }
 
 static void IKFetchIntentsImage(id image, void (^reply)(UIImage *)) {
-    SEL fetch = NSSelectorFromString(@"fetchUIImageWithCompletion:");
-    if (![image respondsToSelector:fetch]) { reply(nil); return; }
-    @try { ((void (*)(id, SEL, id))objc_msgSend)(image, fetch, reply); }
+    if (![image isKindOfClass:INImage.class]) { reply(nil); return; }
+    SEL fetch = @selector(fetchUIImageWithCompletion:);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Release linking can strip IntentsUI because this API is an Objective-C category.
+        if (![INImage instancesRespondToSelector:fetch])
+            dlopen("/System/Library/Frameworks/IntentsUI.framework/IntentsUI", RTLD_LAZY | RTLD_LOCAL);
+    });
+    if (![image respondsToSelector:fetch]) {
+        IKNotifLog(@"头像阶段 fetchAPI=unavailable");
+        reply(nil);
+        return;
+    }
+    @try { [(INImage *)image fetchUIImageWithCompletion:reply]; }
     @catch (__unused NSException *e) { reply(nil); }
 }
 
 static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
-    UIImage *local = IKImageFromRemoteURL(url);
+    UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
     if (local) { reply(local, @"local"); return; }
     if (!suppliedImage && ![url.scheme.lowercaseString isEqual:@"intents-remote-image-proxy"]) return;
-    Class cls = IKINImageClass();
     id proxy = suppliedImage;
     @try {
-        SEL withURL = NSSelectorFromString(@"imageWithURL:");
-        if (!proxy && [cls respondsToSelector:withURL])
-            proxy = ((id (*)(id,SEL,id))objc_msgSend)(cls,withURL,url);
+        if (!proxy) proxy = [INImage imageWithURL:url];
     } @catch (__unused NSException *e) {}
     if (!proxy) { IKNotifLog(@"头像阶段 create=unavailable"); return; }
     IKLogINImageMethodsOnce(proxy);
@@ -447,6 +468,70 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
             IKNotifLog(@"头像阶段 timeout=5s waitingPublic=%d waitingProxy=%d", !publicDone, !proxyDone);
         }
     });
+}
+
+// Use image bytes and file URLs already attached to the notification. ImageIO checks the
+// actual format and decodes a small thumbnail; notification text, web URLs and file names are not fetched here.
+static UIImage *IKDeliveredAttachmentImage(id attachment) {
+    if ([attachment isKindOfClass:UIImage.class]) return attachment;
+    const unsigned long long byteLimit = 16 * 1024 * 1024;
+    CGImageSourceRef source = NULL;
+    if ([attachment isKindOfClass:NSData.class] && [attachment length] <= byteLimit) {
+        source = CGImageSourceCreateWithData((__bridge CFDataRef)attachment, NULL);
+    } else if ([attachment isKindOfClass:UNNotificationAttachment.class]) {
+        NSURL *url = [(UNNotificationAttachment *)attachment URL];
+        NSNumber *regular = nil, *size = nil;
+        if (!url.isFileURL) return nil;
+        // The notification attachment supplies the file URL and, where present, its scope.
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        @try {
+            if ([url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] && regular.boolValue &&
+                [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil] && size.unsignedLongLongValue <= byteLimit) {
+                // Read while the attachment's scope is open. The image decoder then owns its input.
+                NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+                NSData *bytes = [file readDataUpToLength:(NSUInteger)byteLimit + 1 error:nil];
+                [file closeAndReturnError:nil];
+                if (bytes.length && bytes.length <= byteLimit)
+                    source = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL);
+            }
+        } @finally {
+            if (scoped) [url stopAccessingSecurityScopedResource];
+        }
+    }
+    if (!source) return nil;
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    double width = [properties[(__bridge id)kCGImagePropertyPixelWidth] doubleValue];
+    double height = [properties[(__bridge id)kCGImagePropertyPixelHeight] doubleValue];
+    UIImage *image = nil;
+    if (width > 0 && height > 0 && width * height <= 50e6) {
+        NSDictionary *options = @{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+            (__bridge id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+            (__bridge id)kCGImageSourceShouldCacheImmediately:@YES, (__bridge id)kCGImageSourceThumbnailMaxPixelSize:@160};
+        CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+        if (thumbnail) {
+            image = [UIImage imageWithCGImage:thumbnail];
+            CGImageRelease(thumbnail);
+        }
+    }
+    CFRelease(source);
+    return image;
+}
+
+static UIImage *IKNotificationAttachmentImage(id content, id primary, id additional) {
+    for (id group in @[primary ?: NSNull.null, IKPayloadField(content, @"attachments") ?: NSNull.null,
+                       additional ?: NSNull.null]) {
+        NSArray *items = [group isKindOfClass:NSArray.class] ? group : @[group];
+        for (NSUInteger i = 0; i < MIN(items.count, 8); i++) {
+            id item = items[i];
+            UIImage *image = IKDeliveredAttachmentImage(item);
+            if (image) return image;
+            for (NSString *key in @[@"image", @"imageData", @"thumbnail", @"data"]) {
+                image = IKDeliveredAttachmentImage(IKPayloadField(item, key));
+                if (image) return image;
+            }
+        }
+    }
+    return nil;
 }
 
 static NSURL *IKRemoteImageURLFromValue(id value, NSInteger depth) {
@@ -673,6 +758,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             else if ((avatar = IKFindImageEnhanced(context, 0))) avatarFrom = @"communicationContext";
             else if ((avatar = IKImageFromNamedValue(imageName))) avatarFrom = @"communicationContext.imageName";
             else if ((avatar = IKImageFromBundleName(imageName, sectionBundle))) avatarFrom = @"sectionBundle.imageName";
+            else if ((avatar = IKNotificationAttachmentImage(content, attachment, attachments))) avatarFrom = @"notificationAttachment";
             else if ((avatar = IKFindImageEnhanced(content, 0))) avatarFrom = @"content";
             else if ((avatar = IKFindImageEnhanced(modalContent, 0))) avatarFrom = @"modalAlertContent";
             else if ((avatar = IKFindImageEnhanced(starkContent, 0))) avatarFrom = @"starkBannerContent";
@@ -731,7 +817,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         }
 
         BOOL avatarIsSender = avatar != nil && ![avatarFrom isEqualToString:@"applicationIcon"]
-            && ![avatarFrom isEqualToString:@"customAppIcon"];
+            && ![avatarFrom isEqualToString:@"customAppIcon"] && ![avatarFrom isEqualToString:@"notificationAttachment"];
         NSUInteger notificationToken = [ctl showNotificationWithBundle:bundleID
                                                                 appName:appName ?: bundleID
                                                                   title:title.length ? title : subtitle
@@ -742,17 +828,20 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         // 微信的 contentURL 是系统代理 URL，头像需要异步从代理解码，避免阻塞 BBObserver 主线程。
         // 用户给这个会话指定了头像时不再去换；微信的自动获取关掉时也不去要
         if (autoAvatar && (!avatar || [avatarFrom isEqualToString:@"applicationIcon"] || [avatarFrom isEqualToString:@"senderCache"] ||
-            [avatarFrom isEqualToString:@"customAppIcon"])) {
+            [avatarFrom isEqualToString:@"customAppIcon"] || [avatarFrom isEqualToString:@"notificationAttachment"])) {
             id contentURL = IKValue(context, @"contentURL");
             NSURL *remoteURL = IKRemoteImageURLFromValue(contentURL, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(context, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(bulletin, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(attachment, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(attachments, 0);
-            id original = IKSenderIntentImage(bulletin);
+            NSString *originalSource = nil;
+            INImage *original = IKSenderIntentImage(bulletin, &originalSource);
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d scheme=%@", bundleID, original != nil, remoteURL.scheme ?: @"-");
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@", bundleID, original != nil,
+                           originalSource ?: @"-", remoteURL.scheme ?: @"-");
                 IKResolveSenderImage(original, remoteURL, senderKey, ^(UIImage *resolved, NSString *source) {
+                    if ([bundleID isEqualToString:@"com.tencent.xin"] && ![IKPrefs shared].wechatAutoAvatar) return;
                     if (senderKey) [IKAvatarCache() setObject:resolved forKey:senderKey
                         cost:(resolved.CGImage ? CGImageGetBytesPerRow(resolved.CGImage) * CGImageGetHeight(resolved.CGImage) : 65536)];
                     BOOL applied = [ctl updateNotificationAvatar:resolved forBundle:bundleID

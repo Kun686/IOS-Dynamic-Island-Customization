@@ -232,9 +232,26 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     NSMutableDictionary *other = [info mutableCopy];
     other[MPMediaItemPropertyTitle] = @"另一首";
     other[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-other";
-    other[MPMediaItemPropertyPlaybackDuration] = @1200;
+    other[MPMediaItemPropertyTitle] = @"时长相同的另一首歌";
     dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid]; });
-    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "a different track does not inherit the timeline");
+    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "an equal-duration track with no car line cannot inherit the previous QRC");
+    NSString *nextLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"新歌第"];
+    [parser parseLrcLyricContent:nextLyric];
+    dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid]; });
+    expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"新歌第一句"] &&
+           !row(plist(player.file)[@"lines"],0)[@"words"], "the current song's LRC wins over the previous song's QRC");
+    NSString *earlyLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"预载第"];
+    [parser parseLrcLyricContent:earlyLyric];
+    NSMutableDictionary *preloaded = [other mutableCopy];
+    preloaded[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-preloaded";
+    preloaded[MPMediaItemPropertyTitle] = @"提前加载的歌";
+    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid]; });
+    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "a prefetch waits for evidence from the new track");
+    preloaded[MPMediaItemPropertyArtist] = @"预载第一句";
+    preloaded[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @2.5;
+    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid]; });
+    expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"预载第一句"],
+           "a prefetch verified against the car line and position is still usable");
 
     // 即时上报的轨迹：只有编号
     dispatch_sync(player.queue, ^{});
@@ -275,6 +292,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     // 5. 公开接口上的钩子：播放器一调用 setNowPlayingInfo: 插件就收到
     FixtureHostPlayer *hooked = [FixtureHostPlayer new];
     hooked.file = [[root URLByAppendingPathComponent:@"hooked/Library/IslandKit" isDirectory:YES] URLByAppendingPathComponent:@"lyrics.plist"];
+    [hooked beginSession];
     [hooked start];
     expect(hooked.infoHooked, "setNowPlayingInfo: is wrapped");
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
@@ -286,6 +304,10 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     NSString *brief = IKNativeSyncBrief(hookedNative, bid, NSDate.date.timeIntervalSince1970);
     expect([brief containsString:@"已接入即时上报"] && [brief containsString:@"未开启"], "brief status for the settings page");
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+    dispatch_sync(hooked.queue, ^{});
+    NSURL *stoppedRun = [hooked.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"session.plist"];
+    expect([plist(stoppedRun)[@"rate"] isEqual:@0] && !IKSessionEndedWhilePlaying(plist(stoppedRun)),
+           "a nil now-playing snapshot records stopped playback before an OS reclaim");
 
     // 6. 运行记录：装着钩子时连续两次在播放中被结束 → 自动停用；暂停后被系统回收不算。测试里插件版本是 "dev"
     NSFileManager *fm = NSFileManager.defaultManager;
