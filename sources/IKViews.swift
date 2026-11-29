@@ -879,7 +879,7 @@ struct LyricView: View {
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                         if inspecting { return IKMusicCenter.sampleReport(at: url) }
-                        // 时间轴写在数据目录的 Timelines 里，目录归 root 时先改回 mobile 可写
+                        // 只在 Timelines 保存文件引用，歌词在打开原文件时读取。
                         _ = IKEnsureDataDirectoryWritable()
                         return IKMusicCenter.importLyrics(at: url, target: selectedTrack)
                     }.value
@@ -1367,11 +1367,12 @@ struct AboutView: View {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "启动时检查通知图片解码，记录图片代理取图的错误链",
-        "导出时采集悬浮窗播放快照，记录持续未显示的歌词",
-        "播放器轮询按读取时刻对齐播放进度",
+        "播放器和联网歌词只保留当前曲目，手动选文件保存原件引用",
+        "贴合原生岛时将悬挂歌词放在真实下沿以下",
+        "图片代理诊断增加参数名，便于排查微信头像失败",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.5", "启动时自检通知图片解码，按需导出悬浮窗快照"),
         ("0.7.4", "系统播放进度优先，增加悬浮窗选句和通知更新诊断"),
         ("0.7.3", "增加流媒体进度兜底，改善原生岛较窄时的悬挂歌词排版"),
         ("0.7.2", "读取通知携带的图片，修正切歌串词、重叠句提前填色和时间微调"),

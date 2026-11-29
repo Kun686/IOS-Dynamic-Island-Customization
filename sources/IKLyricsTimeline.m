@@ -1,6 +1,199 @@
 #import "IKLyricsTimeline.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <math.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <poll.h>
+#import <sys/socket.h>
+#import <sys/file.h>
+#import <sys/stat.h>
+#import <sys/un.h>
+#import <unistd.h>
+
+static const NSUInteger IKLiveLyricsLimit = IKMaxLyricBytes + 16384;
+
+static NSString *IKLiveLyricsAddress(NSURL *directory, struct sockaddr_un *address) {
+    if (!directory.isFileURL) return nil;
+    NSString *path = [directory.path stringByAppendingPathComponent:@"ls"];
+    // Darwin provides only 104 bytes for a Unix socket path. /var is the same mount as /private/var.
+    if ([path hasPrefix:@"/private/var/"]) path = [path substringFromIndex:@"/private".length];
+    const char *bytes = path.fileSystemRepresentation;
+    if (!bytes || strlen(bytes) >= sizeof(address->sun_path)) return nil;
+    *address = (struct sockaddr_un){0};
+    address->sun_family = AF_UNIX;
+    strlcpy(address->sun_path, bytes, sizeof(address->sun_path));
+    address->sun_len = SUN_LEN(address);
+    return path;
+}
+
+static BOOL IKConfigureLiveSocket(int fd) {
+    int noSignal = 1;
+    return fcntl(fd, F_SETFL, O_NONBLOCK) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 &&
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal)) == 0;
+}
+
+static BOOL IKWaitLiveSocket(int fd, short events, double deadline) {
+    struct pollfd entry = {.fd = fd, .events = events};
+    while (YES) {
+        double remaining = deadline - NSProcessInfo.processInfo.systemUptime;
+        if (remaining <= 0) return NO;
+        int ready = poll(&entry, 1, (int)ceil(remaining * 1000));
+        if (ready > 0) return (entry.revents & (events | POLLHUP)) != 0;
+        if (ready == 0 || errno != EINTR) return NO;
+    }
+}
+
+static void IKSendLiveLyrics(int fd, NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger offset = 0;
+    double deadline = NSProcessInfo.processInfo.systemUptime + 0.2;
+    while (offset < data.length && IKWaitLiveSocket(fd, POLLOUT, deadline)) {
+        ssize_t count = send(fd, bytes + offset, data.length - offset, 0);
+        if (count > 0) offset += (NSUInteger)count;
+        else if (count == 0 || (errno != EINTR && errno != EAGAIN)) break;
+    }
+}
+
+@interface IKLiveLyricsPublisher ()
+@property(atomic, copy) NSData *payload;
+@property(nonatomic, strong) dispatch_source_t listener;
+@end
+
+@implementation IKLiveLyricsPublisher
+- (instancetype)initWithDirectory:(NSURL *)directory {
+    return [self initWithDirectory:directory readerUID:geteuid()];
+}
+
+- (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID {
+    if (!(self = [super init])) return nil;
+    struct sockaddr_un address;
+    NSString *path = IKLiveLyricsAddress(directory, &address);
+    if (!path || ![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES
+                                                          attributes:@{NSFilePosixPermissions:@0755} error:nil]) return nil;
+    int dir = open(directory.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dir < 0) return nil;
+    struct stat directoryInfo;
+    if (fstat(dir, &directoryInfo) != 0 || directoryInfo.st_uid != geteuid() || (directoryInfo.st_mode & 0022)) {
+        close(dir);
+        return nil;
+    }
+    int lock = openat(dir, "ls.lock", O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock < 0) { close(dir); return nil; }
+    struct stat lockInfo;
+    if (fstat(lock, &lockInfo) != 0 || !S_ISREG(lockInfo.st_mode) || lockInfo.st_uid != geteuid() || flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        close(lock);
+        close(dir);
+        return nil;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) { close(lock); close(dir); return nil; }
+    BOOL bound = NO;
+    const struct sockaddr *endpoint = (const struct sockaddr *)&address;
+    if (IKConfigureLiveSocket(fd)) {
+        bound = bind(fd, endpoint, address.sun_len) == 0;
+        if (!bound && errno == EADDRINUSE) {
+            // An app killed without cleanup can leave its socket inode behind.
+            struct stat stale, current;
+            int probe = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (probe >= 0) {
+                if (IKConfigureLiveSocket(probe) && fstatat(dir, "ls", &stale, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISSOCK(stale.st_mode) && (stale.st_uid == geteuid() || stale.st_uid == readerUID) && connect(probe, endpoint, address.sun_len) < 0 &&
+                    errno == ECONNREFUSED && fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    current.st_dev == stale.st_dev && current.st_ino == stale.st_ino && unlinkat(dir, "ls", 0) == 0)
+                    bound = bind(fd, endpoint, address.sun_len) == 0;
+                close(probe);
+            }
+        }
+    }
+    struct stat inode = {0}, reachable;
+    BOOL valid = bound && fstatat(dir, "ls", &inode, AT_SYMLINK_NOFOLLOW) == 0 && S_ISSOCK(inode.st_mode) &&
+        inode.st_uid == geteuid() && lstat(address.sun_path, &reachable) == 0 &&
+        reachable.st_dev == inode.st_dev && reachable.st_ino == inode.st_ino;
+    BOOL owned = valid && (readerUID == geteuid() || fchownat(dir, "ls", readerUID, (gid_t)-1, AT_SYMLINK_NOFOLLOW) == 0);
+    if (!owned || fchmodat(dir, "ls", 0600, AT_SYMLINK_NOFOLLOW) != 0 || listen(fd, 4) != 0) {
+        if (valid) unlinkat(dir, "ls", 0);
+        close(fd);
+        close(lock);
+        close(dir);
+        return nil;
+    }
+    dispatch_queue_t queue = dispatch_queue_create("com.islandkit.lyrics.socket",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    _listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(_listener, ^{
+        @autoreleasepool {
+            int peer = accept(fd, NULL, NULL);
+            if (peer < 0) return;
+            uid_t uid;
+            gid_t group;
+            if (IKConfigureLiveSocket(peer) && getpeereid(peer, &uid, &group) == 0 && (uid == 0 || uid == geteuid() || uid == readerUID))
+                IKSendLiveLyrics(peer, weakSelf.payload);
+            close(peer);
+        }
+    });
+    dispatch_source_set_cancel_handler(_listener, ^{
+        struct stat current;
+        if (fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 && current.st_dev == inode.st_dev && current.st_ino == inode.st_ino)
+            unlinkat(dir, "ls", 0);
+        close(fd);
+        close(lock);
+        close(dir);
+    });
+    dispatch_resume(_listener);
+    return self;
+}
+
+- (void)dealloc { if (_listener) dispatch_source_cancel(_listener); }
+
+- (BOOL)publishSnapshot:(NSDictionary *)snapshot {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    BOOL valid = data.length && data.length <= IKLiveLyricsLimit;
+    self.payload = valid ? data : nil;
+    return valid;
+}
+@end
+
+NSDictionary *IKReadLiveLyrics(NSURL *directory) {
+    struct sockaddr_un address;
+    if (!IKLiveLyricsAddress(directory, &address)) return nil;
+    struct stat inode;
+    if (lstat(address.sun_path, &inode) != 0 || !S_ISSOCK(inode.st_mode)) return nil;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+    NSMutableData *data = [NSMutableData data];
+    BOOL complete = NO;
+    double deadline = NSProcessInfo.processInfo.systemUptime + 0.25;
+    if (IKConfigureLiveSocket(fd)) {
+        BOOL connected = connect(fd, (const struct sockaddr *)&address, address.sun_len) == 0;
+        if (!connected && errno == EINPROGRESS && IKWaitLiveSocket(fd, POLLOUT, deadline)) {
+            int error = 0;
+            socklen_t length = sizeof(error);
+            connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0;
+        }
+        uid_t uid;
+        gid_t group;
+        if (connected && getpeereid(fd, &uid, &group) == 0 && (uid == inode.st_uid || uid == 0)) {
+            uint8_t bytes[8192];
+            while (IKWaitLiveSocket(fd, POLLIN, deadline)) {
+                ssize_t count = recv(fd, bytes, sizeof(bytes), 0);
+                if (count == 0) { complete = YES; break; }
+                if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                if (count < 0 || (NSUInteger)count > IKLiveLyricsLimit - data.length) break;
+                [data appendBytes:bytes length:(NSUInteger)count];
+            }
+        }
+    }
+    close(fd);
+    if (!complete || !data.length) return nil;
+    id packet = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:nil error:nil];
+    if (![packet isKindOfClass:NSDictionary.class]) return nil;
+    for (NSString *key in @[@"recording", @"timeline", @"clock"]) {
+        id value = packet[key];
+        if (value && ![value isKindOfClass:NSDictionary.class]) return nil;
+    }
+    return packet;
+}
 
 NSString *IKLyricString(id value, NSUInteger limit) {
     if (![value isKindOfClass:NSString.class] || [value length] > limit) return nil;
@@ -131,8 +324,8 @@ static NSNumber *IKIndex(id value) {
 @implementation IKRecordingTracker {
     NSString *_bundle;
     NSArray<NSString *> *_baselineFields, *_lastFields;
-    NSDictionary *_raw, *_written;
-    double _writtenAt, _startedAt;
+    NSDictionary *_raw;
+    double _startedAt;
     BOOL _inheritedTitle;
     NSNumber *_index, *_position;
 }
@@ -288,22 +481,6 @@ static NSNumber *IKIndex(id value) {
         state[@"lyricUptime"] = @(_lyricUpdatedAt);
     }
     return state;
-}
-
-- (BOOL)writeSnapshotTo:(NSURL *)file canonical:(NSDictionary *)canonical force:(BOOL)force {
-    if (!file.isFileURL) return NO;
-    double now = NSProcessInfo.processInfo.systemUptime;
-    NSMutableDictionary *s = [[self snapshotAtUptime:0 wall:0] mutableCopy] ?: [@{@"active":@NO} mutableCopy];
-    if (canonical && _recording) [s addEntriesFromDictionary:canonical];
-    if (!force && [_written isEqual:s] && (!_recording || now-_writtenAt < 4)) return NO;
-    NSDictionary *key = [s copy];
-    s[@"uptime"] = @(now);
-    s[@"wall"] = @(NSDate.date.timeIntervalSince1970);
-    if (![NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent
-                               withIntermediateDirectories:YES attributes:nil error:nil] || ![s writeToURL:file atomically:YES]) return NO;
-    _written = key;
-    _writtenAt = now;
-    return YES;
 }
 
 @end

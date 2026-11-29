@@ -112,6 +112,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[chain componentsSeparatedByString:@" -> "] count] == 3 && ![chain containsString:@"FixtureFourthLevel"] &&
           ![chain containsString:@"/private/"] && ![chain containsString:@"fixture description"],
           "limit the error chain to three levels and omit values and paths");
+    NSURL *proxy = [NSURL URLWithString:@"intents-remote-image-proxy://fixture/sensitive?key=private&kind=secret&key=repeat&bad%2Fname=x"];
+    check([IKProxyQueryKeys(proxy) isEqual:@"[key,kind]"], "log only deduplicated query keys, without the proxy path or values");
     BOOL writable = NO;
     check(IKImageDirectoryStatus(directory.path, &writable) && writable, "recognize the writable fixture directory");
     NSString *missingDirectory = [directory.path stringByAppendingPathComponent:NSUUID.UUID.UUIDString];

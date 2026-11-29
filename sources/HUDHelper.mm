@@ -278,6 +278,11 @@ static BOOL IKRepairDataDirectoryTree(void)
     while ((entry = fts_read(fts)) != NULL) {
         switch (entry->fts_info) {
             case FTS_D:
+                // Playback contains a socket owned by the HUD and is never written by Settings.
+                if (entry->fts_level == 1 && strcmp(entry->fts_name, IKPlaybackDirectoryName) == 0) {
+                    fts_set(fts, entry, FTS_SKIP);
+                    break;
+                }
                 if (lchown(entry->fts_accpath, IKMobileUID, IKMobileGID) != 0) ok = NO;
                 if (fchmodat(AT_FDCWD, entry->fts_accpath, (entry->fts_statp->st_mode & 07777) | 0755,
                              AT_SYMLINK_NOFOLLOW) != 0) ok = NO;

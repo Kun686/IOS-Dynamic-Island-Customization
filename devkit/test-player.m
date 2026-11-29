@@ -9,6 +9,7 @@
 
 @interface IKPlayerLyrics : NSObject
 @property(nonatomic, strong) NSURL *file;
+@property(nonatomic, readonly, copy) NSDictionary *timelineSample, *recordingSample;
 @property(nonatomic, strong) AVPlayerItemMetadataOutput *output;
 @property(nonatomic, copy) NSDictionary *observedTrack;
 @property(nonatomic, strong) NSMutableDictionary *streamCues;
@@ -67,9 +68,8 @@ static void testRecordingUpdates(IKPlayerLyrics *player, NSURL *folder, NSString
     NSMutableDictionary *info = [@{MPMediaItemPropertyTitle:@"歌一", MPMediaItemPropertyArtist:@"歌手",
         MPMediaItemPropertyPlaybackDuration:@180, MPNowPlayingInfoPropertyElapsedPlaybackTime:@30,
         MPNowPlayingInfoPropertyPlaybackQueueIndex:@4} mutableCopy];
-    NSURL *rec = [player.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"recording.plist"];
     check([player writeInfo:info bundle:bid], "stream without asset URL starts");
-    NSDictionary *base = [NSDictionary dictionaryWithContentsOfURL:rec];
+    NSDictionary *base = player.recordingSample;
     NSString *name = IKRecordingFile(bid,base);
     check(name.length > 0 && ![base[@"externalID"] length] && ![base[@"persistentID"] length], "metadata binding has no IDs");
     info[MPMediaItemPropertyTitle] = @"第一句";
@@ -79,7 +79,7 @@ static void testRecordingUpdates(IKPlayerLyrics *player, NSURL *folder, NSString
     info[MPMediaItemPropertyArtist] = @"第三句";
     [info removeObjectForKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
     [player writeInfo:info bundle:bid];
-    NSDictionary *live = [NSDictionary dictionaryWithContentsOfURL:rec];
+    NSDictionary *live = player.recordingSample;
     check([live[@"carLyric"] isEqual:@"第三句"] && [live[@"playSession"] isEqual:base[@"playSession"]], "latest artist wins after two title changes");
     check([name isEqual:IKRecordingFile(bid,live)], "line changes preserve file name");
     NSDictionary *raw = IKTrackIdentity(nil,nil,@"第二句",@"第三句",180);
@@ -100,16 +100,16 @@ static void testRecordingUpdates(IKPlayerLyrics *player, NSURL *folder, NSString
     check(IKLiveRecording(live,bid,nextRaw,nil,paired[@"playSession"],now,wall) != nil, "paired observers tolerate staggered callbacks");
     info[MPMediaItemPropertyPersistentID] = @123;
     [player writeInfo:info bundle:bid];
-    NSDictionary *enriched = [NSDictionary dictionaryWithContentsOfURL:rec];
+    NSDictionary *enriched = player.recordingSample;
     check([IKRecordingFilenames(bid,enriched) containsObject:name] && IKSameRecording(enriched,base), "late ID can still open previous binding");
     [player writeInfo:@{MPNowPlayingInfoPropertyElapsedPlaybackTime:@49} bundle:bid];
-    live = [NSDictionary dictionaryWithContentsOfURL:rec];
+    live = player.recordingSample;
     check([live[@"carLyric"] isEqual:@"第三句"] && [live[@"queueIndex"] isEqual:@4], "sparse playback sample preserves line and queue");
     info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = @5;
     [info removeObjectForKey:MPMediaItemPropertyPersistentID];
     info[MPMediaItemPropertyTitle] = @"歌二"; info[MPMediaItemPropertyArtist] = @"歌手";
     [player writeInfo:info bundle:bid];
-    live = [NSDictionary dictionaryWithContentsOfURL:rec];
+    live = player.recordingSample;
     check(![live[@"playSession"] isEqual:base[@"playSession"]] && ![name isEqual:IKRecordingFile(bid,live)], "equal duration next queue item drops old binding");
     hud = [IKRecordingTracker new];
     [hud observe:IKTrackIdentity(nil,nil,@"甲",@"同一歌手",180) album:nil queueIndex:nil position:@18 bundle:bid];
@@ -125,50 +125,50 @@ static void testPublishedTimeline(IKPlayerLyrics *player, NSString *bundle, NSUR
         @"player.syncedLyrics":@{@"timeUnit":@"ms", @"lines":@[
             @{@"start":@500, @"text":@"甲"}, @{@"start":@2500, @"text":@"乙"}]}} mutableCopy];
     check([player writeInfo:info bundle:bundle], "write custom published field");
-    NSDictionary *packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    NSDictionary *packet = player.timelineSample;
     check([lineAt(packet[@"lines"],2.5) isEqual:@"乙"], "public custom field selects second cue without AssetURL");
     check([packet[@"source"] isEqual:@"publishedField"] && [packet[@"sourceKey"] isEqual:@"player.syncedLyrics"], "record actual published source");
     NSURL *handoff = [folder URLByAppendingPathComponent:@"custom-output.plist"];
-    check([[NSData dataWithContentsOfURL:player.file] writeToURL:handoff atomically:YES], "save exact producer bytes for the HUD test");
+    check([[NSPropertyListSerialization dataWithPropertyList:player.timelineSample format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil] writeToURL:handoff atomically:YES], "save exact producer bytes for the HUD test");
     [info removeObjectForKey:@"player.syncedLyrics"];
     info[@"player.lrc"] = @"[00:01]新甲\n[00:03]新乙";
     check([player writeInfo:info bundle:bundle], "custom field changes mid-recording");
-    check([lineAt([NSDictionary dictionaryWithContentsOfURL:player.file][@"lines"],3) isEqual:@"新乙"], "replace custom timeline from LRC");
+    check([lineAt(player.timelineSample[@"lines"],3) isEqual:@"新乙"], "replace custom timeline from LRC");
     info[@"player.lrc"] = @"无时间单句";
-    check([player writeInfo:info bundle:bundle] && ![[NSDictionary dictionaryWithContentsOfURL:player.file][@"lines"] count],
+    check([player writeInfo:info bundle:bundle] && ![player.timelineSample[@"lines"] count],
           "untimed custom value clears expired timeline");
     [info removeObjectForKey:@"player.lrc"];
     NSMutableDictionary *cue = [@{@"startMs":@1000,@"text":@"初次"} mutableCopy];
     info[@"vendor"] = @{@"timedLyrics":@[cue]};
     check([player writeInfo:info bundle:bundle], "nested published timing data becomes available");
-    packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    packet = player.timelineSample;
     check([packet[@"sourceKey"] isEqual:@"vendor.timedLyrics"] && [lineAt(packet[@"lines"],1) isEqual:@"初次"],
           "nested public field path and cue agree");
     cue[@"text"] = @"改正";
     check([player writeInfo:info bundle:bundle] &&
-          [lineAt([NSDictionary dictionaryWithContentsOfURL:player.file][@"lines"],1) isEqual:@"改正"], "mutable nested cue invalidates snapshot");
+          [lineAt(player.timelineSample[@"lines"],1) isEqual:@"改正"], "mutable nested cue invalidates snapshot");
     [info removeObjectForKey:@"vendor"];
     info[@"lyricEnvelope"] = @{@"timeUnit":@"ms", @"syncedLyrics":@[@{@"start":@2500,@"text":@"套层原文"}]};
     [player writeInfo:info bundle:bundle];
-    packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    packet = player.timelineSample;
     check([packet[@"sourceKey"] isEqual:@"lyricEnvelope.syncedLyrics"] && !lineAt(packet[@"lines"],2.499) &&
           [lineAt(packet[@"lines"],2.5) isEqual:@"套层原文"], "nested lyric-named container passes its time unit to published rows");
     [info removeObjectForKey:@"lyricEnvelope"];
     info[@"originalLyrics"] = @"[ {\"startMs\":1200,\"text\":\"原文\"} ]";
     info[@"aTranslatedLyrics"] = @"[00:01.2]翻译";
     check([player writeInfo:info bundle:bundle], "published JSON alternative");
-    packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    packet = player.timelineSample;
     check([lineAt(packet[@"lines"],1.2) isEqual:@"原文"] && [packet[@"sourceKey"] isEqual:@"originalLyrics"],
           "prefer original JSON over translated text");
     [info removeObjectForKey:@"aTranslatedLyrics"];
     [info removeObjectForKey:@"originalLyrics"];
     info[@"vendor.qrc"] = [@"[1200,500]字(1200,500)" dataUsingEncoding:NSUTF8StringEncoding];
     check([player writeInfo:info bundle:bundle] &&
-          [lineAt([NSDictionary dictionaryWithContentsOfURL:player.file][@"lines"],1.2) isEqual:@"字"], "published timed bytes");
+          [lineAt(player.timelineSample[@"lines"],1.2) isEqual:@"字"], "published timed bytes");
     info[@"vendor.qrc"] = [NSData data];
     info[@"comment"] = @"[00:01]unrelated field";
     [player writeInfo:info bundle:bundle];
-    check(![[NSDictionary dictionaryWithContentsOfURL:player.file][@"lines"] count], "ignore unrelated timestamp-looking metadata");
+    check(![player.timelineSample[@"lines"] count], "ignore unrelated timestamp-looking metadata");
 
 }
 
@@ -302,37 +302,44 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     NSString *bid = @IK_PLAYER_BUNDLE;
     NSURL *folder = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
     IKPlayerLyrics *stream = [IKPlayerLyrics new];
-    NSURL *sessionFolder = [folder URLByAppendingPathComponent:@"stream-clock" isDirectory:YES];
-    [NSFileManager.defaultManager removeItemAtURL:sessionFolder error:nil];
+    char scratch[] = "/tmp/ik-stream.XXXXXX";
+    const char *streamDir = mkdtemp(scratch);
+    if (!streamDir) return 2;
+    NSURL *sessionFolder = [NSURL fileURLWithPath:@(streamDir) isDirectory:YES];
     stream.file = [sessionFolder URLByAppendingPathComponent:@"lyrics.plist"];
-    NSURL *clockFile = [sessionFolder URLByAppendingPathComponent:@"clock.plist"];
     NSMutableDictionary *streamInfo = [@{MPNowPlayingInfoPropertyExternalContentIdentifier:@"stream-first",
         MPMediaItemPropertyTitle:@"流媒体", MPMediaItemPropertyArtist:@"作者", MPMediaItemPropertyPlaybackDuration:@120,
         MPNowPlayingInfoPropertyElapsedPlaybackTime:@64, MPNowPlayingInfoPropertyPlaybackRate:@1} mutableCopy];
     double observedAt = NSProcessInfo.processInfo.systemUptime - 0.75;
     [stream consumeInfo:streamInfo bundle:bid observedAt:observedAt];
-    NSDictionary *streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
+    NSDictionary *streamClock = IKReadLiveLyrics(sessionFolder)[@"clock"];
     double expectedPosition = 64 + [streamClock[@"uptime"] doubleValue] - observedAt;
     check([streamClock[@"clockSource"] isEqual:@"metadata"] && expectedPosition >= 64.75 &&
           fabs([streamClock[@"position"] doubleValue] - expectedPosition) < 0.01 &&
           [streamClock[@"rate"] isEqual:@1], "queued metadata advances from capture time instead of write time");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
     [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
-    streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
+    streamClock = IKReadLiveLyrics(sessionFolder)[@"clock"];
     check([streamClock[@"rate"] isEqual:@0] && [streamClock[@"position"] doubleValue] >= 64,
           "a repeated elapsed value does not rewind on pause");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @1;
     [stream consumeInfo:streamInfo bundle:bid observedAt:observedAt];
-    check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"rate"] isEqual:@0],
+    check([((NSDictionary *)IKReadLiveLyrics(sessionFolder)[@"clock"])[@"rate"] isEqual:@0],
           "an older publication arriving after pause cannot restart the clock");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
     streamInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @82;
     [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
-    check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"position"] isEqual:@82], "publish a paused seek immediately");
+    check([((NSDictionary *)IKReadLiveLyrics(sessionFolder)[@"clock"])[@"position"] isEqual:@82], "publish a paused seek immediately");
     streamInfo[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"stream-second";
     [streamInfo removeObjectForKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
     [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
-    check(![NSFileManager.defaultManager fileExistsAtPath:clockFile.path], "a new stream with no position clears the old clock");
+    check(![IKReadLiveLyrics(sessionFolder)[@"clock"] count], "a new stream with no position clears the old clock");
+    check(![NSFileManager.defaultManager fileExistsAtPath:stream.file.path] &&
+          ![NSFileManager.defaultManager fileExistsAtPath:[sessionFolder URLByAppendingPathComponent:@"recording.plist"].path] &&
+          ![NSFileManager.defaultManager fileExistsAtPath:[sessionFolder URLByAppendingPathComponent:@"clock.plist"].path],
+          "player snapshots and clocks travel through the socket without a data file");
+    stream = nil;
+    [NSFileManager.defaultManager removeItemAtURL:sessionFolder error:nil];
     IKPlayerLyrics *player = [IKPlayerLyrics new];
     player.file = [folder URLByAppendingPathComponent:@"Library/IslandKit/lyrics.plist"];
     NSURL *audio = [folder URLByAppendingPathComponent:@"song.m4a"];
@@ -344,7 +351,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
                                    MPMediaItemPropertyArtist:@"歌手", MPMediaItemPropertyPlaybackDuration:@183,
                                    MPNowPlayingInfoPropertyAssetURL:audio} mutableCopy];
     check([player writeInfo:info bundle:bid], "producer publishes local asset sidecar");
-    NSDictionary *packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    NSDictionary *packet = player.timelineSample;
     check([packet[@"source"] isEqual:@"sidecar"] && [packet[@"bundleID"] isEqual:bid], "producer origin and player");
     check(IKSameRecording(packet,a), "consumer accepts matching producer");
     NSArray *decoded = IKNormalizeLyricLines(packet[@"lines"], NO, 183);
@@ -356,13 +363,13 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     [info removeObjectForKey:MPNowPlayingInfoPropertyAssetURL];
     info[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"second";
     check([player writeInfo:info bundle:bid], "new same-duration track");
-    packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    packet = player.timelineSample;
     check([packet[@"source"] isEqual:@"clock"] && [packet[@"lines"] count]==0 && !IKSameRecording(packet,a), "no stale timeline");
     info[MPMediaItemPropertyLyrics] = @"[00:03.5]发布的歌词";
     check([player writeInfo:info bundle:bid], "metadata becomes available mid-track");
-    packet = [NSDictionary dictionaryWithContentsOfURL:player.file];
+    packet = player.timelineSample;
     check([lineAt(packet[@"lines"],3.5) isEqual:@"发布的歌词"], "direct metadata");
-    check([player writeInfo:@{} bundle:bid] && [[[NSDictionary dictionaryWithContentsOfURL:player.file] objectForKey:@"active"] isEqual:@NO], "player cleared");
+    check([player writeInfo:@{} bundle:bid] && [[player.timelineSample objectForKey:@"active"] isEqual:@NO], "player cleared");
     NSURL *large = [folder URLByAppendingPathComponent:@"oversize.lrc"];
     [[NSMutableData dataWithLength:IKMaxLyricBytes+1] writeToURL:large atomically:YES];
     check(!IKReadLyricFile(large), "size bound");

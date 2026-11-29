@@ -6,6 +6,7 @@
 // 设置界面点了某个过渡动画：悬浮进程用当前配置把“出现 → 停留 → 收起”演示一遍
 #define IKDemoTransitionDarwin "com.islandkit.demo/transition"
 #define IKDataDir @"/var/mobile/Library/IslandKit"
+#define IKPlaybackDirectoryName "Playback"
 
 // 系统各层在 SpringBoard 里的场景层级（iOS 16.6 的 SpringBoard.framework 里读到的常量）：
 //   系统岛的内容（专辑图、波形等）    10000002

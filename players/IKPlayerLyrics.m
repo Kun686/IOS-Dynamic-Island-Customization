@@ -164,9 +164,10 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 @property(nonatomic, copy) NSString *clockSession;
 @property(nonatomic) double lastInfoObservedAt;
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
-@property(nonatomic) BOOL clearedClock;
 @property(nonatomic, strong) IKRecordingTracker *tracker;
-@property(nonatomic) BOOL publishedRecording;
+@property(nonatomic, copy) NSDictionary *recordingSample, *timelineSample;
+@property(nonatomic, strong) IKLiveLyricsPublisher *livePublisher;
+@property(nonatomic) double liveRetryAt, livePublishedAt;
 @property(nonatomic, copy) NSDictionary *lyricEvidence;
 @property(nonatomic) NSUInteger accessEvents, jumpEvents;
 @property(nonatomic, strong) NSURL *file;
@@ -259,8 +260,7 @@ static double IKFootprintMB(void) {
                queueIndex:info[MPNowPlayingInfoPropertyPlaybackQueueIndex]
                  position:info[MPNowPlayingInfoPropertyElapsedPlaybackTime] bundle:bundle];
     track = self.tracker.recording;
-    NSURL *identityFile = [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"recording.plist"];
-    self.publishedRecording = [self.tracker writeSnapshotTo:identityFile canonical:nil force:NO];
+    self.recordingSample = [self.tracker snapshotAtUptime:NSProcessInfo.processInfo.systemUptime wall:NSDate.date.timeIntervalSince1970];
     id candidate = info[MPNowPlayingInfoPropertyAssetURL] ?: info[MPMediaItemPropertyAssetURL];
     NSURL *assetURL = [candidate isKindOfClass:NSURL.class] ? candidate : nil;
     AVPlayerItem *item = self.candidate;
@@ -294,16 +294,16 @@ static double IKFootprintMB(void) {
     snapshot[@"source"] = source;
     snapshot[@"lines"] = lines;
     if (field) snapshot[@"sourceKey"] = field;
-    self.lyricEvidence = @{@"source":@"unwritten",@"lines":@0};
-    NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtURL:self.file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:snapshot format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-    if (data.length && data.length <= IKMaxLyricBytes && [data writeToURL:self.file options:NSDataWritingAtomic error:nil]) {
-        self.lyricEvidence = @{@"source":source,@"key":field ?: @"",@"lines":@(lines.count)};
-        self.lastInput = input;
-        return YES;
+    if (!data.length || data.length > IKMaxLyricBytes) {
+        snapshot[@"lines"] = @[];
+        snapshot[@"source"] = @"oversized";
+        [snapshot removeObjectForKey:@"sourceKey"];
     }
-    return NO;
+    self.timelineSample = snapshot;
+    self.lyricEvidence = @{@"source":snapshot[@"source"], @"key":snapshot[@"sourceKey"] ?: @"", @"lines":@([snapshot[@"lines"] count])};
+    self.lastInput = input;
+    return YES;
 }
 
 - (void)publishClockForBundle:(NSString *)bundle info:(NSDictionary *)info observedAt:(double)observedAt {
@@ -346,15 +346,8 @@ static double IKFootprintMB(void) {
         rate = self.metadataClock.speed;
         source = @"metadata";
     }
-    NSURL *file = [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"clock.plist"];
     if (!source) {
-        if (self.clearedClock) return;
-        if ([NSFileManager.defaultManager fileExistsAtPath:file.path]) {
-            if (![NSFileManager.defaultManager removeItemAtURL:file error:nil]) return;
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKClockChangedDarwin), NULL, NULL, true);
-        }
         self.lastClock = nil;
-        self.clearedClock = YES;
         return;
     }
     if (duration > 0) position = MIN(duration, position);
@@ -367,10 +360,20 @@ static double IKFootprintMB(void) {
     NSMutableDictionary *sample = [track mutableCopy];
     [sample addEntriesFromDictionary:@{@"bundleID":bundle, @"clockSource":source, @"position":@(position), @"rate":@(rate),
                                        @"uptime":@(uptime), @"wall":@(now.timeIntervalSince1970)}];
-    if ([sample writeToURL:file atomically:YES]) {
-        self.clearedClock = NO;
-        self.lastClock = sample;
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKClockChangedDarwin), NULL, NULL, true);
+    self.lastClock = sample;
+}
+
+- (void)publishLivePlayback:(BOOL)changed {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (!self.livePublisher && self.file && now >= self.liveRetryAt) {
+        self.liveRetryAt = now + 5;
+        self.livePublisher = [[IKLiveLyricsPublisher alloc] initWithDirectory:self.file.URLByDeletingLastPathComponent];
+    }
+    if (!self.livePublisher || (!changed && now - self.livePublishedAt < 4)) return;
+    NSDictionary *packet = @{@"recording":self.recordingSample ?: @{}, @"timeline":self.timelineSample ?: @{}, @"clock":self.lastClock ?: @{}};
+    if ([self.livePublisher publishSnapshot:packet]) {
+        self.livePublishedAt = now;
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
     }
 }
 
@@ -703,14 +706,13 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
     self.lastInfoObservedAt = observedAt;
     @try {
         [self refreshHostOptions];
+        NSDictionary *previousRecording = self.recordingSample;
+        NSDictionary *previousClock = self.lastClock;
         BOOL timelineChanged = [self writeInfo:info bundle:bundle];
         [self publishClockForBundle:bundle info:info observedAt:observedAt];
-        if (timelineChanged) {
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
-        }
+        BOOL lineChanged = ![(previousRecording[@"observed"] ?: @"") isEqual:(self.recordingSample[@"observed"] ?: @"")];
+        [self publishLivePlayback:(timelineChanged || lineChanged || previousClock != self.lastClock)];
         IKWritePlaybackSignals(self.file.URLByDeletingLastPathComponent,bundle,info,self.accessEvents,self.jumpEvents,self.lyricEvidence);
-        if (self.publishedRecording)
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKRecordingChangedDarwin), NULL, NULL, true);
         [self recordPhase:info.count ? @"sampling" : @"idle" bundle:bundle];
         [self beatSession:info ?: @{} state:nil clean:NO];
         [self writeNativeStatus:bundle];
@@ -785,6 +787,13 @@ __attribute__((constructor)) static void IKStartLyrics(void) {
         player = [IKPlayerLyrics new];
         NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
         player.file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
+        // Remove old automatic snapshots in the player's own directory on upgrade.
+        for (NSString *name in @[@"lyrics.plist", @"recording.plist", @"clock.plist"]) {
+            NSURL *old = [player.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:name];
+            NSNumber *regular = nil;
+            if ([old getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] && regular.boolValue)
+                [NSFileManager.defaultManager removeItemAtURL:old error:nil];
+        }
         [player recordPhase:@"loaded" bundle:bid];
         [player beginSession];
     } @catch (__unused NSException *e) {

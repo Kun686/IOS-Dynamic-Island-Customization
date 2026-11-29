@@ -719,7 +719,7 @@ static const CGFloat IKFitMargin = 4.5;
         CGRect fit = CGRectInset(native, -IKFitMargin, -IKFitMargin);
         // 悬挂歌词：原生岛下沿再往下 22，放一行小字
         if (state == IKStateLyricHang)
-            fit.size.height = MAX(CGRectGetMaxY(native), CGRectGetMaxY([self cutoutRect])) + 22 - fit.origin.y;
+            fit.size.height = IKHangCutoutBottom([self cutoutRect], native) + 22 - fit.origin.y;
         if (fit.origin.x < 6) fit = CGRectMake(6, fit.origin.y, MAX(0, sw - 12), fit.size.height);
         return fit;
     }
@@ -1099,7 +1099,10 @@ static NSInteger IKStateKind(IKState state) {
     // 贴合原生岛时胶囊的上沿是“原生岛上沿 − 外扩”，不是 coverBaseRect 的上沿，开孔下沿在胶囊里的位置按实际的 frame 算
     BOOL fitted = [self fitsSystemIslandForState:target];
     self.island.fitInset = fitted ? IKFitMargin : 0;
-    self.island.cutoutBand = CGRectGetMaxY([self cutoutRect]) - (fitted ? frame.origin.y : CGRectGetMinY([self coverBaseRect]));
+    CGRect cutoutForText = [self cutoutRect];
+    CGFloat textBandBottom = fitted && target == IKStateLyricHang
+        ? IKHangCutoutBottom(cutoutForText, [self systemIslandState].frame) : CGRectGetMaxY(cutoutForText);
+    self.island.cutoutBand = textBandBottom - (fitted ? frame.origin.y : CGRectGetMinY([self coverBaseRect]));
     // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
     BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
     self.island.coversCutout = (p.placement != 0) && !hanging;

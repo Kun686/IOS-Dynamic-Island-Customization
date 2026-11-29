@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <sys/types.h>
 
 #define IKLyricsChangedDarwin "com.islandkit.lyrics/changed"
 #define IKClockChangedDarwin "com.islandkit.lyrics/clock"
@@ -22,6 +23,14 @@ NSUInteger IKNextLyricIndex(NSArray<NSDictionary *> *lines, double position);
 NSUInteger IKCurrentLyricIndex(NSArray<NSDictionary *> *lines, double position);
 NSData *IKReadLyricFile(NSURL *url);
 
+// A private Unix socket in the player's data container carries the current snapshot.
+@interface IKLiveLyricsPublisher : NSObject
+- (instancetype)initWithDirectory:(NSURL *)directory;
+- (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID;
+- (BOOL)publishSnapshot:(NSDictionary *)snapshot;
+@end
+NSDictionary *IKReadLiveLyrics(NSURL *directory);
+
 NSString *IKDecodeLyricText(NSData *data);
 NSArray<NSString *> *IKRecordingFilenames(NSString *bundle, NSDictionary *track);
 
@@ -40,7 +49,6 @@ NSString *IKLyricFold(NSString *text);
 - (BOOL)observe:(NSDictionary *)raw album:(NSString *)album queueIndex:(NSNumber *)index
        position:(NSNumber *)position bundle:(NSString *)bundle;
 - (NSDictionary *)snapshotAtUptime:(double)uptime wall:(double)wall;
-- (BOOL)writeSnapshotTo:(NSURL *)file canonical:(NSDictionary *)canonical force:(BOOL)force;
 @end
 
 NSString *IKFreshPlayerLyric(NSDictionary *snapshot, IKRecordingTracker *local, NSDictionary *raw);

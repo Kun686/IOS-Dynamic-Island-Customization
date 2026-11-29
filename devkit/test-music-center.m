@@ -22,6 +22,7 @@ static NSMutableArray<NSString *> *messages;
     if (!prefs) prefs = [IKPrefs new];
     return prefs;
 }
+- (BOOL)netLyrics { return NO; }
 + (void)log:(NSString *)message { [messages addObject:message]; }
 @end
 
@@ -67,7 +68,10 @@ static void check(BOOL ok, const char *message) {
 
 static NSDictionary *settingsTarget(void) {
     __block NSDictionary *result;
-    [IKMusicCenter requestImportTarget:^(NSDictionary *target) { result = target; }];
+    __block BOOL finished = NO;
+    [IKMusicCenter requestImportTarget:^(NSDictionary *target) { result = target; finished = YES; }];
+    double deadline = NSProcessInfo.processInfo.systemUptime + 2.5;
+    while (!finished && NSProcessInfo.processInfo.systemUptime < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
     return result;
 }
 
@@ -210,6 +214,37 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check(exported && NSProcessInfo.processInfo.systemUptime - requestedAt >= IKPlaybackSnapshotTimeout &&
           [IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"] isEqual:lastPublishedAt],
           "a nonresponding HUD releases export after the deadline and preserves the old snapshot");
+}
+
+static void testLiveHandoff(IKMusicCenter *center) {
+    [center clearPlayerScope];
+    bundle = @"com.tencent.QQMusic";
+    playing = YES;
+    NSString *oldFile = IKPlayerLyricsPath(bundle);
+    NSURL *folder = [NSURL fileURLWithPath:oldFile.stringByDeletingLastPathComponent isDirectory:YES];
+    IKLiveLyricsPublisher *publisher = [[IKLiveLyricsPublisher alloc] initWithDirectory:folder];
+    IKRecordingTracker *player = [IKRecordingTracker new];
+    NSDictionary *raw = IKTrackIdentity(nil, nil, @"此刻播放", @"演唱者", 100.5);
+    [player observe:raw album:nil queueIndex:@34 position:@30.591 bundle:bundle];
+    NSDictionary *recording = [player snapshotAtUptime:NSProcessInfo.processInfo.systemUptime wall:NSDate.date.timeIntervalSince1970];
+    NSMutableDictionary *timeline = [recording mutableCopy];
+    timeline[@"source"] = @"hostModel";
+    timeline[@"lines"] = @[@{@"start":@30, @"end":@34, @"text":@"此刻歌词"}];
+    check([publisher publishSnapshot:@{@"recording":recording, @"timeline":timeline}], "publish a timeline through the real socket");
+    metadata = @{@"Title":@"此刻播放", @"Artist":@"演唱者", @"Duration":@100.5, @"ElapsedTime":@30.591, @"QueueIndex":@34};
+    [center refresh];
+    double deadline = NSProcessInfo.processInfo.systemUptime + 1;
+    while (![center.bridgeLyric isEqual:@"此刻歌词"] && NSProcessInfo.processInfo.systemUptime < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check([center.bridgeLyric isEqual:@"此刻歌词"] && [center.bridgeSource isEqual:@"player"],
+          "HUD reads the current socket packet and selects its timeline at the real playhead");
+    check([settingsTarget()[@"mode"] isEqual:@"播放器时间轴"] &&
+          ![NSFileManager.defaultManager fileExistsAtPath:[store stringByAppendingPathComponent:@"active-recording.plist"]],
+          "settings queries the live track without writing a recording file");
+    metadata = @{@"Title":@"下一首", @"Artist":@"新歌歌手", @"Duration":@100.5, @"ElapsedTime":@0, @"QueueIndex":@35};
+    [center refresh];
+    check(!center.lyricsBridgeActive, "do not display the previous socket timeline for an equal-duration next track");
+    [center clearPlayerScope];
 }
 
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {
@@ -507,7 +542,7 @@ static void testNativeSync(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
     [fm removeItemAtPath:prefsFile error:nil];
-    check(!IKNetLyricsEnabledOnDisk(), "network matching is off unless the user turned it on");
+    check(!IKNetLyricsEnabled(), "network matching is off unless the user turned it on");
     NSString *qq = @"com.tencent.QQMusic";
     NSString *path = IKPlayerLyricsPath(qq), *directory = path.stringByDeletingLastPathComponent;
     NSString *options = [directory stringByAppendingPathComponent:IKPlayerOptionsName];
@@ -587,7 +622,10 @@ static void testNativeSync(void) {
 
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
-    store = [@(argv[1]) stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    char scratch[] = "/tmp/ik-hud.XXXXXX";
+    const char *directory = mkdtemp(scratch);
+    if (!directory) return 2;
+    store = @(directory);
     bundle = @"com.tencent.QQMusic";
     messages = [NSMutableArray array];
     playing = YES;
@@ -647,7 +685,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSDictionary *raw = IKTrackIdentity(nil,nil,@"原曲",@"播放器当前句",212);
     [producer observe:raw album:nil queueIndex:@3 position:@63 bundle:bundle];
     NSURL *recordingFile = [NSURL fileURLWithPath:IKAdjacentFile(IKPlayerLyricsPath(bundle),@"recording.plist")];
-    check([producer writeSnapshotTo:recordingFile canonical:nil force:YES], "host publishes no-ID handoff in its container");
+    [NSFileManager.defaultManager createDirectoryAtURL:recordingFile.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    check([[producer snapshotAtUptime:NSProcessInfo.processInfo.systemUptime wall:NSDate.date.timeIntervalSince1970] writeToURL:recordingFile atomically:YES], "host publishes no-ID handoff in its container");
     metadata = @{@"Title":@"原曲",@"Artist":@"播放器当前句",@"Duration":@212,@"QueueIndex":@3,@"ElapsedTime":@63};
     [m refresh];
     check([m.reportedLyric isEqual:@"播放器当前句"] && [m.recording[@"artist"] isEqual:@"原唱"], "HUD joins host mid-verse");
@@ -659,7 +698,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     // When the host restarts, its new session ID alone does not imply a different song.
     IKRecordingTracker *restarted = [IKRecordingTracker new];
     [restarted observe:IKTrackIdentity(nil,@98,@"原曲",@"原唱",212) album:nil queueIndex:@3 position:@63 bundle:bundle];
-    [restarted writeSnapshotTo:recordingFile canonical:nil force:YES];
+    [[restarted snapshotAtUptime:NSProcessInfo.processInfo.systemUptime wall:NSDate.date.timeIntervalSince1970] writeToURL:recordingFile atomically:YES];
     [m refresh];
     check(m.currentElapsed >= 63, "reopening adapter during same recording preserves playhead");
     metadata = @{@"Title":@"播放标题",@"Artist":@"演唱者",@"Duration":@100,@"QueueIndex":@8,
@@ -725,6 +764,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     testPublishedHandoff(m,@(argv[1]),@"com.tencent.QQMusic",@"qq");
     testPublishedHandoff(m,@(argv[1]),@"com.netease.cloudmusic",@"netease");
     testKaraokeBridge(m,@"com.tencent.QQMusic");
+    testLiveHandoff(m);
     testSampleFolder();
     IKLocalAvatar *avatars = [[IKLocalAvatar alloc] initWithDirectory:[NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"avatars"]]];
     NSURL *picture = [NSURL fileURLWithPath:@"Resources/icon.png"];

@@ -17,9 +17,8 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly) BOOL hasTrack;
 @property (nonatomic, readonly) double duration;
 
-// 可选的 TrollFools 歌词桥接。播放器插件优先把时间轴原子写入自己容器的
-// Library/IslandKit/lyrics.plist，再发送 IKLyricsChangedDarwin。仍兼容
-// /var/mobile/Library/IslandKit/lyrics.plist 这个全局回退路径。
+// 可选的 TrollFools 歌词桥接。播放器插件用本地套接字交接当前曲目的内存时间轴。
+// 仍能读取旧插件快照及用户提供的本地时间轴。
 // 没有有效桥接数据时，控制器继续使用 MediaRemote。
 @property (nonatomic, readonly) BOOL lyricsBridgeActive;
 @property (nonatomic, readonly, copy) NSString *bridgeLyric;

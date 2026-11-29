@@ -105,16 +105,15 @@ static void flush(void) {
 
 static NSDictionary *settingsTarget(void) {
     __block NSDictionary *result;
-    [IKMusicCenter requestImportTarget:^(NSDictionary *target) { result = target; }];
+    __block BOOL finished = NO;
+    [IKMusicCenter requestImportTarget:^(NSDictionary *target) { result = target; finished = YES; }];
+    double deadline = NSProcessInfo.processInfo.systemUptime + 2.5;
+    while (!finished && NSProcessInfo.processInfo.systemUptime < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
     return result;
 }
 
 static NSUInteger netFiles(void) {
-    return [NSFileManager.defaultManager contentsOfDirectoryAtPath:IKNetDirectory() error:nil].count;
-}
-
-static NSString *netFile(NSString *bid, NSString *title, NSString *artist, double duration) {
-    return [IKNetDirectory() stringByAppendingPathComponent:IKRecordingFile(bid, IKTrackIdentity(nil, nil, title, artist, duration))];
+    return [NSFileManager.defaultManager contentsOfDirectoryAtPath:[store stringByAppendingPathComponent:@"NetTimelines"] error:nil].count;
 }
 
 static BOOL logged(NSString *line) { return [messages containsObject:line]; }
@@ -124,7 +123,10 @@ static void play(NSDictionary *info) { metadata = info; [IKMusicCenter.shared re
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc != 3) return 2;
     fixtures = @(argv[1]);
-    store = [@(argv[2]) stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    char scratch[] = "/tmp/ik-hud.XXXXXX";
+    const char *directory = mkdtemp(scratch);
+    if (!directory) return 2;
+    store = @(directory);
     prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
     // 0.6.8 起联网匹配默认关：这里模拟用户在设置里打开了它
     [NSFileManager.defaultManager createDirectoryAtPath:store withIntermediateDirectories:YES attributes:nil error:nil];
@@ -142,7 +144,21 @@ int main(int argc, const char **argv) { @autoreleasepool {
     IKMusicCenter *m = IKMusicCenter.shared;
     bundle = @"com.tencent.QQMusic";
 
-    // 1. 稳定后查询，命中后按位置换句，缓存写成与手动导入同结构的文件
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *oldCache = [store stringByAppendingPathComponent:@"NetTimelines"];
+    [fm createDirectoryAtPath:oldCache withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *automatic = [oldCache stringByAppendingPathComponent:@"old.plist"];
+    NSString *other = [oldCache stringByAppendingPathComponent:@"user.plist"];
+    NSString *active = [store stringByAppendingPathComponent:@"active-recording.plist"];
+    [@{@"source":@"net", @"lines":@[@"historical lyric"]} writeToFile:automatic atomically:YES];
+    [@{@"source":@"manual"} writeToFile:other atomically:YES];
+    [@{@"carLyric":@"historical line"} writeToFile:active atomically:YES];
+    IKRemoveOldLyricCaches();
+    check(![fm fileExistsAtPath:automatic] && ![fm fileExistsAtPath:active] && [fm fileExistsAtPath:other],
+          "upgrade removes generated lyric data and leaves an unrelated file in place");
+    [fm removeItemAtPath:other error:nil];
+
+    // 1. 稳定后查询，命中后只在当前会话内按位置换句。
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@30, @"QueueIndex":@1});
     check(!requests.count && !m.lyricsBridgeActive, "no request until the baseline title has settled");
     pump(0.2);
@@ -152,24 +168,20 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(m.lyricsBridgeActive && [m.bridgeLyric isEqual:@"故事的小黄花"] && [m.bridgeNextLyric isEqual:@"从出生那年就飘着"] &&
           [m.bridgeTitle isEqual:@"晴天"], "timeline line follows the playback position");
     check(logged(@"net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4"), "hit log without title or lyrics");
-    NSString *file = netFile(bundle, @"晴天", @"周杰伦", 269.4);
-    NSDictionary *cached = [NSDictionary dictionaryWithContentsOfFile:file];
-    check([cached[@"source"] isEqual:@"net"] && [cached[@"provider"] isEqual:@"qq"] && [cached[@"fetchedAt"] doubleValue] > 1e9 &&
-          [cached[@"lines"] count] == 24 && [cached[@"bundleID"] isEqual:bundle] && [cached[@"title"] isEqual:@"晴天"] &&
-          IKSameRecording(m.recording, cached) && [cached[@"providerSongID"] isEqual:@"0039MnYb0qxYhV"], "cache file shape");
-    struct stat st;
-    check(stat(IKNetDirectory().fileSystemRepresentation, &st) == 0 && (st.st_mode & 0777) == 0755, "NetTimelines directory is 0755");
+    NSDictionary *inMemory = m.netTimeline;
+    check([inMemory[@"source"] isEqual:@"net"] && [inMemory[@"lines"] count] == 24 &&
+          IKSameRecording(m.recording, inMemory) && !netFiles(), "one in-memory timeline and no cache file");
     check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings shows the net timeline mode");
 
-    // 2. 车载歌词变化不再联网；同一首再放一遍直接用缓存
+    // 2. 同一会话复用时间轴。重播开启新会话并重新取得歌词。
     play(@{@"Title":@"晴天", @"Artist":@"从出生那年就飘着", @"Duration":@269.4, @"ElapsedTime":@33, @"QueueIndex":@1});
     pump(0.5);
     check(requests.count == 2 && m.lyricsBridgeActive && [m.bridgeLyric isEqual:@"从出生那年就飘着"], "car lyric updates do not re-query");
     NSString *session = m.recording[@"playSession"];
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@0.5, @"QueueIndex":@2});
-    check(![session isEqual:m.recording[@"playSession"]] && m.lyricsBridgeActive, "replay uses the cache immediately");
+    check(![session isEqual:m.recording[@"playSession"]] && !m.lyricsBridgeActive && !m.netTimeline, "new session drops the old timeline");
     pump(0.5);
-    check(requests.count == 2 && logged(@"net lyrics app=com.tencent.QQMusic provider=qq result=cached lines=24 dt=0.4"), "cache hit, no network");
+    check(requests.count == 4 && m.lyricsBridgeActive && !netFiles(), "replay matches again and writes no lyrics");
 
     // 3. 匹配不到：保持车载单句
     play(@{@"Title":@"查无此歌", @"Artist":@"某人", @"Duration":@200, @"ElapsedTime":@1, @"QueueIndex":@3});
@@ -186,7 +198,6 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
     // 4. 换歌时丢弃过期回调
     holdReplies = YES;
-    NSUInteger files = netFiles();
     play(@{@"Title":@"十年", @"Artist":@"陈奕迅", @"Duration":@205.4, @"ElapsedTime":@10, @"QueueIndex":@6});
     pump(0.5);
     check(held.count == 1, "lookup for the first song is in flight");
@@ -195,7 +206,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pump(0.5);
     flush();
     pump(0.2);
-    check(netFiles() == files && ![NSFileManager.defaultManager fileExistsAtPath:netFile(bundle, @"十年", @"陈奕迅", 205.4)] &&
+    check(!netFiles() && !m.netTimeline &&
           !m.lyricsBridgeActive && !logged(@"net lyrics app=com.tencent.QQMusic provider=netease result=hit lines=14 dt=0.0"),
           "a late result for the previous song is discarded");
 
@@ -208,13 +219,13 @@ int main(int argc, const char **argv) { @autoreleasepool {
     flush();   // 旧播放器那次查询的剩余请求在这里跑完
     NSUInteger mark = requests.count;
     pump(0.5);
-    check(![NSFileManager.defaultManager fileExistsAtPath:netFile(@"com.tencent.QQMusic", @"十年", @"陈奕迅", 205.4)],
+    check(!m.netTimeline && !netFiles(),
           "result from the previous player is discarded");
     check(requests.count == mark + 1 && [requests[mark].URL.host isEqual:@"music.163.com"], "NetEase scope asks NetEase first");
     flush();
     pump(0.3);
     check(m.lyricsBridgeActive && [m.bridgeLyric isEqual:@"如果那两个字没有颤抖"] &&
-          [NSFileManager.defaultManager fileExistsAtPath:netFile(bundle, @"十年", @"陈奕迅", 205.4)] &&
+          m.netTimeline && !netFiles() &&
           logged(@"net lyrics app=com.netease.cloudmusic provider=netease result=hit lines=14 dt=0.0"), "NetEase hit after the switch");
     holdReplies = NO;
 
@@ -230,17 +241,17 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pump(0.3);
     BOOL requeried = NO;
     for (NSUInteger i = mark; i < requests.count; i++) requeried |= [param(requests[i].URL, @"s") isEqual:@"新歌名 歌手乙"];
-    check(requeried && ![NSFileManager.defaultManager fileExistsAtPath:netFile(bundle, @"十年", @"歌手乙", 300)],
+    check(requeried && !m.netTimeline && !netFiles(),
           "stale title is dropped and the corrected title is queried");
     flush();
     holdReplies = NO;
 
-    // 7. 开关关掉：不联网，也不用已缓存的联网时间轴
+    // 7. 开关关掉时停止使用联网结果。
     play(@{@"Title":@"十年", @"Artist":@"陈奕迅", @"Duration":@205.4, @"ElapsedTime":@16, @"QueueIndex":@10});
-    check(m.lyricsBridgeActive, "cached NetEase timeline is used");
+    pump(0.5);
+    check(m.lyricsBridgeActive, "NetEase timeline returned for the current session");
     netEnabled = NO;
     check([m refreshLyricsBridge] && !m.lyricsBridgeActive, "turning the switch off drops the net timeline");
-    check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings mode while the file still says on");
     [@{@"netLyrics":@NO} writeToFile:prefsFile atomically:YES];
     NSDictionary *target = settingsTarget();
     check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings mode follows the switch on disk");
@@ -253,18 +264,21 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(requests.count == mark, "no network while the switch is off");
     netEnabled = YES;
     play(@{@"Title":@"十年", @"Artist":@"陈奕迅", @"Duration":@205.4, @"ElapsedTime":@16, @"QueueIndex":@12});
-    check(m.lyricsBridgeActive && [m.bridgeSource isEqual:@"net"], "switch back on restores the cache");
+    pump(0.5);
+    check(m.lyricsBridgeActive && [m.bridgeSource isEqual:@"net"], "switch back on obtains a new timeline");
 
-    // 8. 手动导入优先于联网缓存
+    // 8. 手动文件引用优先于内存中的联网结果。
     NSURL *lrc = [NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"pick.lrc"]];
     [@"[00:00]导入首句\n[00:15]导入当前\n[00:40]导入下句" writeToURL:lrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
     check(![IKMusicCenter importLyricsAtURL:lrc target:settingsTarget()], "manual import");
+    NSDictionary *binding = IKSnapshot(IKImportURLs(bundle, settingsTarget()).firstObject.path);
+    check(binding[@"bookmark"] && !binding[@"lines"], "manual binding saves only a bookmark");
     [m refresh];
     check([m.bridgeLyric isEqual:@"导入当前"] && [m.bridgeSource isEqual:@"import"] &&
-          [settingsTarget()[@"mode"] isEqual:@"已绑定本地时间轴"], "import beats the net cache");
+          [settingsTarget()[@"mode"] isEqual:@"已绑定本地时间轴"], "import beats the current network timeline");
     check(![IKMusicCenter removeImport:settingsTarget()], "remove import");
     [m refresh];
-    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:@"如果那两个字没有颤抖"], "net cache returns after removing the import");
+    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:@"如果那两个字没有颤抖"], "the current network timeline returns after removing the import");
 
     // 9. 电台、零时长：不联网
     mark = requests.count;

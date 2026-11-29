@@ -6,6 +6,7 @@
 
 @interface IKPlayerLyrics : NSObject
 @property(nonatomic, strong) NSURL *file;
+@property(nonatomic, readonly, copy) NSDictionary *timelineSample, *recordingSample;
 @property(nonatomic, strong) dispatch_queue_t queue;
 @property(nonatomic) NSUInteger infoCalls;
 @property(nonatomic) BOOL infoHooked;
@@ -179,7 +180,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     FixtureLrcLyricParser *parser = [FixtureLrcLyricParser new];
     NSString *wholeLyric = @"[00:01.00]第一句\n[00:31.00]第二句\n[01:01.00]第三句\n[01:31.00]第四句\n[02:01.00]第五句\n[02:31.00]第六句\n";
     dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "no host timeline while off");
+    expect(![player.timelineSample[@"source"] isEqual:@"hostModel"], "no host timeline while off");
 
     [@{@"hostModel":@YES, @"epoch":@1} writeToURL:[directory URLByAppendingPathComponent:IKPlayerOptionsName] atomically:YES];
     [player setValue:@0 forKey:@"optionsCheckedAt"];
@@ -206,7 +207,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     dispatch_sync(player.queue, ^{});
     expect([[player valueForKey:@"hostOffers"] integerValue] == 1, "the whole lyric text is handed to the plugin queue once");
     dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    NSDictionary *snapshot = plist(player.file);
+    NSDictionary *snapshot = player.timelineSample;
     expect([snapshot[@"source"] isEqual:@"hostModel"] && [snapshot[@"lines"] count] == 6, "the host timeline is published for the current track");
     expect([snapshot[@"sourceKey"] isEqual:@"FixtureLrcLyricParser.parseLrcLyricContent"] && fabs([row(snapshot[@"lines"],2)[@"start"] doubleValue] - 61.0) < 0.001,
            "published timeline names the host method it came from");
@@ -220,13 +221,13 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     [[FixtureQrcLyricParser new] parseQrcLyricContent:qrcText];
     dispatch_sync(player.queue, ^{});
     dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    snapshot = plist(player.file);
+    snapshot = player.timelineSample;
     expect([snapshot[@"sourceKey"] isEqual:@"FixtureQrcLyricParser.parseQrcLyricContent"] && [row(snapshot[@"lines"],0)[@"words"] count] == 3 &&
            [snapshot[@"lines"] count] == 6, "a karaoke timeline for the same track is preferred over the plain one");
     [parser parseLrcLyricContent:[NSMutableString stringWithString:wholeLyric]];
     dispatch_sync(player.queue, ^{});
     dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect([plist(player.file)[@"sourceKey"] isEqual:@"FixtureQrcLyricParser.parseQrcLyricContent"], "a newer plain timeline does not replace the karaoke one");
+    expect([player.timelineSample[@"sourceKey"] isEqual:@"FixtureQrcLyricParser.parseQrcLyricContent"], "a newer plain timeline does not replace the karaoke one");
 
     // 另一首歌（时长对不上）不会沿用这份歌词
     NSMutableDictionary *other = [info mutableCopy];
@@ -234,23 +235,23 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     other[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-other";
     other[MPMediaItemPropertyTitle] = @"时长相同的另一首歌";
     dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "an equal-duration track with no car line cannot inherit the previous QRC");
+    expect(![player.timelineSample[@"source"] isEqual:@"hostModel"], "an equal-duration track with no car line cannot inherit the previous QRC");
     NSString *nextLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"新歌第"];
     [parser parseLrcLyricContent:nextLyric];
     dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"新歌第一句"] &&
-           !row(plist(player.file)[@"lines"],0)[@"words"], "the current song's LRC wins over the previous song's QRC");
+    expect([player.timelineSample[@"source"] isEqual:@"hostModel"] && [row(player.timelineSample[@"lines"],0)[@"text"] isEqual:@"新歌第一句"] &&
+           !row(player.timelineSample[@"lines"],0)[@"words"], "the current song's LRC wins over the previous song's QRC");
     NSString *earlyLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"预载第"];
     [parser parseLrcLyricContent:earlyLyric];
     NSMutableDictionary *preloaded = [other mutableCopy];
     preloaded[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-preloaded";
     preloaded[MPMediaItemPropertyTitle] = @"提前加载的歌";
     dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "a prefetch waits for evidence from the new track");
+    expect(![player.timelineSample[@"source"] isEqual:@"hostModel"], "a prefetch waits for evidence from the new track");
     preloaded[MPMediaItemPropertyArtist] = @"预载第一句";
     preloaded[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @2.5;
     dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
-    expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"预载第一句"],
+    expect([player.timelineSample[@"source"] isEqual:@"hostModel"] && [row(player.timelineSample[@"lines"],0)[@"text"] isEqual:@"预载第一句"],
            "a prefetch verified against the car line and position is still usable");
 
     // 即时上报的轨迹：只有编号
@@ -298,7 +299,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
     dispatch_sync(hooked.queue, ^{});
     expect(hooked.infoCalls == 1, "the published dictionary arrives without polling");
-    NSDictionary *recorded = plist([hooked.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"recording.plist"]);
+    NSDictionary *recorded = hooked.recordingSample;
     expect([recorded[@"title"] isEqual:@"测试歌"], "the hooked update reaches the recording snapshot");
     NSDictionary *hookedNative = plist([hooked.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:IKNativeSyncName]);
     NSString *brief = IKNativeSyncBrief(hookedNative, bid, NSDate.date.timeIntervalSince1970);

@@ -1,5 +1,6 @@
 // Exercise the shipping UIKit view, including its sublayers, without a player or window server.
 #import "IKIslandView.h"
+#import "IKCoverLayout.h"
 
 @interface IKIslandView (LayoutFixture)
 - (void)layoutContentForSize:(CGSize)size;
@@ -385,6 +386,17 @@ int main(void) { @autoreleasepool {
     [f layoutIfNeeded];
     check(!fRow.hidden && CGRectGetMaxY(fRow.frame) <= f.bounds.size.height - 2,
           "a narrow fitted island still has room for the complete lyric below the cutout");
+    CGRect calibratedCutout = CGRectMake(55, 2, 126, 35);
+    CGRect nativePill = CGRectMake(16, 13, 177.67, 38);
+    CGRect shell = CGRectInset(nativePill, -4.5, -4.5);
+    CGFloat bottom = IKHangCutoutBottom(calibratedCutout, nativePill);
+    f.cutoutBand = bottom - CGRectGetMinY(shell);
+    shell.size.height = f.cutoutBand + 22;
+    f.frame = shell;
+    [f layoutIfNeeded];
+    check(bottom == CGRectGetMaxY(nativePill) && !fRow.hidden &&
+          CGRectGetMinY(shell) + CGRectGetMinY(fRow.frame) >= CGRectGetMaxY(nativePill) + 2.9,
+          "fitted lyric clears the real native outline even when its bottom is below the calibrated cutout");
     f.fitInset = 0;
     f.cutoutBand = 38.17;
     f.state = IKStateMusicCompact;

@@ -419,6 +419,18 @@ static NSString *IKImageErrorChain(NSError *error) {
     return [levels componentsJoinedByString:@" -> "];
 }
 
+static NSString *IKProxyQueryKeys(NSURL *url) {
+    if (![url.scheme.lowercaseString isEqual:@"intents-remote-image-proxy"]) return @"[]";
+    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    for (NSURLQueryItem *item in components.queryItems) {
+        NSString *key = IKErrorSymbol(item.name);
+        if (key) [keys addObject:key];
+        if (keys.count == 12) break;
+    }
+    return [NSString stringWithFormat:@"[%@]", [[[keys allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]];
+}
+
 static BOOL IKImageDirectoryStatus(NSString *path, BOOL *writable) {
     NSFileManager *fm = NSFileManager.defaultManager;
     BOOL directory = NO;
@@ -1005,8 +1017,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 };
             }
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@", bundleID, original != nil,
-                           originalSource ?: @"-", remoteURL.scheme ?: @"-");
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ queryKeys=%@", bundleID, original != nil,
+                           originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryKeys(remoteURL));
                 IKResolveSenderImage(original, remoteURL, senderKey, showSender);
             }
         }

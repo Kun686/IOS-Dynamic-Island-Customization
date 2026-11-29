@@ -4,6 +4,10 @@
 
 typedef struct { CGRect first, second; BOOL fits; } IKCoverTextLayout;
 
+static inline CGFloat IKHangCutoutBottom(CGRect cutout, CGRect native) {
+    return MAX(CGRectGetMaxY(cutout), CGRectGetMaxY(native));
+}
+
 // 一行里放得下的文字从哪里开始画。alignment：0 靠左、1 居中、2 靠右、3 自定义。
 // anchor 是“文字中心想放在哪里”，用这一行自己的坐标：岛把胶囊的中线（自定义时再加上偏移）换算过来，
 // 所以居中是相对整个胶囊、也就是屏幕中线，而不是相对封面右边剩下的那块文字区域。
