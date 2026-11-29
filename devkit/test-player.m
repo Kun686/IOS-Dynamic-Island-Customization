@@ -14,7 +14,6 @@
 @property(nonatomic, strong) NSMutableDictionary *streamCues;
 - (void)metadataOutput:(AVPlayerItemMetadataOutput *)output didOutputTimedMetadataGroups:(NSArray *)groups fromPlayerItemTrack:(AVPlayerItemTrack *)track;
 - (void)publish;
-- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle;
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
 - (BOOL)writeInfo:(NSDictionary *)info bundle:(NSString *)bundle;
 @end
@@ -318,7 +317,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
           fabs([streamClock[@"position"] doubleValue] - expectedPosition) < 0.01 &&
           [streamClock[@"rate"] isEqual:@1], "queued metadata advances from capture time instead of write time");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
-    [stream consumeInfo:streamInfo bundle:bid];
+    [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
     check([streamClock[@"rate"] isEqual:@0] && [streamClock[@"position"] doubleValue] >= 64,
           "a repeated elapsed value does not rewind on pause");
@@ -328,11 +327,11 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
           "an older publication arriving after pause cannot restart the clock");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
     streamInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @82;
-    [stream consumeInfo:streamInfo bundle:bid];
+    [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"position"] isEqual:@82], "publish a paused seek immediately");
     streamInfo[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"stream-second";
     [streamInfo removeObjectForKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
-    [stream consumeInfo:streamInfo bundle:bid];
+    [stream consumeInfo:streamInfo bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check(![NSFileManager.defaultManager fileExistsAtPath:clockFile.path], "a new stream with no position clears the old clock");
     IKPlayerLyrics *player = [IKPlayerLyrics new];
     player.file = [folder URLByAppendingPathComponent:@"Library/IslandKit/lyrics.plist"];
@@ -424,14 +423,14 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     NSURL *launchFolder = [folder URLByAppendingPathComponent:@"cold-start"];
     cold.file = [launchFolder URLByAppendingPathComponent:@"lyrics.plist"];
     NSURL *status = [launchFolder URLByAppendingPathComponent:IKPlaybackLaunchName];
-    [cold consumeInfo:nil bundle:bid];
+    [cold consumeInfo:nil bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check([[NSDictionary dictionaryWithContentsOfURL:status][@"phase"] isEqual:@"idle"], "launch without media gives an idle diagnostic");
-    [cold consumeInfo:(id)NSNull.null bundle:bid];
+    [cold consumeInfo:(id)NSNull.null bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check([[NSDictionary dictionaryWithContentsOfURL:status][@"phase"] isEqual:@"invalid-metadata"], "unexpected metadata does not enter the parser");
     cold.failNextRead = YES;
-    [cold consumeInfo:info bundle:bid];
+    [cold consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check([[NSDictionary dictionaryWithContentsOfURL:status][@"phase"] isEqual:@"sample-error"], "sample exception stays local to the adapter");
-    [cold consumeInfo:info bundle:bid];
+    [cold consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime];
     check([[NSDictionary dictionaryWithContentsOfURL:status][@"phase"] isEqual:@"sampling"], "valid playback recovers after failed sample");
     TestProxy *proxy = [TestProxy new];
     NSError *error = nil;

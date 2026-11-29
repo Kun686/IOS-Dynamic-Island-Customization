@@ -40,9 +40,10 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSString *reportedLyric;
 // 最近一次上报的单句，供时间轴在当前播放位置没有歌词时使用。
 @property (nonatomic, readonly, copy) NSString *recentReportedLyric;
-// 只保存悬浮窗实际使用的数值和可见性，供设置进程导出诊断。
+// 记录实际排版状态。lyricRow 为 0 时当前样式不显示歌词。
 - (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
-                     lyricText:(BOOL)lyricText;
+                     lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow;
++ (void)requestPlaybackSnapshot:(void (^)(void))completion NS_SWIFT_NAME(requestPlaybackSnapshot(completion:));
 + (NSString *)playbackDiagnosticReport NS_SWIFT_NAME(playbackDiagnosticReport());
 + (NSString *)sampleReportAtURL:(NSURL *)folder NS_SWIFT_NAME(sampleReport(at:));
 // 已安装的播放器各一行：插件有没有接入、内部歌词功能的状态。读播放器容器里插件写的状态文件

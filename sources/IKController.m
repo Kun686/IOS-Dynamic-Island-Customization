@@ -1034,8 +1034,9 @@ static NSInteger IKStateKind(IKState state) {
     if (self.demoActive || self.demoRetracting) return;
     IKIslandView *island = self.island;
     IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
+    NSUInteger lyricRow = state == IKStateLyric ? (island.lyricLines >= 2 ? 2 : 1) : state == IKStateLyricHang ? 1 : 0;
     [[IKMusicCenter shared] recordHUDPlaybackState:state hiddenRows:island.hiddenTextRows
-                                           visible:island.isTextContentVisible lyricText:state != IKStateHidden && island.showsLyricText];
+                                           visible:island.isTextContentVisible lyricText:island.showsLyricText lyricRow:lyricRow];
 }
 
 - (void)update {

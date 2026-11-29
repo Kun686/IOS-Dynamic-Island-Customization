@@ -12,7 +12,7 @@
 @property(nonatomic, copy) NSString *hostState;
 @property(nonatomic, copy) NSDictionary *hostHooks;
 @property(nonatomic, strong) NSMutableArray *trace;
-- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle;
+- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
 - (void)hostPublished:(id)info;
 - (void)start;
 - (void)beginSession;
@@ -172,18 +172,18 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     NSDictionary *info = @{MPMediaItemPropertyTitle:@"测试歌", MPMediaItemPropertyArtist:@"歌手", MPMediaItemPropertyPlaybackDuration:@200,
                            MPNowPlayingInfoPropertyElapsedPlaybackTime:@2, MPNowPlayingInfoPropertyPlaybackRate:@1,
                            MPNowPlayingInfoPropertyExternalContentIdentifier:@"fixture-song"};
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([player.hostState isEqual:@"off"] && !player.hostHooks && !plist(guardFile), "without the option nothing in the host is touched");
     FixtureLyricPanel *panel = [FixtureLyricPanel new];
     panel.lyricInfo = song;
     FixtureLrcLyricParser *parser = [FixtureLrcLyricParser new];
     NSString *wholeLyric = @"[00:01.00]第一句\n[00:31.00]第二句\n[01:01.00]第三句\n[01:31.00]第四句\n[02:01.00]第五句\n[02:31.00]第六句\n";
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "no host timeline while off");
 
     [@{@"hostModel":@YES, @"epoch":@1} writeToURL:[directory URLByAppendingPathComponent:IKPlayerOptionsName] atomically:YES];
     [player setValue:@0 forKey:@"optionsCheckedAt"];
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([player.hostState isEqual:@"probing"] && [plist(guardFile)[@"state"] isEqual:@"probing"], "guard is written before hooks are installed");
     NSArray *names = player.hostHooks[@"names"];
     expect([names containsObject:@"FixtureLrcLyricParser.parseLrcLyricContent:"], "the whole-lyric entry point is wrapped");
@@ -205,7 +205,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
            "wrapped and unwrapped host methods still do their job");
     dispatch_sync(player.queue, ^{});
     expect([[player valueForKey:@"hostOffers"] integerValue] == 1, "the whole lyric text is handed to the plugin queue once");
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     NSDictionary *snapshot = plist(player.file);
     expect([snapshot[@"source"] isEqual:@"hostModel"] && [snapshot[@"lines"] count] == 6, "the host timeline is published for the current track");
     expect([snapshot[@"sourceKey"] isEqual:@"FixtureLrcLyricParser.parseLrcLyricContent"] && fabs([row(snapshot[@"lines"],2)[@"start"] doubleValue] - 61.0) < 0.001,
@@ -219,13 +219,13 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     }
     [[FixtureQrcLyricParser new] parseQrcLyricContent:qrcText];
     dispatch_sync(player.queue, ^{});
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     snapshot = plist(player.file);
     expect([snapshot[@"sourceKey"] isEqual:@"FixtureQrcLyricParser.parseQrcLyricContent"] && [row(snapshot[@"lines"],0)[@"words"] count] == 3 &&
            [snapshot[@"lines"] count] == 6, "a karaoke timeline for the same track is preferred over the plain one");
     [parser parseLrcLyricContent:[NSMutableString stringWithString:wholeLyric]];
     dispatch_sync(player.queue, ^{});
-    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([plist(player.file)[@"sourceKey"] isEqual:@"FixtureQrcLyricParser.parseQrcLyricContent"], "a newer plain timeline does not replace the karaoke one");
 
     // 另一首歌（时长对不上）不会沿用这份歌词
@@ -233,11 +233,11 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     other[MPMediaItemPropertyTitle] = @"另一首";
     other[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-other";
     other[MPMediaItemPropertyTitle] = @"时长相同的另一首歌";
-    dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "an equal-duration track with no car line cannot inherit the previous QRC");
     NSString *nextLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"新歌第"];
     [parser parseLrcLyricContent:nextLyric];
-    dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:other bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"新歌第一句"] &&
            !row(plist(player.file)[@"lines"],0)[@"words"], "the current song's LRC wins over the previous song's QRC");
     NSString *earlyLyric = [wholeLyric stringByReplacingOccurrencesOfString:@"第" withString:@"预载第"];
@@ -245,11 +245,11 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     NSMutableDictionary *preloaded = [other mutableCopy];
     preloaded[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"fixture-preloaded";
     preloaded[MPMediaItemPropertyTitle] = @"提前加载的歌";
-    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect(![plist(player.file)[@"source"] isEqual:@"hostModel"], "a prefetch waits for evidence from the new track");
     preloaded[MPMediaItemPropertyArtist] = @"预载第一句";
     preloaded[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @2.5;
-    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:preloaded bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([plist(player.file)[@"source"] isEqual:@"hostModel"] && [row(plist(player.file)[@"lines"],0)[@"text"] isEqual:@"预载第一句"],
            "a prefetch verified against the car line and position is still usable");
 
@@ -267,7 +267,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     expect([last[1] isEqual:before[1]] && ![last[0] isEqual:before[0]] && [last[2] isEqual:@0], "trace labels follow the text without storing it");
     [player setValue:@0 forKey:@"nativeWrittenAt"];
     [player setValue:@YES forKey:@"nativeDirty"];
-    dispatch_sync(player.queue, ^{ [player consumeInfo:line bundle:bid]; });
+    dispatch_sync(player.queue, ^{ [player consumeInfo:line bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     NSDictionary *native = plist([directory URLByAppendingPathComponent:IKNativeSyncName]);
     NSString *summary = IKNativeSyncSummary(native, bid);
     expect([summary containsString:@"内部歌词=刚装好，观察中"] && [summary containsString:@"FixtureLrcLyricParser.parseLrcLyricContent:"], "summary reports state and wrapped methods");
@@ -279,11 +279,11 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     FixtureHostPlayer *next = [FixtureHostPlayer new];
     next.file = player.file;
     next.queue = dispatch_queue_create("fixture.host.next", DISPATCH_QUEUE_SERIAL);
-    dispatch_sync(next.queue, ^{ [next consumeInfo:info bundle:bid]; });
+    dispatch_sync(next.queue, ^{ [next consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([next.hostState isEqual:@"disabled"] && !next.hostHooks && [plist(guardFile)[@"state"] isEqual:@"disabled"], "an unfinished probe disables the next launch");
     [@{@"hostModel":@YES, @"epoch":@2} writeToURL:[directory URLByAppendingPathComponent:IKPlayerOptionsName] atomically:YES];
     [next setValue:@0 forKey:@"optionsCheckedAt"];
-    dispatch_sync(next.queue, ^{ [next consumeInfo:info bundle:bid]; });
+    dispatch_sync(next.queue, ^{ [next consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([next.hostState isEqual:@"probing"] && [plist(guardFile)[@"epoch"] isEqual:@2], "a new epoch retries");
     [NSNotificationCenter.defaultCenter postNotificationName:@"UIApplicationWillResignActiveNotification" object:nil];
     dispatch_sync(next.queue, ^{});
@@ -346,7 +346,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     k2.queue = dispatch_queue_create("fixture.kills", DISPATCH_QUEUE_SERIAL);
     [k2 setValue:@YES forKey:@"infoHooked"];
     [@{@"hostModel":@YES, @"epoch":@7} writeToURL:[killRoot URLByAppendingPathComponent:IKPlayerOptionsName] atomically:YES];
-    dispatch_sync(k2.queue, ^{ [k2 consumeInfo:info bundle:bid]; });
+    dispatch_sync(k2.queue, ^{ [k2 consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([k2.hostState isEqual:@"disabled-kills"] && !k2.hostHooks, "the feature stays off after two kills");
     NSDictionary *killNative = plist([killRoot URLByAppendingPathComponent:IKNativeSyncName]);
     NSString *killSummary = IKNativeSyncSummary(killNative, bid);
@@ -362,7 +362,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
            "a run reclaimed after pausing resets the count; five runs are kept");
     [@{@"hostModel":@YES, @"epoch":@8} writeToURL:[killRoot URLByAppendingPathComponent:IKPlayerOptionsName] atomically:YES];
     k3.queue = dispatch_queue_create("fixture.kills.retry", DISPATCH_QUEUE_SERIAL);
-    dispatch_sync(k3.queue, ^{ [k3 consumeInfo:info bundle:bid]; });
+    dispatch_sync(k3.queue, ^{ [k3 consumeInfo:info bundle:bid observedAt:NSProcessInfo.processInfo.systemUptime]; });
     expect([k3.hostState isEqual:@"probing"] && [plist(killGuard)[@"kills"] isEqual:@0], "turning the switch on again retries with a clean count");
 
     // 7. 车载歌词在哪个字段

@@ -694,10 +694,6 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
     }
 }
 
-- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle {
-    [self consumeInfo:info bundle:bundle observedAt:NSProcessInfo.processInfo.systemUptime];
-}
-
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt {
     if (info && ![info isKindOfClass:NSDictionary.class]) {
         [self recordPhase:@"invalid-metadata" bundle:bundle];
@@ -727,11 +723,11 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
 - (void)publish {
     if (self.samplePending) return;
     self.samplePending = YES;
-    IKReadPlaybackInfo(self.queue, ^(NSDictionary *info, NSString *issue) {
+    IKReadPlaybackInfo(self.queue, ^(NSDictionary *info, NSString *issue, double observedAt) {
         self.samplePending = NO;
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
         if (issue) [self recordPhase:issue bundle:bundle];
-        else [self consumeInfo:info bundle:bundle];
+        else [self consumeInfo:info bundle:bundle observedAt:observedAt];
     });
 }
 

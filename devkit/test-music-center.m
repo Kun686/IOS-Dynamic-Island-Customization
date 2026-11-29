@@ -147,12 +147,32 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     [center refreshLyricTiming];
     check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3,
           "prefer a known system position even to a newer metadata snapshot");
-    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:1];
+    check(![NSFileManager.defaultManager fileExistsAtPath:IKHUDPlaybackPath()], "rendering keeps the snapshot in memory");
+    __block BOOL exported = NO;
+    [IKMusicCenter requestPlaybackSnapshot:^{ exported = YES; }];
+    // Feed the real Darwin handler directly, independent of notifyd in the test host.
+    IKLyricsBridgeChanged(NULL, NULL, CFSTR(IKRequestHUDPlaybackDarwin), NULL, NULL);
+    double deadline = NSProcessInfo.processInfo.systemUptime + 2;
+    while (!exported && NSProcessInfo.processInfo.systemUptime < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check(exported && IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"], "a request publishes a snapshot before export completes");
     NSString *report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"悬浮窗播放快照"] && [report containsString:@"clock=system systemPosition=1"] &&
           [report containsString:@"lines=2 first=1.000 last=10.000 selected=1"] &&
-          [report containsString:@"island state=2 contentVisible=1 hiddenRows=2 lyricText=1"] && ![report containsString:@"上句"],
+          [report containsString:@"island state=2 contentVisible=1 hiddenRows=2 lyricText=1 lyricRow=1"] && ![report containsString:@"上句"],
           "diagnostic exports the selected lyric number and layout without lyric text");
+
+    NSUInteger beforeHidden = messages.count;
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
+    check(center.hiddenLyricSince > 0 && messages.count == beforeHidden, "begin timing a selected lyric hidden in the second row");
+    center.hiddenLyricSince -= 2.1;
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:2];
+    NSString *hiddenEvent = [NSString stringWithFormat:@"11-29 23:03:35 %@\n", messages.lastObject];
+    check(messages.count == beforeHidden + 1 && [hiddenEvent containsString:@"state=2 selected=1 row=2 hiddenRows=2 contentVisible=1"],
+          "persist one event if a selected row stays hidden for two seconds");
+    [center recordHUDPlaybackState:1 hiddenRows:3 visible:YES lyricText:NO lyricRow:0];
+    check(center.hiddenLyricSince == 0 && messages.count == beforeHidden + 1, "compact mode intentionally hides lyrics");
 
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@15};
     [center refresh];
@@ -165,17 +185,31 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check(messages.count == before, "short gaps do not log");
     [center logLyricGapAtUptime:gapStart + 10.01];
     [center logLyricGapAtUptime:gapStart + 11];
-    check(messages.count == before + 1 && [messages.lastObject hasPrefix:@"lyric gap seconds=10.0 clock=system position=15."],
+    check(messages.count == before + 1 && [messages.lastObject hasPrefix:@"lyric gap seconds=10.0 clock=system position=15."] &&
+          [messages.lastObject hasSuffix:@"phase=after first=1.000 last=10.000"],
           "log each continuous gap once after ten seconds");
     NSString *gapEvent = [NSString stringWithFormat:@"11-29 23:03:38 %@\n", messages.lastObject];
-    check([gapEvent writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES
+    check([[hiddenEvent stringByAppendingString:gapEvent] writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES
                        encoding:NSUTF8StringEncoding error:nil], "write a logged gap for the export test");
-    [center recordHUDPlaybackState:2 hiddenRows:3 visible:YES lyricText:NO];
+    playing = NO;
+    [center refresh];
+    [center recordHUDPlaybackState:2 hiddenRows:3 visible:YES lyricText:NO lyricRow:1];
+    check([IKHUDPlaybackSummary() containsString:@"selected=1"], "subsequent renders do not rewrite the saved snapshot");
+    [center publishHUDPlaybackSnapshot];
     report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"last=10.000 selected=0"] &&
           [report containsString:@"island state=2 contentVisible=1 hiddenRows=3 lyricText=0"] &&
-          [report containsString:[gapEvent stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]],
-          "a fresh no-selection snapshot replaces the previously selected line in exports");
+          [report containsString:[gapEvent stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]] &&
+          [report containsString:[hiddenEvent stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]],
+          "export still contains hidden-row and gap events after playback stops");
+    NSNumber *lastPublishedAt = IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"];
+    exported = NO;
+    double requestedAt = NSProcessInfo.processInfo.systemUptime;
+    [IKMusicCenter requestPlaybackSnapshot:^{ exported = YES; }];
+    while (!exported && NSProcessInfo.processInfo.systemUptime < requestedAt + 2) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check(exported && NSProcessInfo.processInfo.systemUptime - requestedAt >= IKPlaybackSnapshotTimeout &&
+          [IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"] isEqual:lastPublishedAt],
+          "a nonresponding HUD releases export after the deadline and preserves the old snapshot");
 }
 
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {

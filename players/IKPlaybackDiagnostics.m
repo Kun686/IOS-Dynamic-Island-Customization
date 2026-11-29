@@ -24,10 +24,11 @@ void IKWhenPlayerIsActive(dispatch_block_t start) {
     start();
 }
 
-void IKReadPlaybackInfo(dispatch_queue_t receiver, void (^consume)(NSDictionary *, NSString *)) {
+void IKReadPlaybackInfo(dispatch_queue_t receiver, void (^consume)(NSDictionary *, NSString *, double)) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSDictionary *info = nil;
         NSString *issue = nil;
+        double observedAt = NSProcessInfo.processInfo.systemUptime;
         @try {
             id published = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
             if (!published || [published isKindOfClass:NSDictionary.class]) info = [published copy];
@@ -35,7 +36,7 @@ void IKReadPlaybackInfo(dispatch_queue_t receiver, void (^consume)(NSDictionary 
         } @catch (__unused NSException *exception) {
             issue = @"read-error";
         }
-        dispatch_async(receiver, ^{ consume(info, issue); });
+        dispatch_async(receiver, ^{ consume(info, issue, observedAt); });
     });
 }
 
@@ -198,7 +199,7 @@ __attribute__((constructor)) static void IKStartPlaybackDiagnostics(void) {
             dispatch_source_set_event_handler(timer, ^{
                 if (pending) return;
                 pending = YES;
-                IKReadPlaybackInfo(queue, ^(NSDictionary *info, NSString *issue) {
+                IKReadPlaybackInfo(queue, ^(NSDictionary *info, NSString *issue, __unused double observedAt) {
                     pending = NO;
                     NSString *next = issue;
                     if (!next) {

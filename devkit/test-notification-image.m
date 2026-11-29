@@ -10,7 +10,7 @@ static NSString *logFile;
 #define IKNotifLogPath logFile
 #import "../sources/IKNotificationSource.m"
 
-static NSUInteger checks, presentations, acceptedUpdates, rejectedUpdates;
+static NSUInteger checks, presentations, activeNotificationToken, acceptedUpdates, rejectedUpdates;
 static UIImage *presentedImage;
 static BOOL presentedAsSender;
 
@@ -31,16 +31,17 @@ static BOOL presentedAsSender;
     return controller;
 }
 - (BOOL)shouldTakeBundle:(NSString *)bundleID { return YES; }
-- (BOOL)isCurrentNotificationToken:(NSUInteger)token { return token != 0 && token == presentations; }
+- (BOOL)isCurrentNotificationToken:(NSUInteger)token { return token != 0 && token == activeNotificationToken; }
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)isSender {
     presentedImage = avatar;
     presentedAsSender = isSender;
-    return ++presentations;
+    activeNotificationToken = ++presentations;
+    return activeNotificationToken;
 }
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
-    if (token != presentations) {
+    if (![self isCurrentNotificationToken:token]) {
         rejectedUpdates++;
         return NO;
     }
@@ -97,6 +98,31 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSURL *directory = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
     logFile = [directory URLByAppendingPathComponent:@"notif.log"].path;
     [NSFileManager.defaultManager removeItemAtPath:logFile error:nil];
+    NSError *deep = [NSError errorWithDomain:@"FixtureFourthLevel" code:1 userInfo:nil];
+    NSError *posix = [NSError errorWithDomain:NSPOSIXErrorDomain code:13 userInfo:@{NSUnderlyingErrorKey:deep}];
+    NSError *storage = [NSError errorWithDomain:NSCocoaErrorDomain code:513 userInfo:@{
+        NSFilePathErrorKey:@"/private/fixture/avatar", NSUnderlyingErrorKey:posix}];
+    NSError *imageError = [NSError errorWithDomain:@"IntentsErrorDomain" code:6002 userInfo:@{
+        NSLocalizedDescriptionKey:@"fixture description", NSUnderlyingErrorKey:storage, @"/private/fixture/key":@1}];
+    NSString *chain = IKImageErrorChain(imageError);
+    check([chain containsString:@"domain=IntentsErrorDomain code=6002 keys=["] &&
+          [chain containsString:@"domain=NSCocoaErrorDomain code=513 keys=["] &&
+          [chain containsString:@"domain=NSPOSIXErrorDomain code=13 keys=["] && [chain containsString:NSFilePathErrorKey],
+          "report domains, codes and key names from the nested image error");
+    check([[chain componentsSeparatedByString:@" -> "] count] == 3 && ![chain containsString:@"FixtureFourthLevel"] &&
+          ![chain containsString:@"/private/"] && ![chain containsString:@"fixture description"],
+          "limit the error chain to three levels and omit values and paths");
+    BOOL writable = NO;
+    check(IKImageDirectoryStatus(directory.path, &writable) && writable, "recognize the writable fixture directory");
+    NSString *missingDirectory = [directory.path stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    check(!IKImageDirectoryStatus(missingDirectory, &writable) && !writable, "recognize a missing directory without creating it");
+    IKStartIntentsImageSelfCheck();
+    IKStartIntentsImageSelfCheck();
+    waitFor(^BOOL{
+        NSString *selfCheck = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        return [selfCheck containsString:@"头像自检 result=ok uid="] && [selfCheck containsString:@"tmpExists="] &&
+            [selfCheck containsString:@"cacheWritable="] && [[selfCheck componentsSeparatedByString:@"头像自检 result="] count] == 2;
+    }, "run the embedded PNG through the real IntentsUI fetch once and record directory flags");
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = 1;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(240,120) format:format];
@@ -189,12 +215,25 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return presentedAsSender; }, "do not require an intent or proxy for a directly delivered sender image");
     check(presentations == 7 && presentedImage.size.width == 160, "direct sender image replaces the icon in place");
     log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
-    check([log containsString:@"callback=modify app=com.tencent.xin feed=- matched=1 eligible=1 sender=0 intent=- attachments=1"] &&
-          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 matched=1 eligible=1 sender=1 intent=intentParameter attachments=0"] &&
-          [log containsString:@"callback=modify app=com.tencent.xin feed=- matched=0 eligible=0 sender=0 intent=- attachments=1"] &&
-          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 matched=1 eligible=1 sender=0 intent=- attachments=0"] &&
+    check([log containsString:@"callback=modify app=com.tencent.xin feed=- sameBulletin=1 showing=1 eligible=1 sender=0 intent=- attachments=1"] &&
+          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 sameBulletin=1 showing=1 eligible=1 sender=1 intent=intentParameter attachments=0"] &&
+          [log containsString:@"callback=modify app=com.tencent.xin feed=- sameBulletin=0 showing=0 eligible=0 sender=0 intent=- attachments=1"] &&
+          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 sameBulletin=1 showing=1 eligible=1 sender=0 intent=- attachments=0"] &&
           ![log containsString:current.bulletinID] && ![log containsString:current.message],
           "both callbacks log matching and payload presence without notification identifiers or bodies");
+    activeNotificationToken = 0;
+    [notifications observer:nil modifyBulletin:emptyUpdate forFeed:32];
+    FixtureBulletin *other = bulletin(nil, nil);
+    other.sectionID = @"com.fixture.mail";
+    for (NSUInteger i = 0; i < 4; i++) [notifications observer:nil modifyBulletin:other];
+    __block BOOL revisionsDone = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ revisionsDone = YES; });
+    waitFor(^BOOL{ return revisionsDone; }, "process the expired and unrelated revisions");
+    log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check([log containsString:@"app=com.tencent.xin feed=32 sameBulletin=1 showing=0 eligible=0"],
+          "record a matching bulletin after it leaves the island without updating the image");
+    check([[log componentsSeparatedByString:@"app=com.fixture.mail feed=-"] count] == 2,
+          "limit unrelated revisions while preserving updates from the current app");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

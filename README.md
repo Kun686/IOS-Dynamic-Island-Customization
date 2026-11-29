@@ -21,7 +21,7 @@
 - 已安装巨魔（TrollStore）
 - 界面需要 iOS 16 及以上
 
-旧版有 iPhone 14 Pro Max / iOS 16.6.1 的测试记录。0.7.4 (26) 的本机测试、包校验和待验真机项目见[本轮验收记录](devkit/验收-0.7.4.md)。
+旧版有 iPhone 14 Pro Max / iOS 16.6.1 的测试记录。0.7.5 (27) 的本机测试、包校验和待验真机项目见[本轮验收记录](devkit/验收-0.7.5.md)。
 
 ## 安装
 
@@ -38,7 +38,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.4.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-0.7.4/`。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
+主包为 `packages/灵动岛美化_0.7.5.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-0.7.5/`。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
 
 把 `packages/` 里生成的 `.tipa` 传到手机，用巨魔安装。
 0.6.7 起包标识改成了 `com.YiChen.LDDMH`，巨魔会把它当成一个新 App 安装，**不会覆盖** 旧的“灵动岛”（`ch.xxtou.hudapp`）。装新版之前，请先在旧版首页关掉运行开关，再在巨魔里卸载旧版；两个都开着会出现两个岛，而且会抢同一个进程记录文件。设置（`com.islandkit.prefs.plist`）和数据目录不变，会沿用。
@@ -62,7 +62,8 @@ IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 - “从播放器内部读取整首歌词”是按对象的形状去认的，播放器内部没有符合形状的对象时什么也读不到，这时仍显示当前句。
 - 联网匹配（默认关，打开后）只发歌名和歌手（歌手字段被车载歌词占用时只发歌名），通过 HTTPS 发给 `c.y.qq.com`、`music.163.com` 的公开接口，只取歌词；不带 cookie、账号或设备信息，对方能看到请求的 IP。结果缓存在 `/var/mobile/Library/IslandKit/NetTimelines/`（最多 400 首，删掉这个目录即清空）。关掉开关就不再联网，也不再用已缓存的联网歌词。
 - 匹配宁可落空也不配错版本：现场版、伴奏、翻唱和纯音乐不配；时长差超过 3 秒不配。网易云没有版权的歌（例如周杰伦）会去 QQ 音乐查。配错时手动选歌词文件。
-- 通知直接提供发送者图片或图片附件时，岛会显示这张图。图片在通知更新回调中交付时，本机测试确认可以原位更新。微信是否通过该回调交付头像仍待真机验证。11 月 29 日的 0.7.2 微信日志中，系统只交付图片代理的十次请求均报 `IntentsErrorDomain 6002` 并超时。取图失败时，岛采用可用的缓存头像、自定义图标或应用图标。
+- 通知直接提供发送者图片或图片附件时，岛会显示这张图。11 月 29 日的 0.7.2 微信日志中，系统只交付图片代理的十次请求均报 `IntentsErrorDomain 6002` 并超时。0.7.5 的 `notif.log` 增加启动时的内置图片自检和代理错误链，便于在真机定位失败步骤。取图失败时，岛采用可用的缓存头像、自定义图标或应用图标。
+- 歌词没出来时，保持播放并立即点“歌词 → 导出播放诊断”。设置 App 会向悬浮窗要快照，报告标明选句和布局各自的采集时间。停播后仍可在近期记录中查看持续缺字的事件。
 
 更多实现细节见 [ISLANDKIT.md](ISLANDKIT.md)。
 

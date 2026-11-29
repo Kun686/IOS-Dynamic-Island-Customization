@@ -763,6 +763,9 @@ struct LyricView: View {
         let sample = sampleReport
         exportingReport = true
         Task {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                IKMusicCenter.requestPlaybackSnapshot { continuation.resume() }
+            }
             let (text, failure) = await Task.detached { () -> (String, String?) in
                 let history = IKMusicCenter.playbackDiagnosticReport()
                 // 第一行是本 App 临时目录和数据目录的情况，自定义图标、导出失败时靠它判断是不是权限问题
@@ -1364,11 +1367,12 @@ struct AboutView: View {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "优先使用系统上报的播放进度，间奏中避免重复显示上一句",
-        "播放诊断增加悬浮窗的选句、进度来源和文字可见性",
-        "记录通知更新回调是否收到发送者头像和附件",
+        "启动时检查通知图片解码，记录图片代理取图的错误链",
+        "导出时采集悬浮窗播放快照，记录持续未显示的歌词",
+        "播放器轮询按读取时刻对齐播放进度",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.4", "系统播放进度优先，增加悬浮窗选句和通知更新诊断"),
         ("0.7.3", "增加流媒体进度兜底，改善原生岛较窄时的悬挂歌词排版"),
         ("0.7.2", "读取通知携带的图片，修正切歌串词、重叠句提前填色和时间微调"),
         ("0.7.1", "逐字填色、歌词时间微调、关于页更新区与运行图标对齐"),

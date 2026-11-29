@@ -391,6 +391,70 @@ static void IKFetchIntentsImage(id image, void (^reply)(UIImage *)) {
     @catch (__unused NSException *e) { reply(nil); }
 }
 
+static NSString *IKErrorSymbol(id value) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > 128) return nil;
+    static NSCharacterSet *invalid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"] invertedSet];
+    });
+    return [value rangeOfCharacterFromSet:invalid].location == NSNotFound ? value : nil;
+}
+
+static NSString *IKImageErrorChain(NSError *error) {
+    NSMutableArray<NSString *> *levels = [NSMutableArray array];
+    for (NSUInteger level = 0; level < 3 && [error isKindOfClass:NSError.class]; level++) {
+        NSDictionary *info = error.userInfo;
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        for (id key in info) {
+            NSString *symbol = IKErrorSymbol(key);
+            if (symbol) [keys addObject:symbol];
+            if (keys.count == 16) break;
+        }
+        [keys sortUsingSelector:@selector(compare:)];
+        [levels addObject:[NSString stringWithFormat:@"domain=%@ code=%ld keys=[%@]",
+            IKErrorSymbol(error.domain) ?: @"-", (long)error.code, [keys componentsJoinedByString:@","]]];
+        error = info[NSUnderlyingErrorKey];
+    }
+    return [levels componentsJoinedByString:@" -> "];
+}
+
+static BOOL IKImageDirectoryStatus(NSString *path, BOOL *writable) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL directory = NO;
+    BOOL exists = path.length && [fm fileExistsAtPath:path isDirectory:&directory] && directory;
+    *writable = exists && [fm isWritableFileAtPath:path];
+    return exists;
+}
+
+static void IKStartIntentsImageSelfCheck(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject.path;
+            BOOL tmpWritable, cacheWritable;
+            BOOL tmpExists = IKImageDirectoryStatus(NSTemporaryDirectory(), &tmpWritable);
+            BOOL cacheExists = IKImageDirectoryStatus(cache, &cacheWritable);
+            __block BOOL finished = NO;
+            void (^finish)(NSString *) = ^(NSString *result) {
+                if (finished) return;
+                finished = YES;
+                IKNotifLog(@"头像自检 result=%@ uid=%u tmpExists=%d tmpWritable=%d cacheExists=%d cacheWritable=%d",
+                           result, getuid(), tmpExists, tmpWritable, cacheExists, cacheWritable);
+            };
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(@"timeout"); });
+            @try {
+                // 1×1 RGB PNG。仅用本进程自己的内置图像测试公开解码回调。
+                NSData *png = [[NSData alloc] initWithBase64EncodedString:
+                    @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQaLgAAAI0AXFUk8N2AAAAAElFTkSuQmCC" options:0];
+                IKFetchIntentsImage([INImage imageWithImageData:png], ^(UIImage *image) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ finish(image ? @"ok" : @"empty"); });
+                });
+            } @catch (__unused NSException *e) { finish(@"empty"); }
+        });
+    });
+}
+
 static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
     UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
     if (local) { reply(local, @"local"); return; }
@@ -430,8 +494,8 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
             if (delivered) return;
             if (error || !result || sameProxy) {
                 proxyDone = YES;
-                IKNotifLog(@"头像阶段 resolve=%@ domain=%@ code=%ld",
-                           error ? @"error" : (sameProxy ? @"sameProxy" : @"empty"), error.domain ?: @"-", (long)error.code);
+                if (error) IKNotifLog(@"头像阶段 resolve=error %@", IKImageErrorChain(error));
+                else IKNotifLog(@"头像阶段 resolve=%@", sameProxy ? @"sameProxy" : @"empty");
             } else if (concrete) finish(concrete, @"resolvedData");
             else IKFetchIntentsImage(result, ^(UIImage *decoded) { finish(decoded, @"resolvedFetch"); });
         };
@@ -634,6 +698,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @property (nonatomic, strong) NSMutableOrderedSet<NSString *> *seen; // 同一条通知会从多个 feed 各来一次
 @property (nonatomic, copy) NSString *presentedSection, *presentedBulletinID;
 @property (nonatomic) NSUInteger presentedToken;
+@property (nonatomic) double nextUnrelatedRevisionLog;
 @property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups);
 @end
 
@@ -647,6 +712,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 }
 
 - (void)start {
+    IKStartIntentsImageSelfCheck();
     if (self.observer) return;
     self.seen = [NSMutableOrderedSet orderedSet];
     self.dumpedSections = [NSMutableSet set];
@@ -714,17 +780,24 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *app = IKString(bulletin, @"sectionID");
         NSString *identifier = IKString(bulletin, @"bulletinID");
-        BOOL matched = identifier.length && [identifier isEqualToString:self.presentedBulletinID] &&
-            [app isEqualToString:self.presentedSection] && [IKController.shared isCurrentNotificationToken:self.presentedToken];
+        BOOL sameApp = [app isEqualToString:self.presentedSection];
+        BOOL sameBulletin = sameApp && identifier.length && [identifier isEqualToString:self.presentedBulletinID];
+        BOOL appOnIsland = sameApp && [IKController.shared isCurrentNotificationToken:self.presentedToken];
+        BOOL showing = sameBulletin && appOnIsland;
+        if (!sameBulletin && !appOnIsland) {
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (now < self.nextUnrelatedRevisionLog) return;
+            self.nextUnrelatedRevisionLog = now + 10;
+        }
         id senderImage = IKDeliveredSenderImageValue(bulletin);
         NSString *intentSource = nil;
         INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
         NSArray *attachments = IKNotificationAttachmentGroups(IKValue(bulletin, @"content"),
             IKValue(bulletin, @"primaryAttachment"), IKValue(bulletin, @"additionalAttachments"));
-        BOOL eligible = matched && self.updateDeliveredImage != nil;
+        BOOL eligible = showing && self.updateDeliveredImage != nil;
         // 只记字段是否到达，不写通知 ID、文字、文件路径或代理地址。
-        IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ matched=%d eligible=%d sender=%d intent=%@ attachments=%d",
-                   callback, app ?: @"-", feed ?: @"-", matched, eligible,
+        IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ sameBulletin=%d showing=%d eligible=%d sender=%d intent=%@ attachments=%d",
+                   callback, app ?: @"-", feed ?: @"-", sameBulletin, showing, eligible,
                    senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
         if (eligible) self.updateDeliveredImage(senderImage, intentImage, attachments);
     });

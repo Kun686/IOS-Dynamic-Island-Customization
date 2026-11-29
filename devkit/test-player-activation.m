@@ -4,6 +4,7 @@
 
 static id published;
 static BOOL raiseOnRead, readOnMain;
+static double readAt;
 static NSUInteger reads, checks;
 
 @interface FixtureNowPlaying : NSObject
@@ -15,6 +16,7 @@ static NSUInteger reads, checks;
 - (NSDictionary *)nowPlayingInfo {
     reads++;
     readOnMain = NSThread.isMainThread;
+    readAt = NSProcessInfo.processInfo.systemUptime;
     if (raiseOnRead) [NSException raise:NSInvalidArgumentException format:@"fixture read failed"];
     return published;
 }
@@ -33,15 +35,21 @@ static void check(BOOL ok, const char *label) {
 static void sample(dispatch_queue_t queue, NSDictionary *expected, NSString *expectedIssue) {
     __block BOOL done = NO;
     NSUInteger before = reads;
-    IKReadPlaybackInfo(queue, ^(NSDictionary *info, NSString *issue) {
+    double requestedAt = NSProcessInfo.processInfo.systemUptime;
+    dispatch_suspend(queue);
+    IKReadPlaybackInfo(queue, ^(NSDictionary *info, NSString *issue, double observedAt) {
         BOOL onReceiver = dispatch_get_specific(&checks) == &checks;
+        double receivedAt = NSProcessInfo.processInfo.systemUptime;
         dispatch_async(dispatch_get_main_queue(), ^{
             check(onReceiver && readOnMain && reads == before + 1, "one main-thread read per callback on the receiver");
             check(info == expected || [info isEqual:expected], "snapshot contents");
             check(issue == expectedIssue || [issue isEqual:expectedIssue], "read outcome");
+            check(observedAt >= requestedAt && observedAt <= readAt && observedAt < receivedAt,
+                  "capture the playback timestamp before returning to the receiver queue");
             done = YES;
         });
     });
+    dispatch_async(dispatch_get_main_queue(), ^{ dispatch_resume(queue); });
     double deadline = NSProcessInfo.processInfo.systemUptime + 2;
     while (!done && NSProcessInfo.processInfo.systemUptime < deadline) {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
