@@ -41,6 +41,7 @@ extern NSString *const IKSystemIslandDidChangeNotification;
                             avatar:(UIImage *)avatar
                     avatarIsSender:(BOOL)avatarIsSender;
 // 更新当前通知的图片，保持原有停留时间和入场动画。
+- (BOOL)isCurrentNotificationToken:(NSUInteger)token;
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token;
 - (BOOL)updateNotificationAvatar:(UIImage *)avatar
                         forBundle:(NSString *)bundleID

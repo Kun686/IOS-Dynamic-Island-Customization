@@ -162,6 +162,8 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 @property(nonatomic, copy) NSDictionary *lastClock;
 @property(nonatomic, strong) IKPlaybackClock *metadataClock;
 @property(nonatomic, copy) NSString *clockSession;
+@property(nonatomic) double lastInfoObservedAt;
+- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
 @property(nonatomic) BOOL clearedClock;
 @property(nonatomic, strong) IKRecordingTracker *tracker;
 @property(nonatomic) BOOL publishedRecording;
@@ -304,7 +306,7 @@ static double IKFootprintMB(void) {
     return NO;
 }
 
-- (void)publishClockForBundle:(NSString *)bundle info:(NSDictionary *)info {
+- (void)publishClockForBundle:(NSString *)bundle info:(NSDictionary *)info observedAt:(double)observedAt {
     NSDictionary *track = self.tracker.recording;
     NSString *session = track[@"playSession"];
     if (self.clockSession != session && ![self.clockSession isEqualToString:session]) {
@@ -328,7 +330,7 @@ static double IKFootprintMB(void) {
         if (!continuing) self.metadataClock = [IKPlaybackClock new];
         double speed = validRate ? publishedRate : self.metadataClock.speed;
         [self.metadataClock updatePosition:validElapsed ? elapsed : nil stamp:nil playing:speed > 0
-                                      rate:speed sameTrack:continuing wall:now uptime:uptime];
+                                      rate:speed sameTrack:continuing wall:now uptime:observedAt];
     }
     AVPlayerItem *item = self.observedItem;
     CMTimebaseRef timebase = item.timebase;
@@ -387,7 +389,7 @@ static double IKFootprintMB(void) {
     dispatch_async(queue, ^{
         self.infoCalls++;
         [self traceInfo:copy uptime:uptime];
-        [self consumeInfo:copy bundle:self.hostBundleID];
+        [self consumeInfo:copy bundle:self.hostBundleID observedAt:uptime];
     });
 }
 
@@ -693,14 +695,20 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
 }
 
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle {
+    [self consumeInfo:info bundle:bundle observedAt:NSProcessInfo.processInfo.systemUptime];
+}
+
+- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt {
     if (info && ![info isKindOfClass:NSDictionary.class]) {
         [self recordPhase:@"invalid-metadata" bundle:bundle];
         return;
     }
+    if (observedAt < self.lastInfoObservedAt) return;
+    self.lastInfoObservedAt = observedAt;
     @try {
         [self refreshHostOptions];
         BOOL timelineChanged = [self writeInfo:info bundle:bundle];
-        [self publishClockForBundle:bundle info:info];
+        [self publishClockForBundle:bundle info:info observedAt:observedAt];
         if (timelineChanged) {
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
         }

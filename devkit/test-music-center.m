@@ -115,6 +115,11 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     IKRecordingTracker *tracker = [center valueForKey:@"tracker"];
     [tracker setValue:@(NSProcessInfo.processInfo.systemUptime - 9) forKey:@"lyricUpdatedAt"];
     check(!center.recentReportedLyric && !center.bridgeLyric, "a genuinely quiet gap does not reuse a stale line");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"上句",
+                 @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
+    [center refresh];
+    check([center.reportedLyric isEqual:@"上句"] && !center.recentReportedLyric,
+          "a fresh report of the completed line does not prolong a known instrumental gap");
 
     NSString *directory = path.stringByDeletingLastPathComponent;
     [center clearPlayerScope];
@@ -135,6 +140,42 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@2.25};
     [center refresh];
     check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3, "a newer system seek suppresses the old host anchor");
+    clockPacket[@"uptime"] = @(NSProcessInfo.processInfo.systemUptime);
+    clockPacket[@"wall"] = @(NSDate.date.timeIntervalSince1970);
+    check([clockPacket writeToFile:[directory stringByAppendingPathComponent:@"clock.plist"] atomically:YES], "refresh the metadata clock after the system seek");
+    [center loadPlayerClock];
+    [center refreshLyricTiming];
+    check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3,
+          "prefer a known system position even to a newer metadata snapshot");
+    [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES];
+    NSString *report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"悬浮窗播放快照"] && [report containsString:@"clock=system systemPosition=1"] &&
+          [report containsString:@"lines=2 first=1.000 last=10.000 selected=1"] &&
+          [report containsString:@"island state=2 contentVisible=1 hiddenRows=2 lyricText=1"] && ![report containsString:@"上句"],
+          "diagnostic exports the selected lyric number and layout without lyric text");
+
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"ElapsedTime":@15};
+    [center refresh];
+    NSTimeInterval untilGapCheck = center.boundary.fireDate.timeIntervalSinceNow;
+    check(!center.bridgeLyric && center.lyricGapSince > 0 && untilGapCheck > 9 && untilGapCheck <= 10,
+          "schedule a gap check even when no further lyric boundary exists");
+    NSUInteger before = messages.count;
+    double gapStart = center.lyricGapSince;
+    [center logLyricGapAtUptime:gapStart + 9.9];
+    check(messages.count == before, "short gaps do not log");
+    [center logLyricGapAtUptime:gapStart + 10.01];
+    [center logLyricGapAtUptime:gapStart + 11];
+    check(messages.count == before + 1 && [messages.lastObject hasPrefix:@"lyric gap seconds=10.0 clock=system position=15."],
+          "log each continuous gap once after ten seconds");
+    NSString *gapEvent = [NSString stringWithFormat:@"11-29 23:03:38 %@\n", messages.lastObject];
+    check([gapEvent writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES
+                       encoding:NSUTF8StringEncoding error:nil], "write a logged gap for the export test");
+    [center recordHUDPlaybackState:2 hiddenRows:3 visible:YES lyricText:NO];
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"last=10.000 selected=0"] &&
+          [report containsString:@"island state=2 contentVisible=1 hiddenRows=3 lyricText=0"] &&
+          [report containsString:[gapEvent stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]],
+          "a fresh no-selection snapshot replaces the previously selected line in exports");
 }
 
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {
@@ -472,11 +513,11 @@ static void testNativeSync(void) {
     NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
     check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
           [status[1] hasPrefix:@"网易云音乐：没有检测到插件"], "settings page status per player");
-    check([status[0] containsString:@"这是旧版插件，请换成 0.7.3 的插件"], "an old plugin build is called out");
+    check([status[0] containsString:@"这是旧版插件，请换成与主 App 同版本的插件"], "an old plugin build is called out");
     NSMutableDictionary *current = [native mutableCopy];
     current[@"build"] = @"0.7.0";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
-    check([[IKMusicCenter playerPluginStatus][0] containsString:@"才有每个字的时间"], "0.7.0 is asked to upgrade for character times");
+    check([[IKMusicCenter playerPluginStatus][0] containsString:@"逐字填色"], "0.7.0 is asked to upgrade for character times");
     current[@"build"] = @"0.7.1";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     check([[IKMusicCenter playerPluginStatus][0] containsString:@"切歌时串词"], "0.7.1 is asked to upgrade for the track matching fix");
@@ -485,7 +526,7 @@ static void testNativeSync(void) {
     check([[IKMusicCenter playerPluginStatus][0] containsString:@"流媒体播放进度"], "0.7.2 is asked to upgrade for the streaming clock");
     current[@"build"] = @"0.7.3";
     [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
-    check(![[IKMusicCenter playerPluginStatus][0] containsString:@"请换成"], "the current plugin build is not called out");
+    check(![[IKMusicCenter playerPluginStatus][0] containsString:@"请换成"], "the 0.7.3 plugin remains compatible");
     [native writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
     // 真机 #185：文件在、但系统不让读（这里用去掉读权限来模拟）。不能再说成“没有检测到插件”
     NSString *nativeFile = [directory stringByAppendingPathComponent:IKNativeSyncName];

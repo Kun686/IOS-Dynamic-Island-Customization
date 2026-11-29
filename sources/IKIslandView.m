@@ -1269,6 +1269,24 @@ static const NSUInteger IKCasterCount = 3;
     [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
 }
 
+- (NSUInteger)hiddenTextRows {
+    BOOL firstHidden = self.row1.hidden || CGRectIsEmpty(self.row1.bounds);
+    BOOL secondHidden = self.row2.hidden || CGRectIsEmpty(self.row2.bounds);
+    return (firstHidden ? 1 : 0) | (secondHidden ? 2 : 0);
+}
+
+- (BOOL)isTextContentVisible {
+    return self.window && !self.hidden && !self.content.hidden &&
+        (self.layer.presentationLayer ?: self.layer).opacity > 0.01 &&
+        (self.content.layer.presentationLayer ?: self.content.layer).opacity > 0.01;
+}
+
+- (BOOL)showsLyricText {
+    if (self.textKind != IKTextKindLyric || (self.state != IKStateLyric && self.state != IKStateLyricHang)) return NO;
+    IKLineView *row = self.lyricLines >= 2 ? self.row2 : self.row1;
+    return row.text.length > 0;
+}
+
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing {
     self.textKind = IKTextKindPlain;
     [self applyTextStyles];

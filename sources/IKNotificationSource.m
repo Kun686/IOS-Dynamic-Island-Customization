@@ -11,6 +11,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <unistd.h>
 
 #ifndef IKNotifLogPath
 #define IKNotifLogPath @"/var/mobile/Library/IslandKit/notif.log"
@@ -517,9 +518,17 @@ static UIImage *IKDeliveredAttachmentImage(id attachment) {
     return image;
 }
 
-static UIImage *IKNotificationAttachmentImage(id content, id primary, id additional) {
-    for (id group in @[primary ?: NSNull.null, IKPayloadField(content, @"attachments") ?: NSNull.null,
-                       additional ?: NSNull.null]) {
+static NSArray *IKNotificationAttachmentGroups(id content, id primary, id additional) {
+    NSMutableArray *groups = [NSMutableArray arrayWithCapacity:3];
+    for (id group in @[primary ?: NSNull.null, IKPayloadField(content, @"attachments") ?: NSNull.null, additional ?: NSNull.null]) {
+        if (group == NSNull.null || ([group isKindOfClass:NSArray.class] && ![group count])) continue;
+        [groups addObject:group];
+    }
+    return groups;
+}
+
+static UIImage *IKNotificationAttachmentImage(NSArray *groups) {
+    for (id group in groups) {
         NSArray *items = [group isKindOfClass:NSArray.class] ? group : @[group];
         for (NSUInteger i = 0; i < MIN(items.count, 8); i++) {
             id item = items[i];
@@ -530,6 +539,16 @@ static UIImage *IKNotificationAttachmentImage(id content, id primary, id additio
                 if (image) return image;
             }
         }
+    }
+    return nil;
+}
+
+static id IKDeliveredSenderImageValue(id bulletin) {
+    id context = IKPayloadField(bulletin, @"communicationContext");
+    id sender = IKPayloadField(context, @"sender");
+    for (id value in @[IKPayloadField(sender, @"image") ?: NSNull.null, IKPayloadField(sender, @"imageData") ?: NSNull.null,
+                       IKPayloadField(sender, @"avatar") ?: NSNull.null, IKPayloadField(context, @"senderImage") ?: NSNull.null]) {
+        if ([value isKindOfClass:UIImage.class] || ([value isKindOfClass:NSData.class] && [value length])) return value;
     }
     return nil;
 }
@@ -613,7 +632,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @property (nonatomic, strong) NSMutableSet<NSString *> *dumpedSections; // 每个应用只记一次结构
 @property (nonatomic, strong) id observer;
 @property (nonatomic, strong) NSMutableOrderedSet<NSString *> *seen; // 同一条通知会从多个 feed 各来一次
-@property (nonatomic, copy) void (^updateDeliveredImage)(id bulletin);
+@property (nonatomic, copy) NSString *presentedSection, *presentedBulletinID;
+@property (nonatomic) NSUInteger presentedToken;
+@property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups);
 @end
 
 @implementation IKNotificationSource
@@ -660,8 +681,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             ((void (*)(id, SEL, unsigned long long))objc_msgSend)(obs, setFeed, 0xFFFFULL);
         }
         self.observer = obs;
-        IKNotifLog(@"已启动：observer=%@ setDelegate=%d setObserverFeed=%d", NSStringFromClass([obs class]),
-                   [obs respondsToSelector:setDelegate], [obs respondsToSelector:setFeed]);
+        IKNotifLog(@"已启动：observer=%@ uid=%u setDelegate=%d setObserverFeed=%d", NSStringFromClass([obs class]),
+                   getuid(), [obs respondsToSelector:setDelegate], [obs respondsToSelector:setFeed]);
     } @catch (NSException *e) {
         IKNotifLog(@"启动异常：%@", e);
     }
@@ -682,8 +703,30 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
+    [self handleBulletinRevision:bulletin callback:@"modify" feed:nil];
+}
+
+- (void)observer:(id)observer modifyBulletin:(id)bulletin forFeed:(unsigned long long)feed {
+    [self handleBulletinRevision:bulletin callback:@"modifyForFeed" feed:@(feed)];
+}
+
+- (void)handleBulletinRevision:(id)bulletin callback:(NSString *)callback feed:(NSNumber *)feed {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.updateDeliveredImage) self.updateDeliveredImage(bulletin);
+        NSString *app = IKString(bulletin, @"sectionID");
+        NSString *identifier = IKString(bulletin, @"bulletinID");
+        BOOL matched = identifier.length && [identifier isEqualToString:self.presentedBulletinID] &&
+            [app isEqualToString:self.presentedSection] && [IKController.shared isCurrentNotificationToken:self.presentedToken];
+        id senderImage = IKDeliveredSenderImageValue(bulletin);
+        NSString *intentSource = nil;
+        INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
+        NSArray *attachments = IKNotificationAttachmentGroups(IKValue(bulletin, @"content"),
+            IKValue(bulletin, @"primaryAttachment"), IKValue(bulletin, @"additionalAttachments"));
+        BOOL eligible = matched && self.updateDeliveredImage != nil;
+        // 只记字段是否到达，不写通知 ID、文字、文件路径或代理地址。
+        IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ matched=%d eligible=%d sender=%d intent=%@ attachments=%d",
+                   callback, app ?: @"-", feed ?: @"-", matched, eligible,
+                   senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
+        if (eligible) self.updateDeliveredImage(senderImage, intentImage, attachments);
     });
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
@@ -763,7 +806,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             else if ((avatar = IKFindImageEnhanced(context, 0))) avatarFrom = @"communicationContext";
             else if ((avatar = IKImageFromNamedValue(imageName))) avatarFrom = @"communicationContext.imageName";
             else if ((avatar = IKImageFromBundleName(imageName, sectionBundle))) avatarFrom = @"sectionBundle.imageName";
-            else if ((avatar = IKNotificationAttachmentImage(content, attachment, attachments))) avatarFrom = @"notificationAttachment";
+            else if ((avatar = IKNotificationAttachmentImage(IKNotificationAttachmentGroups(content, attachment, attachments)))) avatarFrom = @"notificationAttachment";
             else if ((avatar = IKFindImageEnhanced(content, 0))) avatarFrom = @"content";
             else if ((avatar = IKFindImageEnhanced(modalContent, 0))) avatarFrom = @"modalAlertContent";
             else if ((avatar = IKFindImageEnhanced(starkContent, 0))) avatarFrom = @"starkBannerContent";
@@ -831,6 +874,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender];
 
+        self.presentedSection = bundleID;
+        self.presentedBulletinID = bulletinID;
+        self.presentedToken = notificationToken;
         self.updateDeliveredImage = nil;
         // 用户指定的会话头像和已经收到的真实头像不需要被替换。
         if (autoAvatar && (appIcon || [avatarFrom isEqual:@"senderCache"] || imageIsAttachment)) {
@@ -854,26 +900,26 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             NSString *originalSource = nil;
             INImage *original = IKSenderIntentImage(bulletin, &originalSource);
             if (bulletinID.length) {
-                double expires = NSProcessInfo.processInfo.systemUptime + [IKPrefs shared].notifDuration;
                 __block BOOL mayShowAttachment = appIcon;
                 __block BOOL fetchingRevision = NO;
                 __block INImage *lastOriginal = original;
-                self.updateDeliveredImage = ^(id revision) {
-                    if (senderApplied || NSProcessInfo.processInfo.systemUptime > expires ||
-                        ![IKString(revision, @"sectionID") isEqualToString:bundleID] ||
-                        ![IKString(revision, @"bulletinID") isEqualToString:bulletinID] || !automaticEnabled()) return;
+                self.updateDeliveredImage = ^(id senderImage, INImage *revised, NSArray *attachmentGroups) {
+                    if (senderApplied || !automaticEnabled()) return;
+
+                    UIImage *portrait = IKDeliveredAttachmentImage(senderImage);
+                    if (portrait) {
+                        showSender(portrait, @"updatedSender");
+                        return;
+                    }
 
                     if (mayShowAttachment) {
-                        UIImage *photo = IKNotificationAttachmentImage(IKValue(revision, @"content"),
-                            IKValue(revision, @"primaryAttachment"), IKValue(revision, @"additionalAttachments"));
+                        UIImage *photo = IKNotificationAttachmentImage(attachmentGroups);
                         if (photo) {
                             BOOL applied = [ctl updateNotificationImage:photo isSender:NO token:notificationToken];
                             mayShowAttachment = NO;
                             IKNotifLog(@"头像阶段 source=updatedAttachment display=%@", applied ? @"applied" : @"superseded");
                         }
                     }
-                    NSString *source = nil;
-                    INImage *revised = IKSenderIntentImage(revision, &source);
                     if (!revised || [revised isEqual:lastOriginal] || fetchingRevision) return;
                     lastOriginal = revised;
                     fetchingRevision = YES;

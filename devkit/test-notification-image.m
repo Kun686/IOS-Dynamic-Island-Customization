@@ -31,6 +31,7 @@ static BOOL presentedAsSender;
     return controller;
 }
 - (BOOL)shouldTakeBundle:(NSString *)bundleID { return YES; }
+- (BOOL)isCurrentNotificationToken:(NSUInteger)token { return token != 0 && token == presentations; }
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)isSender {
@@ -53,6 +54,7 @@ static BOOL presentedAsSender;
 @interface FixtureBulletin : NSObject
 @property(nonatomic, copy) NSString *sectionID, *bulletinID, *title, *message;
 @property(nonatomic, copy) NSDictionary *context;
+@property(nonatomic, copy) NSDictionary *communicationContext;
 @property(nonatomic, strong) id content;
 @end
 @implementation FixtureBulletin
@@ -102,9 +104,9 @@ int main(int argc, char **argv) { @autoreleasepool {
         [UIColor.orangeColor setFill];
         [context fillRect:CGRectMake(0,0,240,120)];
     }];
-    UIImage *inlineImage = IKNotificationAttachmentImage(nil, nil, @[@{@"imageData":bytes}]);
+    UIImage *inlineImage = IKNotificationAttachmentImage(@[@{@"imageData":bytes}]);
     check(inlineImage.size.width == 160 && inlineImage.size.height == 80, "decode embedded notification bytes as a bounded thumbnail");
-    check(!IKNotificationAttachmentImage(nil, nil, @[@{@"imageData":[@"not an image" dataUsingEncoding:NSUTF8StringEncoding]}]),
+    check(!IKNotificationAttachmentImage(@[@{@"imageData":[@"not an image" dataUsingEncoding:NSUTF8StringEncoding]}]),
           "non-image data is not displayed");
     check(!IKDeliveredAttachmentImage([NSURL URLWithString:@"https://example.invalid/avatar.png"]),
           "attachment handling does not fetch a URL in the payload");
@@ -115,7 +117,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     file.fixtureURL = picture;
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.attachments = @[file];
-    check(IKNotificationAttachmentImage(content, nil, nil).size.width == 160, "take the image from notification content attachments");
+    check(IKNotificationAttachmentImage(IKNotificationAttachmentGroups(content, nil, nil)).size.width == 160,
+          "take the image from notification content attachments");
 
     INPersonHandle *handle = [[INPersonHandle alloc] initWithValue:@"fixture" type:INPersonHandleTypeUnknown];
     INPerson *sender = [[INPerson alloc] initWithPersonHandle:handle nameComponents:nil displayName:@"fixture sender"
@@ -157,6 +160,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     FixtureBulletin *placeholder = bulletin(nil, nil);
     [notifications handleBulletin:placeholder feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == 6; }, "present the notification before its image arrives");
+    check([notifications respondsToSelector:@selector(observer:modifyBulletin:forFeed:)],
+          "receive the notification revision callback that carries a feed");
     FixtureBulletin *attachmentUpdate = bulletin(content, nil);
     attachmentUpdate.bulletinID = placeholder.bulletinID;
     [notifications observer:nil modifyBulletin:attachmentUpdate];
@@ -165,14 +170,31 @@ int main(int argc, char **argv) { @autoreleasepool {
 
     FixtureBulletin *senderUpdate = bulletin(nil, payload);
     senderUpdate.bulletinID = placeholder.bulletinID;
-    [notifications observer:nil modifyBulletin:senderUpdate];
+    [notifications observer:nil modifyBulletin:senderUpdate forFeed:32];
     waitFor(^BOOL{ return presentedAsSender; }, "a later revision can provide the real sender image");
     check(presentedImage.size.width == 240 && presentations == 6, "the original sender image replaces an earlier attachment without replaying");
-    [notifications handleBulletin:bulletin(nil,nil) feed:1 fresh:YES];
+    FixtureBulletin *current = bulletin(nil, nil);
+    [notifications handleBulletin:current feed:1 fresh:YES];
     [notifications observer:nil modifyBulletin:attachmentUpdate];
     waitFor(^BOOL{ return presentations == 7; }, "present a different notification");
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, false);
     check(presentedImage.size.width != 160 && !presentedAsSender, "ignore a late file attachment for another message");
+    FixtureBulletin *emptyUpdate = bulletin(nil, nil);
+    emptyUpdate.bulletinID = current.bulletinID;
+    [notifications observer:nil modifyBulletin:emptyUpdate forFeed:32];
+    FixtureBulletin *directUpdate = bulletin(nil, nil);
+    directUpdate.bulletinID = current.bulletinID;
+    directUpdate.communicationContext = @{@"sender":@{@"imageData":bytes}};
+    [notifications observer:nil modifyBulletin:directUpdate];
+    waitFor(^BOOL{ return presentedAsSender; }, "do not require an intent or proxy for a directly delivered sender image");
+    check(presentations == 7 && presentedImage.size.width == 160, "direct sender image replaces the icon in place");
+    log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check([log containsString:@"callback=modify app=com.tencent.xin feed=- matched=1 eligible=1 sender=0 intent=- attachments=1"] &&
+          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 matched=1 eligible=1 sender=1 intent=intentParameter attachments=0"] &&
+          [log containsString:@"callback=modify app=com.tencent.xin feed=- matched=0 eligible=0 sender=0 intent=- attachments=1"] &&
+          [log containsString:@"callback=modifyForFeed app=com.tencent.xin feed=32 matched=1 eligible=1 sender=0 intent=- attachments=0"] &&
+          ![log containsString:current.bulletinID] && ![log containsString:current.message],
+          "both callbacks log matching and payload presence without notification identifiers or bodies");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

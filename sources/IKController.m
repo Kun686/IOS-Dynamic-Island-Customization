@@ -132,6 +132,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic) double renderedLyricShift;
 - (void)musicChanged;
 - (void)update;
+- (void)updateIsland;
 - (void)playTransitionDemo;
 @end
 
@@ -335,6 +336,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     [self trackLyricFields];
     if ((self.island.state == IKStateLyric || self.island.state == IKStateLyricHang) && !self.demoActive) [self refreshLyricText];
     if (m.duration > 0) self.island.progress = [m currentElapsed] / m.duration;
+    [self recordPlaybackView];
 }
 
 - (void)setLyricTimerRunning:(BOOL)run {
@@ -386,8 +388,12 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     return token;
 }
 
+- (BOOL)isCurrentNotificationToken:(NSUInteger)token {
+    return self.notifActive && token == self.notifToken;
+}
+
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
-    if (!image || !self.notifActive || token != self.notifToken) return NO;
+    if (!image || ![self isCurrentNotificationToken:token]) return NO;
     [self.island setNotifIcon:image appName:self.notifAppName round:isSender];
     return YES;
 }
@@ -727,13 +733,7 @@ static const CGFloat IKFitMargin = 4.5;
             w = base.size.width + 2 * p.coverCompactSide;
             h = CGRectGetMaxY([self cutoutRect]) - base.origin.y + 18.5;
             break;
-        case IKStateLyric: {
-            BOOL two = p.lyricLines >= 2;
-            CGFloat band = CGRectGetMaxY([self cutoutRect]) - base.origin.y;
-            w = wide;
-            h = MAX(h + (two ? 55 : 39), IKCoverLyricsHeight(band, two));
-            break;
-        }
+        case IKStateLyric:       w = wide; h += (p.lyricLines >= 2) ? 55 : 39; break;
         // 听歌时来通知：窄一些，右边放得下小封面时再把小封面显示出来
         case IKStateNotif:        w = musicOn ? MIN(wide, 300) : wide; h += 55; break;
         default: break;
@@ -818,6 +818,7 @@ static const UIViewAnimationOptions IKAnimOptions =
             [island setNeedsLayout];
             [island layoutIfNeeded];
         }];
+        [self recordPlaybackView];
     });
 }
 
@@ -842,7 +843,7 @@ static const UIViewAnimationOptions IKAnimOptions =
                 island.alpha = 1;
                 island.contentAlpha = 1;
                 settle();
-            } completion:nil];
+            } completion:^(BOOL finished) { if (finished) [self recordPlaybackView]; }];
         } else {
             island.transform = CGAffineTransformMakeScale(0.6, 0.6);
             [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.58 initialSpringVelocity:0.8
@@ -850,7 +851,7 @@ static const UIViewAnimationOptions IKAnimOptions =
                 island.transform = CGAffineTransformIdentity;
                 island.alpha = 1;
                 settle();
-            } completion:nil];
+            } completion:^(BOOL finished) { if (finished) [self recordPlaybackView]; }];
         }
         return;
     }
@@ -1029,8 +1030,21 @@ static NSInteger IKStateKind(IKState state) {
     }
 }
 
+- (void)recordPlaybackView {
+    if (self.demoActive || self.demoRetracting) return;
+    IKIslandView *island = self.island;
+    IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
+    [[IKMusicCenter shared] recordHUDPlaybackState:state hiddenRows:island.hiddenTextRows
+                                           visible:island.isTextContentVisible lyricText:state != IKStateHidden && island.showsLyricText];
+}
+
 - (void)update {
     if (!self.island) return;
+    [self updateIsland];
+    [self recordPlaybackView];
+}
+
+- (void)updateIsland {
     IKPrefs *p = [IKPrefs shared];
     IKMusicCenter *m = [IKMusicCenter shared];
 
@@ -1174,7 +1188,9 @@ static NSInteger IKStateKind(IKState state) {
         if (self.hideInFlight) return; // 已经在收起了，等它收完
         self.hideInFlight = YES;
         [self vanishWithDuration:0.32 completion:^{
-            if (self.shownState == IKStateHidden) [self snapHidden];
+            if (self.shownState != IKStateHidden) return;
+            [self snapHidden];
+            [self recordPlaybackView];
         }];
         return;
     }

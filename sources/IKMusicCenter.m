@@ -175,6 +175,32 @@ static BOOL IKWriteNetTimeline(NSString *bid, NSDictionary *track, IKNetLyricsRe
     return YES;
 }
 
+typedef NS_ENUM(NSInteger, IKPlaybackClockSource) {
+    IKPlaybackClockEstimated,
+    IKPlaybackClockSystem,
+    IKPlaybackClockItem,
+    IKPlaybackClockMetadata,
+};
+
+typedef struct {
+    double position;
+    double rate;
+    IKPlaybackClockSource source;
+} IKPlaybackReading;
+
+static NSString *const IKHUDPlaybackFile = @"hud-playback.plist";
+static const double IKLyricGapLogDelay = 10;
+
+static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
+    switch (source) {
+        case IKPlaybackClockEstimated: return @"estimated";
+        case IKPlaybackClockSystem: return @"system";
+        case IKPlaybackClockItem: return @"item";
+        case IKPlaybackClockMetadata: return @"metadata";
+    }
+    return @"-";
+}
+
 @interface IKMusicCenter ()
 @property(nonatomic, copy) NSString *title, *artist, *album, *mediaApplicationID, *playerPath;
 @property(nonatomic, copy) NSDictionary *recording, *nativeClock;
@@ -198,6 +224,13 @@ static BOOL IKWriteNetTimeline(NSString *bid, NSDictionary *track, IKNetLyricsRe
 @property(nonatomic, copy) NSArray<NSDictionary *> *bridgeLyricWords;
 @property(nonatomic, strong) IKPlaybackClock *clock;
 @property(nonatomic, copy) NSArray *bridgeLines, *loadedKey;
+@property(nonatomic) IKPlaybackReading lyricReading;
+@property(nonatomic) double lyricSelectionPosition, lyricSelectionUptime, lyricGapSince;
+@property(nonatomic) NSUInteger lyricLineNumber;
+@property(nonatomic, copy) NSString *lyricGapSession;
+@property(nonatomic) BOOL lyricGapLogged;
+@property(nonatomic) double hudPlaybackWrittenAt;
+@property(nonatomic, copy) NSDictionary *hudLayout;
 @property(nonatomic, copy) NSDictionary *loadedTrack;
 @property(nonatomic, strong) NSTimer *boundary;
 @property(nonatomic) NSUInteger generation;
@@ -281,6 +314,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
 
 - (BOOL)hasTrack { return self.title.length > 0; }
 - (BOOL)nativePosition:(double *)position rate:(double *)rate {
+    if (self.systemHasPosition && [self.nativeClock[@"clockSource"] isEqual:@"metadata"]) return NO;
     double now = NSProcessInfo.processInfo.systemUptime;
     double samplePosition, sampleRate;
     if (!IKPlayerPosition(self.nativeClock,self.mediaApplicationID,self.recording,self.isPlaying,
@@ -292,15 +326,21 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     if (rate) *rate = sampleRate;
     return YES;
 }
-- (double)playbackSpeed {
-    double rate;
-    return [self nativePosition:NULL rate:&rate] ? rate : self.clock.speed;
+- (IKPlaybackReading)playbackReading {
+    IKPlaybackReading reading;
+    if ([self nativePosition:&reading.position rate:&reading.rate]) {
+        reading.source = [self.nativeClock[@"clockSource"] isEqual:@"metadata"] ? IKPlaybackClockMetadata : IKPlaybackClockItem;
+    } else {
+        reading.position = [self.clock positionAt:NSProcessInfo.processInfo.systemUptime];
+        reading.rate = self.clock.speed;
+        reading.source = self.systemHasPosition ? IKPlaybackClockSystem : IKPlaybackClockEstimated;
+    }
+    if (self.duration > 0) reading.position = MIN(self.duration, reading.position);
+    return reading;
 }
-- (double)currentElapsed {
-    double p;
-    if (![self nativePosition:&p rate:NULL]) p = [self.clock positionAt:NSProcessInfo.processInfo.systemUptime];
-    return self.duration > 0 ? MIN(self.duration, p) : p;
-}
+
+- (double)playbackSpeed { return [self playbackReading].rate; }
+- (double)currentElapsed { return [self playbackReading].position; }
 
 static id IKFileStamp(NSString *path) {
     NSDictionary *attrs = path ? [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] : nil;
@@ -411,10 +451,17 @@ static NSDictionary *IKSnapshot(NSString *path) {
 - (NSString *)recentReportedLyric {
     double now = NSProcessInfo.processInfo.systemUptime;
     double hostAge = now - self.playerLineChangedAt;
-    if (self.playerLine.length && now <= self.playerLineExpiry && self.playerLineChangedAt > 0 &&
-        hostAge >= 0 && hostAge <= 8) return self.playerLine;
     double systemAge = now - self.tracker.lyricUpdatedAt;
-    return self.tracker.lyricUpdatedAt > 0 && systemAge >= 0 && systemAge <= 8 ? self.tracker.carLyric : nil;
+    BOOL freshHost = self.playerLine.length && now <= self.playerLineExpiry && self.playerLineChangedAt > 0 &&
+        hostAge >= 0 && hostAge <= 8;
+    BOOL freshSystem = self.tracker.lyricUpdatedAt > 0 && systemAge >= 0 && systemAge <= 8;
+    NSString *text = freshHost ? self.playerLine : freshSystem ? self.tracker.carLyric : nil;
+    if (text.length && self.lyricsBridgeActive && !self.bridgeLyric.length &&
+        self.lyricReading.source != IKPlaybackClockEstimated) {
+        NSUInteger next = IKNextLyricIndex(self.bridgeLines, self.lyricSelectionPosition);
+        if (next && [IKLyricFold(text) isEqual:IKLyricFold(self.bridgeLines[next - 1][@"text"])]) return nil;
+    }
+    return text;
 }
 
 - (void)loadPlayerClock {
@@ -604,16 +651,39 @@ static NSDictionary *IKSnapshot(NSString *path) {
         [NSNotificationCenter.defaultCenter postNotificationName:IKMusicDidChangeNotification object:self];
 }
 
-// 歌词用的播放位置：推算出的进度加上用户设的“时间微调”（进度环不加）。单测宿主的 IKPrefs 只桩了 +log:
-- (double)lyricPosition {
+// 时间微调只作用于选句和填色。
+- (double)lyricShift {
     double shift = [IKPrefs respondsToSelector:@selector(shared)] ? [IKPrefs shared].lyricShift : 0;
-    return [self currentElapsed] + (isfinite(shift) ? MAX(-2, MIN(2, shift)) : 0);
+    return isfinite(shift) ? MAX(-2, MIN(2, shift)) : 0;
+}
+
+- (void)logLyricGapAtUptime:(double)now {
+    NSString *session = self.recording[@"playSession"] ?: @"";
+    if (![session isEqual:self.lyricGapSession] || !self.isPlaying || !self.bridgeLines.count ||
+        self.singleCue || self.lyricLineNumber) {
+        self.lyricGapSession = session;
+        self.lyricGapSince = 0;
+        self.lyricGapLogged = NO;
+    }
+    if (!self.isPlaying || !self.bridgeLines.count || self.singleCue || self.lyricLineNumber) return;
+    if (self.lyricGapSince == 0) self.lyricGapSince = now;
+    double gap = now - self.lyricGapSince;
+    if (gap < IKLyricGapLogDelay || self.lyricGapLogged) return;
+    self.lyricGapLogged = YES;
+    [IKPrefs log:[NSString stringWithFormat:@"lyric gap seconds=%.1f clock=%@ position=%.3f lines=%lu",
+        gap, IKPlaybackClockName(self.lyricReading.source), self.lyricSelectionPosition, (unsigned long)self.bridgeLines.count]];
 }
 
 - (void)advanceLyricsBridge {
-    double pos = [self lyricPosition];
+    IKPlaybackReading reading = [self playbackReading];
+    double pos = reading.position + [self lyricShift];
     NSUInteger index = IKCurrentLyricIndex(self.bridgeLines, pos);
     NSDictionary *line = index == NSNotFound ? nil : self.bridgeLines[index];
+    self.lyricReading = reading;
+    self.lyricSelectionPosition = pos;
+    self.lyricSelectionUptime = NSProcessInfo.processInfo.systemUptime;
+    self.lyricLineNumber = line ? index + 1 : 0;
+    [self logLyricGapAtUptime:self.lyricSelectionUptime];
     if (self.singleCue) self.lyricsBridgeActive = line != nil;
     self.bridgeLyric = line[@"text"];
     double start = [line[@"start"] doubleValue];
@@ -638,20 +708,49 @@ static NSDictionary *IKSnapshot(NSString *path) {
 - (void)scheduleBoundary {
     [self.boundary invalidate];
     self.boundary = nil;
-    if (!self.bridgeLines.count || self.playbackSpeed <= 0) return;
-    double pos = [self lyricPosition];
-    NSUInteger i = IKCurrentLyricIndex(self.bridgeLines, pos), next = IKNextLyricIndex(self.bridgeLines, pos);
-    double boundary;
-    if (i != NSNotFound) boundary = [self.bridgeLines[i][@"displayEnd"] doubleValue];
-    else if (next < self.bridgeLines.count) boundary = [self.bridgeLines[next][@"start"] doubleValue];
-    else return;
-    NSTimeInterval delay = MAX(0.001, (boundary-pos)/self.playbackSpeed);
+    if (!self.bridgeLines.count) return;
+    IKPlaybackReading reading = [self playbackReading];
+    NSTimeInterval delay = INFINITY;
+    if (reading.rate > 0) {
+        double pos = reading.position + [self lyricShift];
+        NSUInteger i = IKCurrentLyricIndex(self.bridgeLines, pos), next = IKNextLyricIndex(self.bridgeLines, pos);
+        double boundary = INFINITY;
+        if (i != NSNotFound) boundary = [self.bridgeLines[i][@"displayEnd"] doubleValue];
+        else if (next < self.bridgeLines.count) boundary = [self.bridgeLines[next][@"start"] doubleValue];
+        delay = (boundary - pos) / reading.rate;
+    }
+    if (self.lyricGapSince > 0 && !self.lyricGapLogged) {
+        // 末句结束以后也要能记到空档，哪怕岛已收起且不会再换句。
+        delay = MIN(delay, self.lyricGapSince + IKLyricGapLogDelay - NSProcessInfo.processInfo.systemUptime);
+    }
+    if (!isfinite(delay)) return;
+    delay = MAX(0.001, delay);
     self.boundary = [NSTimer timerWithTimeInterval:delay repeats:NO block:^(NSTimer *timer) {
         [self advanceLyricsBridge];
         [[NSNotificationCenter defaultCenter] postNotificationName:IKMusicDidChangeNotification object:self];
         [self scheduleBoundary];
     }];
     [NSRunLoop.mainRunLoop addTimer:self.boundary forMode:NSRunLoopCommonModes];
+}
+
+- (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
+                     lyricText:(BOOL)lyricText {
+    double uptime = NSProcessInfo.processInfo.systemUptime;
+    IKPlaybackReading reading = self.lyricReading;
+    NSDictionary *status = @{@"state":@(state), @"hiddenRows":@(hiddenRows), @"visible":@(visible), @"lyricText":@(lyricText),
+        @"clock":@(reading.source), @"systemPosition":@(self.systemHasPosition), @"playing":@(self.isPlaying),
+        @"lines":@(self.bridgeLines.count), @"selected":@(self.lyricLineNumber)};
+    // 只为导出保留最近一份数据。布局、时钟或选句变化时立即更新，播放中每两秒补一次进度。
+    if ([status isEqual:self.hudLayout] && uptime - self.hudPlaybackWrittenAt < 2) return;
+    self.hudLayout = status;
+    self.hudPlaybackWrittenAt = uptime;
+
+    NSMutableDictionary *sample = [status mutableCopy];
+    [sample addEntriesFromDictionary:@{@"uptime":@(uptime), @"wall":@(NSDate.date.timeIntervalSince1970),
+        @"position":@(reading.position), @"selection":@(self.lyricSelectionPosition), @"rate":@(reading.rate),
+        @"selectionUptime":@(self.lyricSelectionUptime),
+        @"first":@([self.bridgeLines.firstObject[@"start"] doubleValue]), @"last":@([self.bridgeLines.lastObject[@"end"] doubleValue])}];
+    [sample writeToFile:[IKDataDir stringByAppendingPathComponent:IKHUDPlaybackFile] atomically:YES];
 }
 
 - (void)applyInfo:(NSDictionary *)info playing:(BOOL)playing {
@@ -727,6 +826,9 @@ static NSDictionary *IKSnapshot(NSString *path) {
     self.netInFlight = NO;
     self.bridgeSource = nil;
     self.bridgePacket = nil;
+    self.lyricGapSession = nil;
+    self.lyricGapSince = 0;
+    self.lyricGapLogged = NO;
 }
 
 - (void)applicationChanged {
@@ -871,6 +973,31 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
     return [IKDataDir stringByAppendingPathComponent:name];
 }
 
+static NSString *IKHUDPlaybackSummary(void) {
+    NSDictionary *sample = IKSnapshot([IKDataDir stringByAppendingPathComponent:IKHUDPlaybackFile]);
+    for (NSString *key in @[@"uptime", @"wall", @"state", @"hiddenRows", @"visible", @"lyricText", @"clock", @"systemPosition",
+            @"playing", @"lines", @"selected", @"position", @"selection", @"selectionUptime", @"rate", @"first", @"last"]) {
+        id value = sample[key];
+        if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue])) return nil;
+    }
+    double now = NSProcessInfo.processInfo.systemUptime;
+    double age = now - [sample[@"uptime"] doubleValue];
+    double wallAge = NSDate.date.timeIntervalSince1970 - [sample[@"wall"] doubleValue];
+    if (age < 0 || fabs(wallAge - age) > 2) return nil;
+    double selectionUptime = [sample[@"selectionUptime"] doubleValue];
+    NSString *selectionAge = selectionUptime > 0 && selectionUptime <= now
+        ? [NSString stringWithFormat:@"%.1f", now - selectionUptime] : @"-";
+    return [NSString stringWithFormat:@"悬浮窗播放快照（%.1f 秒前）\n"
+            "  clock=%@ systemPosition=%d position=%.3f selection=%.3f selectionAge=%@ rate=%.3f playing=%d\n"
+            "  timeline lines=%lu first=%.3f last=%.3f selected=%lu\n"
+            "  island state=%ld contentVisible=%d hiddenRows=%lu lyricText=%d",
+            age, IKPlaybackClockName([sample[@"clock"] integerValue]), [sample[@"systemPosition"] boolValue],
+            [sample[@"position"] doubleValue], [sample[@"selection"] doubleValue], selectionAge, [sample[@"rate"] doubleValue],
+            [sample[@"playing"] boolValue], [sample[@"lines"] unsignedLongValue], [sample[@"first"] doubleValue],
+            [sample[@"last"] doubleValue], [sample[@"selected"] unsignedLongValue], [sample[@"state"] longValue],
+            [sample[@"visible"] boolValue], [sample[@"hiddenRows"] unsignedLongValue], [sample[@"lyricText"] boolValue]];
+}
+
 + (NSString *)playbackDiagnosticReport {
     NSString *release = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
     NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"IslandKit 播放诊断 " stringByAppendingString:release]];
@@ -894,7 +1021,7 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
             bid, phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
         NSDictionary *clock = IKSnapshot(IKAdjacentFile(path, @"clock.plist"));
-        double position, speed;
+        double position = 0, speed = 0;
         if ([@[@"metadata", @"item"] containsObject:clock[@"clockSource"] ?: @""] &&
             IKPlayerPosition(clock, bid, clock, YES, NSProcessInfo.processInfo.systemUptime, NSDate.date.timeIntervalSince1970,
                              &position, &speed)) {
@@ -911,10 +1038,11 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSString *file = IKFileShapeSummary(IKSnapshot(IKSelectedShapePath(bid)));
         if (file) [parts addObject:[NSString stringWithFormat:@"%@ selected/%@",bid,file]];
     }
+    [parts addObject:IKHUDPlaybackSummary() ?: @"未读到本次开机的悬浮窗播放快照。"];
     // Older HUDs already recorded these events. Export only known fields, never free-form log lines.
     NSURL *url = [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"island.log"]];
     NSString *log = [[NSString alloc] initWithData:IKReadLyricFile(url) ?: [NSData data] encoding:NSUTF8StringEncoding];
-    NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]|lyric field=[0-3]|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}|system island monitor: (?:started|class unavailable, using worst-case widths)|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d))$";
+    NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]|lyric field=[0-3]|lyric gap seconds=\\d{1,8}\\.\\d clock=(?:system|item|metadata|estimated) position=-?\\d{1,8}\\.\\d{3} lines=\\d{1,4}|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}|system island monitor: (?:started|class unavailable, using worst-case widths)|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d))$";
     NSRegularExpression *events = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
     NSArray *matches = log ? [events matchesInString:log options:0 range:NSMakeRange(0,log.length)] : nil;
     [parts addObject:matches.count ? @"悬浮窗最近的播放与切换记录" : @"悬浮窗尚无可导出的播放或切换记录。"];
@@ -938,13 +1066,13 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSString *build = IKPlayerVersion(native[@"build"]);
         if (brief && ![build isEqual:@"?"]) {
             if ([build compare:@"0.7.0" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.3 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
+                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成与主 App 同版本的插件（旧版可能让播放器在后台被结束）"];
             else if ([build compare:@"0.7.1" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，才有每个字的时间（逐字填色）"];
+                brief = [brief stringByAppendingString:@"。请换成与主 App 同版本的插件，以支持逐字填色"];
             else if ([build compare:@"0.7.2" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，以修正切歌时串词"];
+                brief = [brief stringByAppendingString:@"。请换成与主 App 同版本的插件，以修正切歌时串词"];
             else if ([build compare:@"0.7.3" options:NSNumericSearch] == NSOrderedAscending)
-                brief = [brief stringByAppendingString:@"。请换成 0.7.3 的插件，以同步流媒体播放进度"];
+                brief = [brief stringByAppendingString:@"。请换成与主 App 同版本的插件，以同步流媒体播放进度"];
         }
         if (!brief) {
             NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
@@ -952,7 +1080,7 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
             if (denied)
                 brief = [NSString stringWithFormat:@"插件在运行，但本 App 读不到它写的文件：%@。请确认装的是 0.6.9 或更新的安装包（带读取应用数据容器的权限）", denied];
             else brief = [launch[@"phase"] isKindOfClass:NSString.class]
-                ? @"检测到旧版插件（没有即时上报），请换成 0.7.3 的插件后重新打开播放器"
+                ? @"检测到旧版插件（没有即时上报），请换成与主 App 同版本的插件后重新打开播放器"
                 : @"没有检测到插件";
         }
         [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];

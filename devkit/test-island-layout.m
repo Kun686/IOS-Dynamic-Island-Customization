@@ -60,6 +60,7 @@ int main(void) { @autoreleasepool {
     UIView *ringBox = [v valueForKey:@"ringBox"], *ringHolder = [v valueForKey:@"ringHolder"];
     UIView *content = [v valueForKey:@"content"], *wedge = [v valueForKey:@"ringWedge"];
     check([[row1 valueForKey:@"text"] isEqual:@"当前句"] && row2.hidden, "one lyric row");
+    check(v.showsLyricText && v.hiddenTextRows == 2, "diagnostics report a visible first lyric row and a hidden second row");
     check(v.cover.bounds.size.width == 38, "single row cover");
 
     CGFloat W = v.bounds.size.width;
@@ -241,6 +242,7 @@ int main(void) { @autoreleasepool {
     v.lyricOffsetX = 0;
     [v layoutContentForSize:CGSizeMake(200, 45)];
     check(row1.hidden, "hang text hidden while the shell is too short");
+    check(v.showsLyricText && v.hiddenTextRows == 3, "diagnostics distinguish loaded lyrics from text hidden by layout");
     [v layoutIfNeeded];
     v.state = IKStateMusicCompact;
     v.frame = CGRectMake(0, 0, 260, 39.67);

@@ -64,6 +64,11 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
 - (void)invalidateLyricProgress;
 
+// 播放诊断使用视图的实际排版结果。低位对应第一行，第二位对应第二行。
+@property (nonatomic, readonly) NSUInteger hiddenTextRows;
+@property (nonatomic, readonly, getter=isTextContentVisible) BOOL textContentVisible;
+@property (nonatomic, readonly) BOOL showsLyricText;
+
 // round：YES 时按头像显示成圆形，NO 时按应用图标显示成圆角方形
 - (void)setNotifIcon:(UIImage *)icon appName:(NSString *)app round:(BOOL)round;
 - (void)setBarsAnimating:(BOOL)on;

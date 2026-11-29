@@ -15,6 +15,7 @@
 - (void)metadataOutput:(AVPlayerItemMetadataOutput *)output didOutputTimedMetadataGroups:(NSArray *)groups fromPlayerItemTrack:(AVPlayerItemTrack *)track;
 - (void)publish;
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle;
+- (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle observedAt:(double)observedAt;
 - (BOOL)writeInfo:(NSDictionary *)info bundle:(NSString *)bundle;
 @end
 
@@ -309,15 +310,23 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     NSMutableDictionary *streamInfo = [@{MPNowPlayingInfoPropertyExternalContentIdentifier:@"stream-first",
         MPMediaItemPropertyTitle:@"流媒体", MPMediaItemPropertyArtist:@"作者", MPMediaItemPropertyPlaybackDuration:@120,
         MPNowPlayingInfoPropertyElapsedPlaybackTime:@64, MPNowPlayingInfoPropertyPlaybackRate:@1} mutableCopy];
-    [stream consumeInfo:streamInfo bundle:bid];
+    double observedAt = NSProcessInfo.processInfo.systemUptime - 0.75;
+    [stream consumeInfo:streamInfo bundle:bid observedAt:observedAt];
     NSDictionary *streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
-    check([streamClock[@"clockSource"] isEqual:@"metadata"] && fabs([streamClock[@"position"] doubleValue] - 64) < 0.05 &&
-          [streamClock[@"rate"] isEqual:@1], "stream with no AssetURL publishes the metadata clock");
+    double expectedPosition = 64 + [streamClock[@"uptime"] doubleValue] - observedAt;
+    check([streamClock[@"clockSource"] isEqual:@"metadata"] && expectedPosition >= 64.75 &&
+          fabs([streamClock[@"position"] doubleValue] - expectedPosition) < 0.01 &&
+          [streamClock[@"rate"] isEqual:@1], "queued metadata advances from capture time instead of write time");
     streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
     [stream consumeInfo:streamInfo bundle:bid];
     streamClock = [NSDictionary dictionaryWithContentsOfURL:clockFile];
     check([streamClock[@"rate"] isEqual:@0] && [streamClock[@"position"] doubleValue] >= 64,
           "a repeated elapsed value does not rewind on pause");
+    streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @1;
+    [stream consumeInfo:streamInfo bundle:bid observedAt:observedAt];
+    check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"rate"] isEqual:@0],
+          "an older publication arriving after pause cannot restart the clock");
+    streamInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
     streamInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @82;
     [stream consumeInfo:streamInfo bundle:bid];
     check([[NSDictionary dictionaryWithContentsOfURL:clockFile][@"position"] isEqual:@82], "publish a paused seek immediately");

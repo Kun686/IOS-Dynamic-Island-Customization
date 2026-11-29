@@ -25,6 +25,8 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (void)refresh {}
 - (BOOL)refreshLyricsBridge { return NO; }
 - (void)advanceLyricsBridge {}
+- (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
+                     lyricText:(BOOL)lyricText {}
 - (void)refreshLyricTiming {}
 + (NSString *)playbackDiagnosticReport { return nil; }
 + (NSString *)sampleReportAtURL:(NSURL *)folder { return nil; }
