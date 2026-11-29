@@ -126,6 +126,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     fixtures = @(argv[1]);
     store = [@(argv[2]) stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
+    // 0.6.8 起联网匹配默认关：这里模拟用户在设置里打开了它
+    [NSFileManager.defaultManager createDirectoryAtPath:store withIntermediateDirectories:YES attributes:nil error:nil];
+    [@{@"netLyrics":@YES} writeToFile:prefsFile atomically:YES];
     messages = [NSMutableArray array];
     requests = [NSMutableArray array];
     held = [NSMutableArray array];
@@ -242,6 +245,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSDictionary *target = settingsTarget();
     check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings mode follows the switch on disk");
     [NSFileManager.defaultManager removeItemAtPath:prefsFile error:nil];
+    target = settingsTarget();
+    check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "without the key the settings page treats matching as off");
     mark = requests.count;
     play(@{@"Title":@"关着开关的歌", @"Artist":@"歌手", @"Duration":@180, @"ElapsedTime":@0, @"QueueIndex":@11});
     pump(0.6);

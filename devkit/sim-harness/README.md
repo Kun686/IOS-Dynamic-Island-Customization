@@ -40,8 +40,10 @@ python3 drive.py $UDID /tmp/ik hang '{"IK_SCENARIO":"hud","IK_placement":1,"IK_T
 python3 drive.py $UDID /tmp/ik record '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"record"}' 1.4 6.5 8.5 10.0 14.8
 # 0.6.8：换句动画不出行、点按三种样式循环（日志 states=…）、通知入场、流光描边和背光
 python3 drive.py $UDID /tmp/ik v068 '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"v068","IK_musicStyle":2,"IK_glowBorder":1,"IK_glowBacklight":1,"IK_glowPreset":0}' 2.5 3.2 4.5 6.5 8.4 8.7 11.8
-# 只有录屏提示时点一下岛：让开 6 秒再回来
-python3 drive.py $UDID /tmp/ik recordtap '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"recordtap"}' 6.8 8.2 14.3
+# 只有录屏时：胶囊挂在系统岛正下方（日志里 frame 的 y ≥ 系统岛下沿 + 6），点一下不收起
+python3 drive.py $UDID /tmp/ik recordtap '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"recordtap"}' 6.8 8.2
+# 贴合原生岛：原生岛有活动时紧凑态（IK_musicStyle=1）/ 悬挂歌词（=2）的 frame 是原生岛四周外扩 4.5，活动消失后恢复
+python3 drive.py $UDID /tmp/ik fit '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"fit","IK_musicStyle":1}' 2.7 4.7 6.8
 # 文字位置：日志里 firstRowCenterOffset 是第一行文字中心相对胶囊中线的偏移（居中应为 0，自定义应约等于 lyricOffsetX）
 python3 drive.py $UDID /tmp/ik align '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"align","IK_lyricAlignment":1}' 2.2
 # 设置页

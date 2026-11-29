@@ -27,6 +27,8 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSString *bridgeTitle;
 @property (nonatomic, readonly) double bridgeLyricElapsed;
 @property (nonatomic, readonly) double bridgeLyricDuration;
+// 当前这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。只有整句时间时为 nil
+@property (nonatomic, readonly, copy) NSArray<NSDictionary *> *bridgeLyricWords;
 - (BOOL)refreshLyricsBridge;
 // 用已缓存的时间轴推进当前句，不读文件；由悬浮窗的 0.25 秒计时器调用。
 - (void)advanceLyricsBridge;
@@ -36,6 +38,8 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSString *reportedLyric;
 + (NSString *)playbackDiagnosticReport NS_SWIFT_NAME(playbackDiagnosticReport());
 + (NSString *)sampleReportAtURL:(NSURL *)folder NS_SWIFT_NAME(sampleReport(at:));
+// 已安装的播放器各一行：插件有没有接入、内部歌词功能的状态。读播放器容器里插件写的状态文件
++ (NSArray<NSString *> *)playerPluginStatus NS_SWIFT_NAME(playerPluginStatus());
 + (void)requestImportTarget:(void (^)(NSDictionary *target))completion NS_SWIFT_NAME(importTarget(completion:));
 + (NSString *)importLyricsAtURL:(NSURL *)url target:(NSDictionary *)target NS_SWIFT_NAME(importLyrics(at:target:));
 

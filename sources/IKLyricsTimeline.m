@@ -8,6 +8,24 @@ NSString *IKLyricString(id value, NSUInteger limit) {
     return s.length ? s : nil;
 }
 
+NSString *IKLyricFold(NSString *text) {
+    if (![text isKindOfClass:NSString.class] || text.length > 4096) return @"";
+    NSString *plain = text.precomposedStringWithCompatibilityMapping.lowercaseString;
+    NSMutableString *folded = [NSMutableString stringWithCapacity:plain.length];
+    NSCharacterSet *dropped = ({
+        NSMutableCharacterSet *set = [NSMutableCharacterSet whitespaceAndNewlineCharacterSet];
+        [set formUnionWithCharacterSet:NSCharacterSet.punctuationCharacterSet];
+        [set formUnionWithCharacterSet:NSCharacterSet.symbolCharacterSet];
+        [set formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
+        set;
+    });
+    [plain enumerateSubstringsInRange:NSMakeRange(0, plain.length) options:NSStringEnumerationByComposedCharacterSequences
+                           usingBlock:^(NSString *piece, NSRange range, NSRange enclosing, BOOL *stop) {
+        if ([piece rangeOfCharacterFromSet:dropped.invertedSet].location != NSNotFound) [folded appendString:piece];
+    }];
+    return folded;
+}
+
 NSDictionary *IKTrackIdentity(id externalID, id persistentID, id title, id artist, double duration) {
     NSString *external = IKLyricString(externalID, 512);
     NSString *persistent = [persistentID isKindOfClass:NSNumber.class] ? [persistentID stringValue] : IKLyricString(persistentID, 128);
@@ -209,12 +227,38 @@ static NSNumber *IKIndex(id value) {
         }
         if (![base isEqual:_recording]) _recording = [base copy];
         NSInteger selected = 0;
-        // Prefer the established lyric field. On an ambiguous first update, keep the artist-field cue.
+        NSMutableArray<NSNumber *> *moved = [NSMutableArray array];
         for (NSNumber *field in @[@2,@1,@3]) {
             NSUInteger i = field.unsignedIntegerValue-1;
-            if ([current[i] isEqual:baseline[i]] || [current[i] isEqual:_lastFields[i]]) continue;
+            if (![current[i] isEqual:baseline[i]] && ![current[i] isEqual:_lastFields[i]]) [moved addObject:field];
+        }
+        NSInteger leader = 0;
+        if (moved.count >= 2) {
+            // 两个字段错开一句滚动：b 现在显示的是 a 上一次显示的那句，a 走在前面，取 a
+            for (NSNumber *a in moved) for (NSNumber *b in moved) {
+                NSUInteger i = a.unsignedIntegerValue-1, j = b.unsignedIntegerValue-1;
+                if (i == j || ![_lastFields[i] length] || [_lastFields[i] isEqual:baseline[i]]) continue;
+                NSString *shown = IKLyricFold(current[j]);
+                if (shown.length && [shown isEqual:IKLyricFold(_lastFields[i])] && ![IKLyricFold(current[i]) isEqual:IKLyricFold(_lastFields[j])])
+                    leader = a.integerValue;
+            }
+            if (!leader && !_lyricField) {
+                // 还没认定字段：车载歌词一打开，播放器常把“歌名 - 歌手”放进另一个字段，那不是歌词
+                NSString *song = IKLyricFold(baseline[0]);
+                NSMutableArray *lyrics = [NSMutableArray array];
+                for (NSNumber *field in moved) {
+                    NSString *value = IKLyricFold(current[field.unsignedIntegerValue-1]);
+                    if (song.length >= 2 && [value containsString:song]) continue;
+                    [lyrics addObject:field];
+                }
+                if (lyrics.count && lyrics.count < moved.count) moved = lyrics;
+            }
+        }
+        // Prefer the established lyric field. On an ambiguous first update, keep the artist-field cue.
+        for (NSNumber *field in moved) {
             if (!selected || _lyricField == field.integerValue) selected = field.integerValue;
         }
+        if (leader) selected = leader;
         if (selected) _lyricField = selected;
         if (_lyricField && [current[_lyricField-1] isEqual:baseline[_lyricField-1]]) _lyricField = 0;
         _baselineFields = baseline;
@@ -343,6 +387,34 @@ static double IKTime(NSDictionary *row, NSArray *keys, BOOL ms, double fallback)
     return fallback;
 }
 
+// 每个字的时间：和这一行同一个时间单位；位置和长度要落在文字里面；按起点排好。有一项不合格就整组不要
+static NSArray *IKNormalizedWords(id value, BOOL ms, NSUInteger textLength) {
+    if (![value isKindOfClass:NSArray.class] || ![value count] || [value count] > 400) return nil;
+    NSMutableArray *words = [NSMutableArray array];
+    double last = -1;
+    for (NSDictionary *w in value) {
+        if (![w isKindOfClass:NSDictionary.class]) return nil;
+        double start = IKTime(w, @[@"startMs",@"start"], ms, -1), end = IKTime(w, @[@"endMs",@"end"], ms, -1);
+        if (end <= start) {
+            double length = IKTime(w, @[@"durationMs",@"duration"], ms, 0);
+            end = length > 0 ? start + length : -1;
+        }
+        id loc = w[@"location"], len = w[@"length"];
+        if (start < 0 || end <= start || start < last || ![loc isKindOfClass:NSNumber.class] || ![len isKindOfClass:NSNumber.class]) return nil;
+        NSInteger location = [loc integerValue], length = [len integerValue];
+        if (location < 0 || length <= 0 || location + length > (NSInteger)textLength) return nil;
+        last = start;
+        [words addObject:@{@"start":@(start), @"end":@(end), @"location":@(location), @"length":@(length)}];
+    }
+    return words;
+}
+
+NSUInteger IKKaraokeLineCount(NSArray<NSDictionary *> *lines) {
+    NSUInteger count = 0;
+    for (NSDictionary *line in lines) if ([line isKindOfClass:NSDictionary.class] && [line[@"words"] count]) count++;
+    return count;
+}
+
 NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds, double duration) {
     if (![lines isKindOfClass:NSArray.class] || lines.count > 4000) return @[];
     NSMutableArray<NSDictionary *> *cues = [NSMutableArray array];
@@ -358,8 +430,12 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
             double length = IKTime(item, @[@"durationMs",@"duration"], ms, 0);
             end = length > 0 ? start + length : HUGE_VAL;
         }
-        [cues addObject:@{@"start":@(start), @"end":@(end), @"text":IKLyricString(text, 2048) ?: @"",
-                         @"clearAfter":@([item[@"clearAfter"] isEqual:@YES])}];
+        NSString *plain = IKLyricString(text, 2048) ?: @"";
+        NSMutableDictionary *cue = [@{@"start":@(start), @"end":@(end), @"text":plain,
+                                      @"clearAfter":@([item[@"clearAfter"] isEqual:@YES])} mutableCopy];
+        NSArray *words = IKNormalizedWords(item[@"words"], ms, plain.length);
+        if (words) cue[@"words"] = words;
+        [cues addObject:cue];
     }
     [cues sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"start"] compare:b[@"start"]];
@@ -383,8 +459,10 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
         BOOL clear = [cue[@"clearAfter"] boolValue] || (next && ![next[@"text"] length]);
         // Keep the completed fill across a short musical breath. An explicit empty cue ends it.
         double displayEnd = next && !clear && limit-end < 2.0 ? limit : end;
-        [result addObject:@{@"text":cue[@"text"], @"start":@(start), @"end":@(end),
-                            @"displayEnd":@(displayEnd), @"clearAfter":@(clear)}];
+        NSMutableDictionary *row = [@{@"text":cue[@"text"], @"start":@(start), @"end":@(end),
+                                      @"displayEnd":@(displayEnd), @"clearAfter":@(clear)} mutableCopy];
+        if (cue[@"words"]) row[@"words"] = cue[@"words"];
+        [result addObject:row];
     }
     return result;
 }
@@ -398,6 +476,52 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
     if (!self.lyrics && attrs[@"LyricContent"]) { self.lyrics = attrs[@"LyricContent"]; [parser abortParsing]; }
 }
 @end
+
+// 一行卡拉 OK 歌词里每个字的时间。QRC 是“字(起点,时长)”，YRC 是“(起点,时长,0)字”，都是毫秒，起点是整首歌里的绝对时间。
+// 返回去掉时间标记的文字；words 里每项 @{start, end（秒）, location, length（在返回文字里的位置）}。
+// 行的两端空白会被 IKLyricString 去掉，位置按去掉以后算。0.7.0 以前这些标记直接被删掉，岛只能整句匀速填色（用户 #204）
+static NSString *IKKaraokeWords(NSString *line, NSRegularExpression *marker, double shift, NSMutableArray *words) {
+    NSArray<NSTextCheckingResult *> *marks = [marker matchesInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (!marks.count) return line;
+    NSMutableString *plain = [NSMutableString string];
+    NSMutableArray *raw = [NSMutableArray array];
+    void (^take)(NSTextCheckingResult *, NSRange) = ^(NSTextCheckingResult *mk, NSRange textRange) {
+        NSString *piece = [line substringWithRange:textRange];
+        NSUInteger location = plain.length;
+        [plain appendString:piece];
+        double at = [line substringWithRange:[mk rangeAtIndex:1]].doubleValue / 1000 - shift;
+        double len = [line substringWithRange:[mk rangeAtIndex:2]].doubleValue / 1000;
+        if (piece.length && len > 0 && raw.count < 400)
+            [raw addObject:@{@"start":@(at), @"end":@(at + len), @"location":@(location), @"length":@(piece.length)}];
+    };
+    if (marks.firstObject.range.location == 0) {
+        // YRC：标记在字前面，字一直到下一个标记
+        for (NSUInteger i = 0; i < marks.count; i++) {
+            NSUInteger from = NSMaxRange(marks[i].range), to = i + 1 < marks.count ? marks[i + 1].range.location : line.length;
+            take(marks[i], NSMakeRange(from, to - from));
+        }
+    } else {
+        // QRC：标记在字后面，字从上一个标记之后开始
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *mk in marks) {
+            take(mk, NSMakeRange(cursor, mk.range.location - cursor));
+            cursor = NSMaxRange(mk.range);
+        }
+        if (cursor < line.length) [plain appendString:[line substringFromIndex:cursor]];
+    }
+    NSUInteger lead = 0;
+    while (lead < plain.length && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[plain characterAtIndex:lead]]) lead++;
+    NSUInteger trimmedLength = [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length;
+    for (NSDictionary *w in raw) {
+        NSInteger location = [w[@"location"] integerValue] - (NSInteger)lead, length = [w[@"length"] integerValue];
+        if (location < 0) { length += location; location = 0; }
+        if (location >= (NSInteger)trimmedLength) continue;
+        length = MIN(length, (NSInteger)trimmedLength - location);
+        if (length <= 0) continue;
+        [words addObject:@{@"start":w[@"start"], @"end":w[@"end"], @"location":@(location), @"length":@(length)}];
+    }
+    return plain;
+}
 
 NSArray<NSDictionary *> *IKParseTimedLyrics(NSString *input, double duration) {
     NSString *text = IKLyricString(input, IKMaxLyricBytes);
@@ -416,7 +540,7 @@ NSArray<NSDictionary *> *IKParseTimedLyrics(NSString *input, double duration) {
     dispatch_once(&once, ^{
         lrc = [NSRegularExpression regularExpressionWithPattern:@"\\[(\\d{1,3}):([0-5]\\d)(?:[.:](\\d{1,3}))?\\]" options:0 error:nil];
         karaoke = [NSRegularExpression regularExpressionWithPattern:@"\\[(\\d+),(\\d+)\\]([^\\[\\r\\n]*)" options:0 error:nil];
-        word = [NSRegularExpression regularExpressionWithPattern:@"\\(\\d+,\\d+(?:,\\d+)?\\)" options:0 error:nil];
+        word = [NSRegularExpression regularExpressionWithPattern:@"\\((\\d+),(\\d+)(?:,\\d+)?\\)" options:0 error:nil];
         offset = [NSRegularExpression regularExpressionWithPattern:@"\\[offset:\\s*([+-]?\\d+)\\]" options:NSRegularExpressionCaseInsensitive error:nil];
     });
     NSRange all = NSMakeRange(0, text.length);
@@ -425,10 +549,15 @@ NSArray<NSDictionary *> *IKParseTimedLyrics(NSString *input, double duration) {
     NSMutableArray *rows = [NSMutableArray array];
     [karaoke enumerateMatchesInString:text options:0 range:all usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
         NSString *line = [text substringWithRange:[m rangeAtIndex:3]];
-        NSString *plain = [word stringByReplacingMatchesInString:line options:0 range:NSMakeRange(0, line.length) withTemplate:@""];
+        NSMutableArray *words = [NSMutableArray array];
+        NSString *plain = IKKaraokeWords(line, word, shift, words);
         double start = [text substringWithRange:[m rangeAtIndex:1]].doubleValue / 1000 - shift;
         double length = [text substringWithRange:[m rangeAtIndex:2]].doubleValue / 1000;
-        if (start + length > 0) [rows addObject:@{@"start":@(MAX(0,start)), @"end":@(start+length), @"text":plain}];
+        if (start + length > 0) {
+            NSMutableDictionary *row = [@{@"start":@(MAX(0,start)), @"end":@(start+length), @"text":plain} mutableCopy];
+            if (words.count) row[@"words"] = words;
+            [rows addObject:row];
+        }
         *stop = rows.count > 4000;
     }];
     if (!rows.count) [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {

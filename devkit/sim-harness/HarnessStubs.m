@@ -27,6 +27,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (void)advanceLyricsBridge {}
 + (NSString *)playbackDiagnosticReport { return nil; }
 + (NSString *)sampleReportAtURL:(NSURL *)folder { return nil; }
++ (NSArray<NSString *> *)playerPluginStatus { return @[@"QQ 音乐：插件 0.7.1 已接入即时上报（最后上报：刚刚）；内部歌词：未开启"]; }
 + (void)requestImportTarget:(void (^)(NSDictionary *))completion { completion(nil); }
 + (NSString *)importLyricsAtURL:(NSURL *)url target:(NSDictionary *)target { return @"测试桩没有播放器"; }
 + (NSString *)removeImport:(NSDictionary *)target { return @"测试桩没有播放器"; }

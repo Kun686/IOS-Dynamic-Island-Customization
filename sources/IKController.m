@@ -98,7 +98,6 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic) NSInteger currentStyle;
 // 录屏时点一下岛：在这个时刻之前把位置让给系统岛，好让用户点系统自己的录屏指示去停止录屏
 @property (nonatomic) CFAbsoluteTime yieldUntil;
-@property (nonatomic) BOOL touchPassthrough;
 @property (nonatomic) CFAbsoluteTime pauseGraceUntil;   // 暂停后再显示几秒
 @property (nonatomic) CFAbsoluteTime pausedAt;          // 暂停的时刻，没在暂停时为 0。暂停期间歌词的进度不往前走
 @property (nonatomic) BOOL wasPlaying;
@@ -164,7 +163,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     self.island = [IKIslandView new];
     self.island.alpha = 0;
     [container addSubview:self.island];
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
     UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
     longPress.minimumPressDuration = 0.45;
     longPress.allowableMovement = 18;
@@ -262,8 +261,15 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
             return;
         }
         double speed = m.playbackSpeed > 0 ? m.playbackSpeed : 1;
+        NSMutableArray *words = nil;
+        for (NSDictionary *w in m.bridgeLyricWords) {
+            if (!words) words = [NSMutableArray array];
+            [words addObject:@{@"start":@([w[@"start"] doubleValue] / speed), @"end":@([w[@"end"] doubleValue] / speed),
+                               @"location":w[@"location"], @"length":w[@"length"]}];
+        }
         [self.island setLyric:m.bridgeLyric
                          title:(m.bridgeTitle ?: song)
+                         words:words
                   lineDuration:m.bridgeLyricDuration / speed
                        elapsed:m.bridgeLyricElapsed / speed
                        playing:(m.isPlaying && m.playbackSpeed > 0)];
@@ -407,7 +413,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     [self update];
 }
 
-- (void)tapped {
+- (void)tapped:(UITapGestureRecognizer *)gesture {
     [IKPrefs log:[NSString stringWithFormat:@"interaction tap state=%ld notif=%d",
                   (long)self.shownState, self.notifActive]];
     if (self.notifActive) {
@@ -425,8 +431,11 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 #pragma clang diagnostic pop
         }
     } else if (self.shownState == IKStateRecord) {
-        // 只有录屏提示时点一下：让开，露出系统岛自己的录屏指示
-        [self yieldToSystemIsland:@"tap"];
+        // 只有录屏时胶囊挂在系统岛下面，不挡系统自己的录屏指示，点它不做任何事
+    } else if (self.screenRecording && [IKPrefs shared].recordIndicator &&
+               [self.island recordDotHit:[gesture locationInView:self.island]]) {
+        // 放歌同时录屏：点小红点 → 让开几秒，露出系统岛去点停止
+        [self yieldToSystemIsland:@"dot"];
     } else {
         [self cycleStyle:+1];
     }
@@ -449,6 +458,13 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     NSInteger next = ((NSInteger)at + step) % (NSInteger)order.count;
     if (next < 0) next += order.count;
     self.currentStyle = order[next].integerValue;
+    // 设置里的“默认播放样式”跟着实际样式走（用户 #185）：写回配置文件，设置 App 收到通知后刷新选中项；
+    // 悬浮进程重启后也从上次的样式开始。写不进去时只在本次运行内有效，和以前一样
+    if ([IKPrefs writeValue:@(self.currentStyle) forKey:@"defaultMusicView"]) {
+        [IKPrefs shared].musicStyle = self.currentStyle;
+        [IKPrefs shared].defaultCompact = (self.currentStyle == 1);
+        self.configuredStyle = self.currentStyle;
+    }
     [self update];
 }
 
@@ -467,18 +483,6 @@ static NSString *IKStyleName(NSInteger style) {
     });
 }
 
-// 只显示录屏提示时，让整个悬浮窗不参与系统的触摸命中：点在胶囊上的那一下会直接落到下面的系统岛，
-// 系统自己弹出“停止录屏”；我们仍然能从全局触摸回调里收到这一下，用来让开。
-// CALayer 的 allowsHitTesting 是私有属性（UIWindow 的 _ignoresHitTest 用的就是它），没有这个方法时什么也不做
-- (void)setTouchPassthrough:(BOOL)touchPassthrough {
-    if (_touchPassthrough == touchPassthrough) return;
-    _touchPassthrough = touchPassthrough;
-    CALayer *layer = self.container.window.layer;
-    SEL setter = NSSelectorFromString(@"setAllowsHitTesting:");
-    BOOL supported = layer && [layer respondsToSelector:setter];
-    if (supported) ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, setter, !touchPassthrough);
-    [IKPrefs log:[NSString stringWithFormat:@"touch passthrough=%d supported=%d", touchPassthrough, supported]];
-}
 
 - (void)longPressed:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
@@ -487,7 +491,9 @@ static NSString *IKStyleName(NSInteger style) {
     if (self.notifActive) {
         [self dismissNotification];
         [IKPrefs log:@"interaction longPress dismissNotification"];
-    } else if (self.shownState == IKStateRecord || (music && self.screenRecording && [IKPrefs shared].recordIndicator)) {
+    } else if (self.shownState == IKStateRecord) {
+        // 挂在系统岛下面的录屏提示：长按也不做任何事
+    } else if (music && self.screenRecording && [IKPrefs shared].recordIndicator) {
         // 录屏期间长按：让开，好去点系统的录屏指示（放歌时点按仍然是切换样式）
         [self yieldToSystemIsland:@"longPress"];
     } else if (music) {
@@ -613,10 +619,16 @@ typedef struct {
     BOOL known;
     BOOL expanded;      // 比紧凑态高：长按展开、来电、面容解锁动画等
     CGFloat halfWidth;  // 从屏幕中线到系统岛最远一端的距离（系统岛分成两块时把两块都算上）
+    CGRect frame;       // 这些块的并集（屏幕坐标）；读不到时是 CGRectNull
+    BOOL active;        // 系统岛正在显示它自己的活动（紧凑态比开孔明显宽），没有展开
 } IKSystemIslandState;
 
+// 贴合原生岛时胶囊比原生岛四周各大出多少：流光描边宽 2.5，再留一点间隙，
+// 系统沿原生岛轮廓外侧画的那圈线（约 1.7）正好落在描边里面、内容外面
+static const CGFloat IKFitMargin = 4.5;
+
 - (IKSystemIslandState)systemIslandState {
-    IKSystemIslandState state = { NO, NO, 0 };
+    IKSystemIslandState state = { NO, NO, 0, CGRectNull, NO };
     NSArray<NSValue *> *frames = [IKSystemIslandMonitor shared].frames;
     if (![frames isKindOfClass:[NSArray class]] || frames.count == 0) return state;
     CGFloat sw = [self screenWidth];
@@ -626,9 +638,24 @@ typedef struct {
         if (CGRectIsEmpty(f) || CGRectGetMinY(f) > 120) continue;
         if (f.size.height > cutout.size.height + 14) state.expanded = YES;
         state.halfWidth = MAX(state.halfWidth, MAX(sw / 2 - CGRectGetMinX(f), CGRectGetMaxX(f) - sw / 2));
+        state.frame = CGRectIsNull(state.frame) ? f : CGRectUnion(state.frame, f);
     }
     state.known = state.halfWidth > 0;
+    // 只认“一整块、左右对称”的紧凑态：系统岛分成两块（例如音乐 + 计时器）时并集不对称，贴合不了，仍按原来的办法整个盖住
+    BOOL centered = !CGRectIsNull(state.frame) && fabs(CGRectGetMidX(state.frame) - sw / 2) < 1.5;
+    state.active = state.known && !state.expanded && centered && state.frame.size.width >= cutout.size.width + 16;
     return state;
+}
+
+// 贴合原生岛（用户 #185）。放歌、音乐 App 在后台时系统岛显示它自己的音乐活动，并沿着自己的轮廓画一圈线；
+// 这圈线画在悬浮窗上面，盖不住。紧凑态和悬挂歌词原来的外形和原生岛对不上，这圈线就从进度环、封面中间穿过去。
+// 所以原生岛有活动时，这两种状态改成和原生岛同心的外形（四周外扩 IKFitMargin），让这圈线落在胶囊边缘一圈里。
+// 原生岛的活动被划掉、或者音乐 App 回到前台时，系统岛缩回开孔，胶囊恢复成设置里调好的大小
+- (BOOL)fitsSystemIslandForState:(IKState)state {
+    IKPrefs *p = [IKPrefs shared];
+    if (p.placement == 0 || !p.fitSystemIsland) return NO;
+    if (state != IKStateMusicCompact && state != IKStateLyricHang) return NO;
+    return [self systemIslandState].active;
 }
 
 // 覆盖模式下，要把系统岛的紧凑显示完全盖住，高 height 的胶囊至少得多宽。
@@ -669,12 +696,26 @@ typedef struct {
 
     // 覆盖模式：盖在开孔上。每个状态先按自己的排版定宽度，再保证不小于 coverWidthNeededForHeight:，
     // 所以系统岛的紧凑显示不管多宽都露不出来；系统岛展开时在 update 里让开，不在这里处理
+    if (state == IKStateRecord) {
+        // 只有录屏（没放歌）：不盖系统岛，挂在它正下方。用户要点系统自己的录屏指示才能停止录屏，
+        // 盖在上面就点不到了（0.6.8 的“点一下让开”和触摸穿透在真机上都不好用，用户 #185）
+        IKSystemIslandState sys = [self systemIslandState];
+        CGRect above = sys.known ? sys.frame : CGRectInset([self cutoutRect], -2, -2);
+        CGFloat rw = 108, rh = 28;
+        return CGRectMake((sw - rw) / 2, CGRectGetMaxY(above) + 6, rw, rh);
+    }
+    if ([self fitsSystemIslandForState:state]) {
+        CGRect native = [self systemIslandState].frame;
+        CGRect fit = CGRectInset(native, -IKFitMargin, -IKFitMargin);
+        // 悬挂歌词：原生岛下沿再往下 22，放一行小字
+        if (state == IKStateLyricHang) fit.size.height = CGRectGetMaxY(native) + 22 - fit.origin.y;
+        if (fit.origin.x < 6) fit = CGRectMake(6, fit.origin.y, MAX(0, sw - 12), fit.size.height);
+        return fit;
+    }
     CGRect base = [self coverBaseRect];
     CGFloat w = base.size.width, h = base.size.height;
     switch (state) {
         case IKStateMusicCompact: w = base.size.width + 2 * p.coverCompactSide; break;
-        // 录屏提示比紧凑态每边再宽 12：真机截图里时长的第一位数字贴着开孔右侧被挡住了一半，让它离开孔远一点
-        case IKStateRecord:       w = base.size.width + 2 * (p.coverCompactSide + 12); break;
         // 悬挂歌词：比紧凑态只高出开孔下面那一行字
         // 高度按开孔下沿算：开孔下面留 18.5 放一行小字（默认参数下比紧凑态高约 17）
         case IKStateLyricHang:
@@ -1014,8 +1055,6 @@ static NSInteger IKStateKind(IKState state) {
     // 悬挂歌词只有一行：歌词本身，不显示歌名
     self.island.lyricLines = (target == IKStateLyricHang) ? 1 : p.lyricLines;
     self.island.recording = recordOn;
-    // 只剩录屏提示时让点击直接落到系统岛（见 setTouchPassthrough:）；其他状态照常由胶囊接住
-    self.touchPassthrough = (target == IKStateRecord);
     // 悬挂歌词里的封面：开着“封面转动”就是会转的圆形唱片，关掉才是不转的方形专辑图
     self.island.hangSquareCover = !p.spinEnabled;
     self.island.glowColors = [self glowColorsForPreset:p.glowPreset];
@@ -1026,8 +1065,13 @@ static NSInteger IKStateKind(IKState state) {
     self.island.lyricOffsetX = p.lyricOffsetX;
     self.island.lyricOffsetY = p.lyricOffsetY;
     self.island.cutoutWidth = p.cutoutWidth;
-    self.island.cutoutBand = CGRectGetMaxY([self cutoutRect]) - CGRectGetMinY([self coverBaseRect]);
-    self.island.coversCutout = (p.placement != 0);
+    // 贴合原生岛时胶囊的上沿是“原生岛上沿 − 外扩”，不是 coverBaseRect 的上沿，开孔下沿在胶囊里的位置按实际的 frame 算
+    BOOL fitted = [self fitsSystemIslandForState:target];
+    self.island.fitInset = fitted ? IKFitMargin : 0;
+    self.island.cutoutBand = CGRectGetMaxY([self cutoutRect]) - (fitted ? frame.origin.y : CGRectGetMinY([self coverBaseRect]));
+    // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
+    BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
+    self.island.coversCutout = (p.placement != 0) && !hanging;
     self.island.cover.image = m.artwork;
     self.miniCover.image = m.artwork;
     self.miniCover.accent = p.accent;

@@ -46,11 +46,17 @@
 - (id)wrong:(NSInteger)value { abort(); }
 @end
 
+int IKTestHostModel(NSURL *folder, NSString *bid);
+
 static int checks;
 static void check(BOOL ok, const char *name) {
     if (!ok) { fprintf(stderr, "FAIL %s\n", name); exit(1); }
     checks++;
 }
+
+// macOS 的 MediaPlayer 把 id 的键下标标成不可用，取行、取字都经过这两个函数
+static NSDictionary *lineDict(NSArray *lines, NSUInteger i) { return lines[i]; }
+static NSDictionary *wordAt(NSArray *lines, NSUInteger i, NSUInteger j) { return [(NSArray *)lineDict(lines, i)[@"words"] objectAtIndex:j]; }
 
 static NSString *lineAt(NSArray<NSDictionary *> *rows, double pos) {
     NSUInteger i = IKCurrentLyricIndex(rows, pos);
@@ -243,6 +249,19 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     NSArray *xml = IKParseTimedLyrics(@"<QrcInfos><Lyric_1 LyricContent=\"[100,300]你(100,100)好(200,200)&#10;[400,600]世(400,300)界(700,300)\"/></QrcInfos>", 15);
     check([lineAt(xml,0.4) isEqual:@"世界"], "XML QRC");
     check(!lineAt(xml,0.05), "QRC intro");
+    check([lineDict(xml,1)[@"words"] count] == 2 && fabs([wordAt(xml,1,1)[@"start"] doubleValue] - 0.7) < 1e-9 &&
+          fabs([wordAt(xml,1,1)[@"end"] doubleValue] - 1.0) < 1e-9 && [wordAt(xml,1,1)[@"location"] isEqual:@1] && [wordAt(xml,1,1)[@"length"] isEqual:@1],
+          "QRC keeps each character's time and position");
+    NSArray *padded = IKParseTimedLyrics(@"[1000,2000]  Hello(1000,500) world(1500,1500)  \n[5000,1000]尾(5000,1000)", 10);
+    check([lineDict(padded,0)[@"text"] isEqual:@"Hello world"] && [lineDict(padded,0)[@"words"] count] == 2 &&
+          [wordAt(padded,0,1)[@"location"] isEqual:@5] && [wordAt(padded,0,1)[@"length"] isEqual:@6],
+          "word positions follow the trimmed text");
+    check(!lineDict(IKParseTimedLyrics(@"[00:01.00]甲\n[00:03.00]乙", 10),0)[@"words"], "LRC lines carry no word times");
+    check(!lineDict(IKNormalizeLyricLines(@[@{@"text":@"甲乙",@"start":@1,@"end":@3,@"words":@[@{@"start":@1,@"end":@2,@"location":@1,@"length":@5}]}], NO, 10),0)[@"words"],
+          "word positions outside the text are dropped");
+    NSArray *msWords = IKNormalizeLyricLines(@[@{@"text":@"甲乙",@"startMs":@1000,@"endMs":@3000,
+        @"words":@[@{@"startMs":@1000,@"durationMs":@500,@"location":@0,@"length":@1}]}], YES, 10);
+    check(fabs([wordAt(msWords,0,0)[@"end"] doubleValue] - 1.5) < 1e-9 && IKKaraokeLineCount(msWords) == 1, "word times share the line's unit");
 
     NSDictionary *a = IKTrackIdentity(@"first",nil,@"歌一",@"歌手",183);
     NSDictionary *b = IKTrackIdentity(@"second",nil,@"歌一",@"歌手",183);
@@ -298,6 +317,9 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     check(IKSameRecording(packet,a), "consumer accepts matching producer");
     NSArray *decoded = IKNormalizeLyricLines(packet[@"lines"], NO, 183);
     check([lineAt(decoded,2.999) isEqual:@"上句"] && [lineAt(decoded,3.00) isEqual:@"下句"], "producer -> file -> consumer at overlap");
+    check([lineDict(decoded,0)[@"words"] count] == 2 && fabs([wordAt(decoded,0,0)[@"start"] doubleValue] - 1.0) < 1e-9 &&
+          fabs([wordAt(decoded,0,1)[@"end"] doubleValue] - 4.5) < 1e-9 && [wordAt(decoded,0,0)[@"location"] isEqual:@0] &&
+          [wordAt(decoded,0,1)[@"location"] isEqual:@1], "word times survive the plugin snapshot");
     check(![player writeInfo:info bundle:bid], "no duplicate write");
     [info removeObjectForKey:MPNowPlayingInfoPropertyAssetURL];
     info[MPNowPlayingInfoPropertyExternalContentIdentifier] = @"second";
@@ -392,6 +414,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     check(IKAwaitAvatar(pending,@"second",^{}) == IKAvatarStart && IKAwaitAvatar(pending,@"third",^{}) == IKAvatarBusy, "two stalled calls bound all work");
     [pending removeObjectForKey:@"first"];
     check(IKAwaitAvatar(pending,@"third",^{}) == IKAvatarStart, "worker completion recovers capacity");
+    checks += IKTestHostModel(folder, bid);
     printf("%s: %d checks passed\n", [bid UTF8String], checks);
     return 0;
 } }

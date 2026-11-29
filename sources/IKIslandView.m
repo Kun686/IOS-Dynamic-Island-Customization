@@ -208,6 +208,8 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 // duration <= 0：没有时间信息，整行直接高亮；过长时来回缓慢滚动。
 // playing 为 NO 时停在当前位置
 - (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill;
+// words：每个字的时间（相对这一行开始，秒；start、end、location、length）。有它时填色和滚动按字的节奏走
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill words:(NSArray<NSDictionary *> *)words;
 @end
 
 @interface IKLineView ()
@@ -227,6 +229,13 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @property (nonatomic) CGFloat appliedWidth;
 @property (nonatomic, weak) UILabel *ghost;         // 换句时正在滑出去的旧的一句
 @property (nonatomic) BOOL marqueeRunning;          // 正在跑“没有时间信息”的来回滚动
+@property (nonatomic, copy) NSArray<NSDictionary *> *words;
+// 填色前沿随时间走的折线：fillTimes（秒，相对行开始）→ fillValues（已填的宽度占文字宽度的比例）。按 curve* 记的参数算出来的
+@property (nonatomic, copy) NSArray<NSNumber *> *fillTimes, *fillValues;
+@property (nonatomic, copy) NSString *curveText;
+@property (nonatomic, copy) NSArray<NSDictionary *> *curveWords;
+@property (nonatomic) double curveDuration;
+@property (nonatomic) CGFloat curveWidth;
 @property (nonatomic) CGFloat restOffset;           // 来回滚动被打断时已经滚过去的量，之后从这里接着滚
 @end
 
@@ -365,10 +374,15 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 }
 
 - (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill {
+    [self setDuration:duration elapsed:elapsed playing:playing fill:fill words:nil];
+}
+
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill words:(NSArray<NSDictionary *> *)words {
     elapsed = MAX(0, elapsed);
     double start = CACurrentMediaTime() - elapsed;
     double frac = duration > 0 ? MIN(1, elapsed / duration) : 1;
-    if (self.applied && fabs(duration - self.duration) < 0.01 && playing == self.playing && fill == self.fill) {
+    BOOL sameWords = words == self.words || [words isEqual:self.words];
+    if (self.applied && fabs(duration - self.duration) < 0.01 && playing == self.playing && fill == self.fill && sameWords) {
         // 控制器每 0.25 秒会重新送一次参数，没有实质变化就不要打断正在跑的动画
         if (duration <= 0) return;
         if (playing ? fabs(start - self.startTime) < 0.3 : fabs(frac - self.pausedFraction) < 0.02) return;
@@ -378,7 +392,75 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     self.pausedFraction = frac;
     self.playing = playing;
     self.fill = fill;
+    self.words = words;
     [self applyProgress];
+}
+
+// 填色前沿随时间走的折线。有每个字的时间（QRC / YRC）时按字：每个字在自己的时间段里铺过自己那几个字的宽度，
+// 字与字之间停住，整行在时长结束时铺满；只有整句的时间时就是从 0 到 1 的一条直线。
+// 文字、字体、时长或字的时间变了才重算（量每个字的宽度要走一遍文字排版）
+- (void)rebuildFillCurve {
+    NSString *text = self.text ?: @"";
+    double D = self.duration;
+    CGFloat tw = self.textWidth;
+    if (self.fillTimes.count && [text isEqualToString:self.curveText] && fabs(D - self.curveDuration) < 1e-9 &&
+        fabs(tw - self.curveWidth) < 0.5 && (self.words == self.curveWords || [self.words isEqual:self.curveWords])) return;
+    NSMutableArray<NSNumber *> *times = [NSMutableArray arrayWithObject:@0], *values = [NSMutableArray arrayWithObject:@0];
+    if (D > 0.01 && self.words.count && tw > 0 && text.length) {
+        NSDictionary *attrs = @{NSFontAttributeName: self.font};
+        CGFloat (^fractionAt)(NSUInteger) = ^CGFloat(NSUInteger index) {
+            if (index == 0) return 0;
+            if (index >= text.length) return 1;
+            return MAX(0, MIN(1, [[text substringToIndex:index] sizeWithAttributes:attrs].width / tw));
+        };
+        // 折线上的点时间严格递增、值不下降；字的时间都压在时长之内，最后一点落在（时长，1）
+        void (^add)(double, double) = ^(double t, double v) {
+            double lastT = times.lastObject.doubleValue, lastV = values.lastObject.doubleValue;
+            t = MIN(D, t);
+            v = MAX(lastV, MIN(1, v));
+            if (t <= lastT + 1e-6) {
+                if (v <= lastV + 1e-6) return;
+                if (lastT >= D - 1e-6) { values[values.count - 1] = @(v); return; }
+                t = MIN(D, lastT + 0.001);
+            }
+            [times addObject:@(t)];
+            [values addObject:@(v)];
+        };
+        for (NSDictionary *w in self.words) {
+            NSUInteger loc = [w[@"location"] unsignedIntegerValue], len = [w[@"length"] unsignedIntegerValue];
+            double s = [w[@"start"] doubleValue], e = [w[@"end"] doubleValue];
+            if (!isfinite(s) || !isfinite(e) || loc >= text.length) continue;
+            add(s, fractionAt(loc));
+            add(e, fractionAt(MIN(text.length, loc + len)));
+        }
+        // 最后一个字之后还有时间就停住等到行尾；字没盖到的尾巴在行尾前铺完
+        if (times.lastObject.doubleValue < D - 1e-6) { [times addObject:@(D)]; [values addObject:@1]; }
+        else values[values.count - 1] = @1;
+    } else {
+        [times addObject:@(MAX(D, 0.001))];
+        [values addObject:@1];
+    }
+    self.fillTimes = times;
+    self.fillValues = values;
+    self.curveText = text;
+    self.curveDuration = D;
+    self.curveWidth = tw;
+    self.curveWords = self.words;
+}
+
+// 折线在 t 秒时的值（线性插值）
+- (double)fillAt:(double)t {
+    NSArray<NSNumber *> *T = self.fillTimes, *V = self.fillValues;
+    if (T.count < 2) return 1;
+    if (t <= T[0].doubleValue) return V[0].doubleValue;
+    for (NSUInteger i = 1; i < T.count; i++) {
+        double t1 = T[i].doubleValue;
+        if (t <= t1) {
+            double t0 = T[i-1].doubleValue, v0 = V[i-1].doubleValue, v1 = V[i].doubleValue;
+            return t1 > t0 ? v0 + (v1 - v0) * (t - t0) / (t1 - t0) : v1;
+        }
+    }
+    return V.lastObject.doubleValue;
 }
 
 - (void)didMoveToWindow {
@@ -428,14 +510,17 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     BOOL scrolls = overflow > 0.5;
     BOOL timed = self.duration > 0;
     BOOL filling = highlight && self.fill && timed && tw > 0;
-    double frac = 1;
+    // 这一行唱到了第几秒，以及此刻填色前沿在哪里（0…1）：填色和滚动都由它决定
+    double now = 0, fill = 1;
     if (timed) {
-        frac = self.playing ? (CACurrentMediaTime() - self.startTime) / self.duration : self.pausedFraction;
-        frac = MAX(0, MIN(1, frac));
+        [self rebuildFillCurve];
+        now = self.playing ? CACurrentMediaTime() - self.startTime : self.pausedFraction * self.duration;
+        now = MAX(0, MIN(self.duration, now));
+        fill = [self fillAt:now];
     }
 
-    // 滚动量是进度的分段线性函数。填色时让填色的前沿停在可见宽度的 55% 处，
-    // 所以开头和结尾不动、中间跟着填色走；不填色时用中间 70% 的时间匀速滚完
+    // 滚动量是填色前沿的分段线性函数。填色时让前沿停在可见宽度的 55% 处，
+    // 所以开头和结尾不动、中间跟着前沿走；不填色时用中间 70% 的进度匀速滚完
     double f1 = filling ? (W * 0.55) / tw : 0.15;
     double f2 = filling ? (W * 0.55 + overflow) / tw : 0.85;
     CGFloat (^offsetAt)(double) = ^CGFloat(double f) {
@@ -454,7 +539,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         CALayer *m = self.fillMask;
         m.position = CGPointZero;
         m.bounds = CGRectMake(0, 0, tw, H);
-        m.transform = CATransform3DMakeScale(MAX(frac, 0.0001), 1, 1);
+        m.transform = CATransform3DMakeScale(MAX(fill, 0.0001), 1, 1);
         self.topLabel.layer.mask = m;
     } else {
         self.topLabel.layer.mask = nil;
@@ -462,7 +547,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     // 没有时间信息的一行停在上次滚到的位置（暂停时不跳回开头）
     CGFloat rest = (!timed && scrolls) ? MAX(0, MIN(self.restOffset, overflow)) : 0;
     if (timed || !scrolls) self.restOffset = 0;
-    trackLayer.transform = CATransform3DMakeTranslation(timed ? -offsetAt(frac) : -rest, 0, 0);
+    trackLayer.transform = CATransform3DMakeTranslation(timed ? -offsetAt(fill) : -rest, 0, 0);
     [CATransaction commit];
 
     if (!self.playing) return;
@@ -485,32 +570,47 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         return;
     }
 
-    if (frac >= 1) return;
-    double remaining = self.duration * (1 - frac);
+    double remaining = self.duration - now;
+    if (remaining <= 0.001) return;
+    // 从现在到这一行结束，填色前沿的折线：拐点之外再加上穿过 f1、f2 的时刻（滚动开始和停下的地方）
+    NSMutableArray<NSNumber *> *ts = [NSMutableArray arrayWithObject:@(now)], *vs = [NSMutableArray arrayWithObject:@(fill)];
+    NSArray<NSNumber *> *T = self.fillTimes, *V = self.fillValues;
+    for (NSUInteger i = 1; i < T.count; i++) {
+        double t0 = T[i-1].doubleValue, t1 = T[i].doubleValue, v0 = V[i-1].doubleValue, v1 = V[i].doubleValue;
+        if (t1 <= now) continue;
+        if (scrolls && t1 > t0 && v1 > v0) {
+            for (NSNumber *f in @[@(f1), @(f2)]) {
+                double fv = f.doubleValue;
+                if (v0 < fv && fv < v1) {
+                    double tc = t0 + (fv - v0) * (t1 - t0) / (v1 - v0);
+                    if (tc > ts.lastObject.doubleValue && tc < t1) { [ts addObject:@(tc)]; [vs addObject:@(fv)]; }
+                }
+            }
+        }
+        if (t1 > ts.lastObject.doubleValue) { [ts addObject:@(t1)]; [vs addObject:@(v1)]; }
+    }
+    if (ts.count < 2) return;
+    NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray array], *scales = [NSMutableArray array], *offsets = [NSMutableArray array];
+    for (NSUInteger i = 0; i < ts.count; i++) {
+        double k = i + 1 == ts.count ? 1 : MAX(0, MIN(1, (ts[i].doubleValue - now) / remaining));
+        [keyTimes addObject:@(k)];
+        [scales addObject:@(MAX(vs[i].doubleValue, 0.0001))];
+        [offsets addObject:@(-offsetAt(vs[i].doubleValue))];
+    }
     if (filling) {
-        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
-        a.fromValue = @(MAX(frac, 0.0001));
-        a.toValue = @1.0;
+        CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
+        a.values = scales;
+        a.keyTimes = keyTimes;
         a.duration = remaining;
-        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        a.calculationMode = kCAAnimationLinear;
         a.fillMode = kCAFillModeForwards;
         a.removedOnCompletion = NO;
         [self.fillMask addAnimation:a forKey:@"ik.fill"];
     }
     if (scrolls) {
-        NSMutableArray<NSNumber *> *values = [NSMutableArray array], *times = [NSMutableArray array];
-        double last = -1;
-        for (NSNumber *n in @[@(frac), @(f1), @(f2), @1.0]) {
-            double f = n.doubleValue;
-            if (f < frac || f > 1 || f - last < 1e-6) continue;
-            last = f;
-            [values addObject:@(-offsetAt(f))];
-            [times addObject:@((f - frac) / (1 - frac))];
-        }
-        if (values.count < 2) return;
         CAKeyframeAnimation *s = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
-        s.values = values;
-        s.keyTimes = times;
+        s.values = offsets;
+        s.keyTimes = keyTimes;
         s.duration = remaining;
         s.calculationMode = kCAAnimationLinear;
         s.fillMode = kCAFillModeForwards;
@@ -1168,6 +1268,11 @@ static const NSUInteger IKCasterCount = 3;
 
 - (void)setLyric:(NSString *)lyric title:(NSString *)title
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
+    [self setLyric:lyric title:title words:nil lineDuration:lineDuration elapsed:elapsed playing:playing];
+}
+
+- (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
+    lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
     self.textKind = IKTextKindLyric;
     [self applyTextStyles];
     BOOL two = self.lyricLines >= 2;
@@ -1182,7 +1287,7 @@ static const NSUInteger IKCasterCount = 3;
         [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
     }
     [lyricRow setText:lyric change:change];
-    [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(self.lyricEffect == 1)];
+    [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(self.lyricEffect == 1) words:words];
 }
 
 #pragma mark 通知、音柱、进度环
@@ -1225,6 +1330,27 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     return MAX(0, MIN(size.height / 2, coversCutout ? 36 : 29));
 }
 
+// 贴合原生岛时，圆角 = 原生岛圆头的半径 + 外扩：原生岛高 cutoutBand − fitInset，所以是 (cutoutBand + fitInset) / 2。
+// 紧凑态里它正好是自己高度的一半；悬挂歌词更高，上面两个角仍然和原生岛的圆头同心
+- (CGFloat)shellRadiusForSize:(CGSize)size {
+    CGFloat radius = IKShellRadius(size, self.coversCutout);
+    if (self.fitInset > 0 && self.coversCutout) radius = MIN(radius, MAX(0, (self.cutoutBand + self.fitInset) / 2));
+    return radius;
+}
+
+- (void)setFitInset:(CGFloat)fitInset {
+    if (fabs(_fitInset - fitInset) < 0.01) return;
+    _fitInset = fitInset;
+    self.wedgeSize = CGSizeZero; // 圆角变了，扇形要重算
+    [self setNeedsLayout];
+}
+
+- (BOOL)recordDotHit:(CGPoint)point {
+    if (self.recordDot.hidden || !self.recording) return NO;
+    CGPoint center = [self.recordDot.superview convertPoint:self.recordDot.center toView:self];
+    return hypot(point.x - center.x, point.y - center.y) <= 22;
+}
+
 // 按此刻看得见的胶囊尺寸，把遮罩扇形张到 progress 对应的角度。
 // 形变期间每一帧都按看得见的尺寸重算一次：扇形只决定进度走到哪里，晚一帧看不出来
 - (void)applyWedgeAnimated:(BOOL)animated {
@@ -1232,7 +1358,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     self.wedgeSize = size;
     CGFloat inset = [self ringInset];
     CGFloat w = MAX(1, size.width - 2 * inset), h = MAX(1, size.height - 2 * inset);
-    CGFloat r = MAX(0, IKShellRadius(size, self.coversCutout) - inset);
+    CGFloat r = MAX(0, [self shellRadiusForSize:size] - inset);
     // 描边宽 2，按描边中线算角度
     CGFloat end = IKRingAngle(w - 2, h - 2, MAX(0, r - 1), self.progress);
     CGFloat c = IKWedgeSide / 2, R = IKWedgeSide / 2;
@@ -1266,9 +1392,11 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 // 胶囊在动画块里改尺寸时，它们就和胶囊用同一个弹簧，一帧不差
 - (void)layoutShell {
     CGSize size = self.bounds.size;
-    CGFloat radius = IKShellRadius(size, self.coversCutout);
+    CGFloat radius = [self shellRadiusForSize:size];
     self.layer.cornerRadius = radius;
     CGRect bounds = (CGRect){CGPointZero, size};
+    // 贴合原生岛又开着流光描边时不画进度环：环让到描边里面以后，正好压在系统沿原生岛轮廓画的那圈线上
+    self.ringHolder.hidden = self.fitInset > 0 && self.glowBorder;
     self.ringHolder.frame = bounds;
     self.ringBox.frame = bounds;
     CGFloat inset = [self ringInset];
@@ -1406,7 +1534,9 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     CGRect fitDisc = IKCoverDisc(fit, self.cutoutWidth, bandHeight);
     IKCoverTextLayout fitRows = IKCoverRows(fit, bandHeight, notif ? 70 : CGRectGetMaxX(fitDisc) + 12, two);
     CGFloat side = MAX(0,(W-self.cutoutWidth)/2);
-    BOOL decorFits = !self.coversCutout || MAX(0, (fit.width - self.cutoutWidth) / 2) >= 32;
+    // 贴合原生岛时两侧只有原生岛圆头那么宽（约 30），封面和音柱缩小后放得下
+    BOOL fitted = self.fitInset > 0 && self.coversCutout && (compact || hang);
+    BOOL decorFits = !self.coversCutout || MAX(0, (fit.width - self.cutoutWidth) / 2) >= (fitted ? 24 : 32);
     BOOL textFits = self.coversCutout ? fitRows.fits
         : (fit.width >= (notif ? 200 : 104) && fit.height >= (two ? 42 : 24));
     if (hang) {
@@ -1415,8 +1545,10 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
                                      : (fit.width >= 120 && fit.height >= 22);
         if (self.coversCutout) decorFits = decorFits && fit.height >= 33;
     }
+    // 贴合时两侧放不下“音柱 + 红点”：放歌同时录屏就只显示红点
+    BOOL dotOnly = fitted && self.recording;
     self.cover.hidden    = !(compact || lyric || hang) || !decorFits || (self.coversCutout && lyric && fitDisc.size.width < 22);
-    self.barsView.hidden = !(compact || lyric || hang) || !decorFits;
+    self.barsView.hidden = !(compact || lyric || hang) || !decorFits || dotOnly;
     self.iconView.hidden = !notif || !decorFits;
     self.appLabel.hidden = !notif || !decorFits;
     self.row1.hidden     = !(lyric || notif || hang) || !textFits;
@@ -1459,7 +1591,16 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     } else {
         // 开孔占据顶部 band 高、居中 cutoutWidth 宽的区域，文字一律放到它下面
         CGFloat band = self.cutoutBand > 0 ? self.cutoutBand : 37;
-        if (compact) {
+        if (fitted) {
+            // 贴合原生岛：封面和音柱各自放在开孔一侧那一小块的正中，上下对着原生岛那一行的中线（开孔上沿在 fitInset）。
+            // 悬挂歌词的那行字放在原生岛下沿之下，留 3 给系统画的那圈线，左右用满整个胶囊
+            CGFloat rowMid = (self.fitInset + band) / 2;
+            CGFloat a = MAX(0, MIN(27, MIN(side - 7, band - self.fitInset - 8)));
+            self.cover.frame = CGRectMake((side - a) / 2 + 0.5, rowMid - a / 2, a, a);
+            CGFloat bw = MAX(0, MIN(18, side - 12)), bh = 14;
+            self.barsView.frame = CGRectMake(W - side + (side - bw) / 2 - 0.5, rowMid - bh / 2, bw, bh);
+            if (hang) self.row1.frame = CGRectMake(10, band + 3, MAX(0, W - 20), 16);
+        } else if (compact) {
             self.cover.frame = CGRectMake(5, (H - 27) / 2, 27, 27);
             self.barsView.frame = CGRectMake(W - 14 - 18, (H - 16) / 2, 18, 16);
         } else if (lyric) {
@@ -1491,7 +1632,8 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     if (self.recording && !rec) {
         // 音乐状态里的录屏提示：音柱左边一个小红点
         CGRect bars = self.barsView.frame;
-        self.recordDot.frame = CGRectMake(CGRectGetMinX(bars) - 8 - 7, CGRectGetMidY(bars) - 3.5, 7, 7);
+        self.recordDot.frame = dotOnly ? CGRectMake(CGRectGetMidX(bars) - 4, CGRectGetMidY(bars) - 4, 8, 8)
+                                       : CGRectMake(CGRectGetMinX(bars) - 8 - 7, CGRectGetMidY(bars) - 3.5, 7, 7);
     }
     self.recordDot.layer.cornerRadius = self.recordDot.bounds.size.width / 2;
     [self placeTextForSize:size lyric:(lyric || hang) two:two band:(hang ? bandHeight - 2 : bandHeight)];

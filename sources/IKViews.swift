@@ -18,10 +18,15 @@ public final class IKSettingsFactory: NSObject {
 @available(iOS 16.0, *)
 struct IKSettingsRoot: View {
     @StateObject private var store = Store()
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         NavigationStack { HomeView() }
             .environmentObject(store)
             .tint(Color(hex: store.s.accent))
+            .onChange(of: scenePhase) { phase in
+                // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
+                if phase == .active { store.reloadHUDKeys() }
+            }
     }
 }
 
@@ -89,23 +94,32 @@ struct HomeView: View {
                     Text("通知").tag(PreviewMode.notif)
                 }
                 .pickerStyle(.segmented)
+            } header: {
+                // 标题画在页面内容里，不用导航栏的大标题：从子页面返回时，大标题会从返回按钮的位置飞回来（用户 #185 觉得晃眼），
+                // 画在内容里就只跟着整页一起滑入，自己不动
+                Text("灵动岛")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0))
+                    .accessibilityAddTraits(.isHeader)
             }
 
             Section {
+                // 开关这一行只放一行字：两行文字时图标按第一行对齐，和下面各行的图标对不齐（用户 #204）。状态写到这一组下面
                 Toggle(isOn: Binding(get: { running }, set: { setRunning($0) })) {
                     Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("运行")
-                            Text(busy ? "正在切换…" : (running ? "运行中" : "未启动"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                        Text("运行")
                     } icon: {
                         IKSettingsIcon(systemName: "power", color: running ? .green : .gray)
                     }
                 }
                 .disabled(busy)
             } footer: {
-                Text(store.saveFailed ? "保存失败：没有写入配置文件的权限。" : "更改即时生效。")
+                Text(store.saveFailed ? "保存失败：没有写入配置文件的权限。"
+                     : busy ? "正在切换…" : running ? "运行中，更改即时生效。" : "未启动。打开后岛才会出现。")
                     .foregroundColor(store.saveFailed ? .red : nil)
             }
 
@@ -121,8 +135,10 @@ struct HomeView: View {
             }
         }
         .listStyle(.insetGrouped)
+        // 标题仍然设置：子页面的返回按钮用它当文字。导航栏本身在首页隐藏
         .navigationTitle("灵动岛")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             // 通知应用默认全部打开：只在第一次（配置里从来没有选过应用）做一次，之后完全听用户的
             guard !store.s.notifDefaultsApplied else { return }
@@ -739,6 +755,7 @@ struct LyricView: View {
     @State private var exportingReport = false
     @State private var selectingSamples = false
     @State private var sampleReport: String?
+    @State private var pluginStatus: [String] = []
 
     // 生成诊断文本 → 写到数据目录 → 复制到剪贴板 → 弹出分享面板。
     // 写文件失败时照样复制和分享，状态行写明没保存成的原因
@@ -791,6 +808,10 @@ struct LyricView: View {
     // 只刷新“当前歌曲的数据来源”一行，不动状态行。进入本页、从播放器切回来、改了联网匹配开关时调用。
     // 正在选文件或正在执行操作时不刷新，免得中途把要绑定的那首歌换掉
     private func refreshSource() {
+        Task {
+            // 读播放器容器里插件写的状态文件，放到后台线程
+            pluginStatus = await Task.detached { IKMusicCenter.playerPluginStatus() }.value
+        }
         guard !choosingLyrics, !queryingTrack else { return }
         IKMusicCenter.importTarget { track in
             guard !choosingLyrics, !queryingTrack else { return }
@@ -803,7 +824,7 @@ struct LyricView: View {
     private var styleNote: String {
         switch store.s.defaultMusicView {
         case 1: return "紧凑态：只显示封面和音柱。"
-        case 2: return "悬挂歌词：胶囊只比系统岛高一点，左边方形专辑图、右边音柱，开孔正下方一行居中的小字歌词。"
+        case 2: return "悬挂歌词：胶囊只比系统岛高一点，左边专辑封面（开着“封面转动”时是会转的唱片）、右边音柱，开孔正下方一行居中的小字歌词。"
         default: return "歌词态：展开的胶囊里显示封面、歌名和歌词。"
         }
     }
@@ -921,16 +942,17 @@ struct LyricView: View {
     private var effectSection: some View {
         Section {
             Picker("动效", selection: $store.s.lyricEffect) {
-                Text("逐行填色").tag(1)
+                Text("逐字填色").tag(1)
                 Text("淡入").tag(2)
                 Text("无").tag(0)
             }
             .pickerStyle(.segmented)
             SliderRow(title: "字号", value: $store.s.lyricFontSize, range: 13...18, step: 1)
+            SliderRow(title: "时间微调", value: $store.s.lyricShift, range: -2...2, step: 0.1, format: "%+.1f", unit: " 秒")
         } header: {
             Text("动效与字号")
         } footer: {
-            Text("动效只作用在歌词这一行，歌名不跟着变。比胶囊宽的歌词不截断，会跟着进度向左滚动。")
+            Text("逐字填色：插件送来带每个字时间的歌词（QQ 音乐的 QRC、网易云的 YRC）时，每个字在唱到它的时候铺色，和播放器里的一样；只有整句时间的歌词整句匀速铺满。动效只作用在歌词这一行，歌名不跟着变。比胶囊宽的歌词不截断，会跟着进度向左滚动。\n时间微调：觉得岛上的歌词比实际唱的慢就往正调，快就往负调，对所有歌都生效。")
         }
     }
 
@@ -958,10 +980,18 @@ struct LyricView: View {
                 }
             }
             .padding(.vertical, 2)
+            ForEach(pluginStatus, id: \.self) { line in
+                Text(line).font(.footnote).foregroundStyle(.secondary)
+            }
+            Toggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
+                .onChange(of: store.s.hostLyrics) { on in
+                    // 每次打开都换一个编号：插件因为崩溃保护自动停用过的话，看到新编号会再试一次
+                    if on { store.s.hostLyricsEpoch += 1 }
+                }
         } header: {
-            Text("歌词来源")
+            Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("QQ 音乐 / 网易云原生同步：用 TrollFools 把 IslandKit-QQMusic.dylib（或 IslandKit-NetEase.dylib）注入播放器后，歌词由播放器内部直接送给岛，上面一行会显示“播放器时间轴”。\n播放器时间轴按播放位置换句。只有蓝牙或车载歌词时，显示播放器上报的当前句。")
+            Text("用 TrollFools 把 IslandKit-QQMusic.dylib（或 IslandKit-NetEase.dylib，0.7.1 版）注入播放器。插件在播放器每次更新“正在播放”信息的那一刻就把当前句送给岛，不联网，也不用等轮询。\n“从播放器内部读取整首歌词”默认关：打开后，插件只在播放器把整段歌词文本交给它自己的解析方法时看一眼，读到后上面一行显示“播放器时间轴”，岛按播放位置精确换句。如果探测时播放器没有正常结束，或者装着它时播放器连续两次在播放中被结束，插件会自动停用这个功能，再打开一次开关才会重试。改动后请重新打开播放器。")
         }
     }
 
@@ -1209,6 +1239,7 @@ struct AppearanceView: View {
             SliderRow(title: "比开孔宽出", value: $store.s.coverExtraWidth, range: -6...40, step: 0.5, format: "%.1f")
             SliderRow(title: "比开孔高出", value: $store.s.coverExtraHeight, range: -4...16, step: 0.5, format: "%.1f")
             SliderRow(title: "上下位置", value: $store.s.coverOffsetY, range: -8...8, step: 0.5, format: "%.1f")
+            Toggle("贴合原生岛", isOn: $store.s.fitSystemIsland)
             Toggle("显示校准描边", isOn: Binding(get: { calibrating }, set: { setCalibrating($0) }))
             IKActionButton("恢复默认", systemImage: "arrow.counterclockwise") {
                 store.s.coverExtraWidth = 3
@@ -1219,7 +1250,7 @@ struct AppearanceView: View {
         } header: {
             Text("覆盖范围")
         } footer: {
-            Text("打开“显示校准描边”后，没有歌曲和通知时会在屏幕顶部用红线画出胶囊在开孔处的范围，本页顶部同时变成白底，方便对着真正的系统岛调整：红线刚好把黑色的系统岛包住就合适。离开本页或 90 秒后自动关闭。\n左右方向不用手动调：悬浮窗会读取系统岛此刻的实际大小，把胶囊加宽到刚好盖住它；读不到时按系统岛紧凑显示最宽的情况留宽度。系统岛展开（长按、来电等）时胶囊会先让开，等它收回去再出现。")
+            Text("贴合原生岛：放歌时系统岛也在显示它自己的音乐活动，并沿着自己的轮廓画一圈线，这圈线盖不住。打开后，紧凑态和悬挂歌词会改成和原生岛同心的外形，让这圈线落在胶囊边缘，不再从内容中间穿过；把原生岛的活动划掉以后，胶囊恢复成这里调好的大小。\n打开“显示校准描边”后，没有歌曲和通知时会在屏幕顶部用红线画出胶囊在开孔处的范围，本页顶部同时变成白底，方便对着真正的系统岛调整：红线刚好把黑色的系统岛包住就合适。离开本页或 90 秒后自动关闭。\n左右方向不用手动调：悬浮窗会读取系统岛此刻的实际大小，把胶囊加宽到刚好盖住它；读不到时按系统岛紧凑显示最宽的情况留宽度。系统岛展开（长按、来电等）时胶囊会先让开，等它收回去再出现。")
         }
     }
 
@@ -1247,18 +1278,30 @@ struct AppearanceView: View {
 @available(iOS 16.0, *)
 struct AboutView: View {
     @State private var copied = false
+    @State private var updateStatus = ""
     private let wechat = "-6-6-6666"
+    private var version: String {
+        let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let b = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        return b.isEmpty ? v : "\(v) (\(b))"
+    }
+
+    // 检查更新：还没有更新服务。接入后把地址填到 IKUpdateCheck.endpoint，这个按钮就去问它
+    private func checkForUpdates() {
+        guard let endpoint = IKUpdateCheck.endpoint else {
+            updateStatus = "还没有接入更新服务，新版本会在微信里发布。当前 \(version)。"
+            return
+        }
+        updateStatus = "正在检查 \(endpoint.host ?? "")…"
+    }
 
     var body: some View {
         Form {
             Section {
                 LabeledContent("作者", value: "亦辰")
-                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                   let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
-                    LabeledContent("版本", value: "灵动岛美化 \(version) (\(build))")
-                }
+                LabeledContent("版本", value: "灵动岛美化 \(version)")
             } footer: {
-                Text("灵动岛美化的作者。使用中遇到问题或有新想法，欢迎通过微信联系。")
+                Text("使用中遇到问题或有新想法，欢迎通过微信联系。")
             }
 
             Section {
@@ -1275,12 +1318,75 @@ struct AboutView: View {
             }
 
             Section {
-                Text("悬浮窗部分基于 Lessica 的开源项目 TrollSpeed（MIT 许可证）。")
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("检查更新")
+                        Text("当前 \(version)").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    IKActionButton("检查", systemImage: "arrow.triangle.2.circlepath", compact: true) { checkForUpdates() }
+                }
+                if !updateStatus.isEmpty {
+                    Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
+                }
             } header: {
-                Text("致谢")
+                Text("更新")
+            } footer: {
+                Text("更新服务接入后，这里会显示最新版本和下载入口。")
+            }
+
+            Section {
+                ForEach(IKReleaseNotes.current, id: \.self) { item in
+                    Label { Text(item) } icon: { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.secondary) }
+                        .labelStyle(IKBulletLabelStyle())
+                }
+            } header: {
+                Text("本版更新内容")
+            }
+
+            Section {
+                ForEach(IKReleaseNotes.previous, id: \.version) { note in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(note.version).font(.subheadline.weight(.semibold))
+                        Text(note.summary).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("之前的版本")
             }
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
+enum IKReleaseNotes {
+    static let current: [String] = [
+        "歌词按字填色：QQ 音乐（QRC）、网易云（YRC）送来每个字的时间时，每个字在唱到它的时候铺色，和播放器里的一样",
+        "歌词页新增“时间微调”：歌词整体提前或延后，最多 2 秒",
+        "关于页改成更新内容，并预留了检查更新的入口",
+        "首页运行开关的图标和下面各行对齐",
+    ]
+    static let previous: [(version: String, summary: String)] = [
+        ("0.7.0", "插件只读播放器整段歌词的入口，解析移出播放器线程；每次运行留记录，播放中连续两次被结束就自动停用内部歌词"),
+        ("0.6.9", "贴合原生岛；只有录屏时小胶囊挂在系统岛下方；补上读取播放器容器的权限；App 里可以下拉控制中心"),
+        ("0.6.8", "点按三种播放样式循环；悬挂歌词换句不出行、封面会转；流光描边与呼吸背光；任意应用自定义通知图标；录屏让位"),
+    ]
+}
+
+enum IKUpdateCheck {
+    // 更新服务的地址；nil 表示还没有接入
+    static let endpoint: URL? = nil
+}
+
+@available(iOS 16.0, *)
+struct IKBulletLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            configuration.icon.padding(.top, 1)
+            configuration.title
+        }
     }
 }

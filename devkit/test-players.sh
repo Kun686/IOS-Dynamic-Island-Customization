@@ -10,7 +10,7 @@ test_player() {
     mkdir -p "$out/$name"
     xcrun --sdk macosx clang -fobjc-arc -fmodules -fmodules-cache-path="$out/modules" -Isources -Iplayers \
         "-DIK_PLAYER_FORMAT=\"$format\"" "-DIK_PLAYER_BUNDLE=\"$bundle\"" \
-        devkit/test-player.m players/IKPlayerLyrics.m players/IKPlaybackDiagnostics.m sources/IKLyricsTimeline.m sources/IKPlaybackDiagnostic.m \
+        devkit/test-player.m devkit/test-host-model.m players/IKPlayerLyrics.m players/IKHostModel.m players/IKPlaybackDiagnostics.m sources/IKLyricsTimeline.m sources/IKPlaybackDiagnostic.m \
         -framework Foundation -framework AVFoundation -framework MediaPlayer -framework CoreMedia -o "$out/test-$name"
     "$out/test-$name" "$PWD/$out/$name"
 }

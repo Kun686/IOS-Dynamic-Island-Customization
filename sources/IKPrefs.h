@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 #define IKPrefsPath @"/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
+#define IKPrefsHUDChangedDarwin "com.islandkit.prefs/hud-changed"
 #define IKPrefsChangedDarwin "com.islandkit.prefs/changed"
 // 设置界面点了某个过渡动画：悬浮进程用当前配置把“出现 → 停留 → 收起”演示一遍
 #define IKDemoTransitionDarwin "com.islandkit.demo/transition"
@@ -30,7 +31,9 @@
 // 默认播放样式（plist 键 defaultMusicView）：0 歌词态；1 紧凑态；2 悬挂歌词（贴在岛下沿的一行小字）
 @property (nonatomic) NSInteger musicStyle;
 @property (nonatomic) BOOL defaultCompact;       // musicStyle == 1
-@property (nonatomic) BOOL recordIndicator;      // 录屏时在岛上提示（默认开）
+@property (nonatomic) BOOL recordIndicator;
+// 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
+@property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
 @property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）
 @property (nonatomic) BOOL wechatAutoAvatar;     // 微信：自动向系统要发送者头像（默认开）
 // 流光描边和呼吸背光
@@ -70,6 +73,10 @@
 // 往 /var/mobile/Library/IslandKit/island.log 追加一行诊断信息
 + (void)log:(NSString *)message;
 
+// 悬浮进程自己改一个配置项（例如点按切换后的播放样式）：写回配置文件，并发 IKPrefsHUDChangedDarwin 让设置 App 跟着刷新。
+// 悬浮进程是 root，原子写会换成一个归 root 的新文件，设置 App（mobile）就再也写不进去，所以写完把属主和权限改回原样
++ (BOOL)writeValue:(id)value forKey:(NSString *)key;
+
 // 显示位置。0：挂在系统岛下方（默认，不遮挡系统岛和状态栏时间）；1：盖在系统岛上
 @property (nonatomic) NSInteger placement;
 @property (nonatomic) BOOL progressRing;         // 播放进度沿胶囊边缘走一圈
@@ -83,5 +90,6 @@
 @property (nonatomic, strong) UIColor *ringColor;    // 自定义进度环颜色
 @property (nonatomic) NSInteger lyricEffect;         // 0 无；1 逐行填色（卡拉OK式）；2 淡入
 @property (nonatomic) CGFloat lyricFontSize;         // 默认 16
+@property (nonatomic) double lyricShift;             // 歌词时间微调（秒）：正数让歌词提前，−2…2，默认 0
 @property (nonatomic) CGFloat belowTop;          // 下挂模式的顶部位置，默认 54
 @end

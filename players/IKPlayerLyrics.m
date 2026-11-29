@@ -3,6 +3,34 @@
 #import "IKLyricsTimeline.h"
 #import "IKPlaybackDiagnostics.h"
 #import "IKPlaybackDiagnostic.h"
+#import "IKHostModel.h"
+#import <objc/runtime.h>
+#import <os/lock.h>
+#import <mach/mach.h>
+#import <unistd.h>
+
+#ifndef IK_PLUGIN_BUILD
+#define IK_PLUGIN_BUILD "dev"
+#endif
+
+// 播放器每次调用 -[MPNowPlayingInfoCenter setNowPlayingInfo:]（公开接口）时立刻拿到这份信息，不用等 0.5 秒一次的轮询。
+// 只包这一个方法：先调原实现，再把同一份字典交给 published。调用约定对不上就不包，仍然靠轮询
+static BOOL IKHookNowPlayingInfo(void (^published)(id info)) {
+    SEL sel = @selector(setNowPlayingInfo:);
+    Method method = class_getInstanceMethod(MPNowPlayingInfoCenter.class, sel);
+    if (!method || method_getNumberOfArguments(method) != 3) return NO;
+    char returns[8] = {0}, argument[8] = {0};
+    method_getReturnType(method, returns, sizeof(returns));
+    method_getArgumentType(method, 2, argument, sizeof(argument));
+    IMP original = method_getImplementation(method);
+    if (strcmp(returns, "v") != 0 || strcmp(argument, "@") != 0 || !original) return NO;
+    IMP wrapper = imp_implementationWithBlock(^(id center, id info) {
+        ((void (*)(id, SEL, id))original)(center, sel, info);
+        @try { published(info); } @catch (__unused NSException *e) {}
+    });
+    method_setImplementation(method, wrapper);
+    return YES;
+}
 
 // Runs inside the player. Read its own published playback metadata and local asset only.
 static NSArray *IKAssetLyrics(NSURL *url, double duration) {
@@ -142,7 +170,36 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 @property(nonatomic, strong) dispatch_source_t timer;
 @property(nonatomic) BOOL samplePending;
 @property(nonatomic, copy) NSString *phase;
+// 即时上报和显示字段变化的轨迹（只记编号，不记文字）
+@property(nonatomic) BOOL infoHooked;
+@property(nonatomic) NSUInteger infoCalls, traceCounter;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *trace;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *traceLabels;
+@property(nonatomic, copy) NSArray *traceLast;
+@property(nonatomic) double traceOrigin, nativeWrittenAt, optionsCheckedAt;
+@property(nonatomic) BOOL nativeDirty;
+// 从播放器内部读取整首歌词（实验功能，由悬浮窗写的 options.plist 打开）
+@property(atomic) BOOL hostEnabled;
+@property(nonatomic, copy) NSString *hostState, *hostType, *hostSession, *hostEvaluatedLyric;
+@property(nonatomic, copy) NSDictionary *hostHooks;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *hostCandidates;
+@property(nonatomic, copy) NSArray *hostLines;
+@property(nonatomic) NSUInteger hostOffers, hostRevision, hostEvaluated, hostChoiceToken, hostAdopted, hostMisses;
+@property(nonatomic) double hostSessionAt;
+@property(nonatomic) BOOL hostConfirmed;
+// 这次运行的记录（session.plist）和之前几次的（sessions.plist），用来看播放器是不是在播放中被结束
+@property(nonatomic, strong) NSMutableDictionary *session;
+@property(nonatomic, copy) NSArray<NSDictionary *> *pastSessions;
+@property(nonatomic) double sessionWrittenAt;
 @end
+
+// 本进程此刻占用的内存（MB），系统按这个数决定要不要结束后台应用
+static double IKFootprintMB(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return -1;
+    return round(info.phys_footprint / 1048576.0);
+}
 
 @implementation IKPlayerLyrics
 - (void)watchItem:(AVPlayerItem *)item track:(NSDictionary *)track {
@@ -212,7 +269,8 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
         [self watchItem:nil track:nil];
     NSURL *url = assetURL.isFileURL ? assetURL : nil;
     NSArray *published = track ? IKPublishedInputs(info,self.lastInput[1]) : @[];
-    NSArray *input = @[track ?: @{}, published, url ?: NSNull.null, @(self.streamRevision)];
+    [self evaluateHostTimeline:track];
+    NSArray *input = @[track ?: @{}, published, url ?: NSNull.null, @(self.streamRevision), @(self.hostChoiceToken)];
     if ([self.lastInput isEqual:input]) return NO;
     NSString *source = @"idle", *field = nil;
     double duration = [track[@"duration"] doubleValue];
@@ -220,6 +278,11 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
     if (!lines.count && self.streamCues.count) {
         lines = IKNormalizeLyricLines(self.streamCues.allValues, NO, duration);
         if (lines.count) source = @"timedAudio";
+    }
+    if (!lines.count && track && self.hostLines.count) {
+        lines = self.hostLines;
+        source = @"hostModel";
+        field = IKMetadataSymbol(self.hostType) ? self.hostType : nil;
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:track ?: @{}];
     snapshot[@"schema"] = @2;
@@ -279,12 +342,304 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
     self.phase = IKRecordPlaybackPhase(self.file.URLByDeletingLastPathComponent, bundle, self.phase, phase);
 }
 
+#pragma mark 即时上报与轨迹
+
+// 在播放器调用 setNowPlayingInfo: 的线程上：只做一次浅拷贝，其余放到自己的队列
+- (void)hostPublished:(id)info {
+    double uptime = NSProcessInfo.processInfo.systemUptime;
+    id copy = [info isKindOfClass:NSDictionary.class] ? [info copy] : nil;
+    dispatch_queue_t queue = self.queue;
+    if (!queue) return;
+    dispatch_async(queue, ^{
+        self.infoCalls++;
+        [self traceInfo:copy uptime:uptime];
+        [self consumeInfo:copy bundle:self.hostBundleID];
+    });
+}
+
+// 测试里换成测试用的包名
+- (NSString *)hostBundleID { return NSBundle.mainBundle.bundleIdentifier; }
+
+// 标题、歌手、专辑三个显示字段每变一次记一条：相对时间、当时的进度、三个字段各自的编号（同样的文字同一个编号）。
+// 用来看清播放器是怎么滚动车载歌词的，例如歌手一栏是不是总比标题慢一句
+- (void)traceInfo:(NSDictionary *)info uptime:(double)uptime {
+    if (!self.trace) {
+        self.trace = [NSMutableArray array];
+        self.traceLabels = [NSMutableDictionary dictionary];
+        self.traceOrigin = uptime;
+    }
+    NSMutableArray *labels = [NSMutableArray array];
+    for (NSString *key in @[MPMediaItemPropertyTitle, MPMediaItemPropertyArtist, MPMediaItemPropertyAlbumTitle]) {
+        NSString *text = IKLyricString(info[key], 512);
+        NSNumber *label = text.length ? self.traceLabels[text] : @0;
+        if (!label) {
+            if (self.traceLabels.count >= 400) [self.traceLabels removeAllObjects];
+            label = @(self.traceCounter++ % 999 + 1);
+            self.traceLabels[text] = label;
+        }
+        [labels addObject:label];
+    }
+    if ([labels isEqual:self.traceLast]) return;
+    self.traceLast = labels;
+    id elapsed = info[MPNowPlayingInfoPropertyElapsedPlaybackTime], rate = info[MPNowPlayingInfoPropertyPlaybackRate];
+    double position = [elapsed isKindOfClass:NSNumber.class] && isfinite([elapsed doubleValue]) ? [elapsed doubleValue] : -1;
+    double speed = [rate isKindOfClass:NSNumber.class] && isfinite([rate doubleValue]) ? [rate doubleValue] : -1;
+    [self.trace addObject:@{@"t":@(uptime - self.traceOrigin), @"pos":@(position), @"rate":@(speed), @"f":labels}];
+    if (self.trace.count > 40) [self.trace removeObjectAtIndex:0];
+    self.nativeDirty = YES;
+}
+
+- (void)writeNativeStatus:(NSString *)bundle {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (!self.nativeDirty || !bundle.length || (self.nativeWrittenAt && now - self.nativeWrittenAt < 2)) return;
+    NSDictionary *hooks = self.hostHooks ?: @{};
+    NSDictionary *host = @{@"state":self.hostState ?: @"off", @"classes":hooks[@"classes"] ?: @0, @"hooks":hooks[@"hooks"] ?: @0,
+        @"names":hooks[@"names"] ?: @[], @"offers":@(MIN(self.hostOffers,999999)), @"candidates":@(self.hostCandidates.count),
+        @"adopted":@(MIN(self.hostAdopted,999999)), @"confirmed":@(self.hostConfirmed), @"type":self.hostType ?: @""};
+    NSDictionary *packet = @{@"schema":@1, @"bundleID":bundle, @"build":@IK_PLUGIN_BUILD, @"uptime":@(now),
+        @"wall":@(NSDate.date.timeIntervalSince1970), @"infoHook":@(self.infoHooked), @"infoCalls":@(MIN(self.infoCalls,999999)),
+        @"host":host, @"trace":[self.trace copy] ?: @[], @"mb":@(IKFootprintMB()), @"sessions":self.pastSessions ?: @[]};
+    NSURL *file = [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:IKNativeSyncName];
+    if ([packet writeToURL:file atomically:YES]) {
+        self.nativeDirty = NO;
+        self.nativeWrittenAt = now;
+    }
+}
+
+#pragma mark 从播放器内部读取整首歌词（实验）
+
+- (void)setHostState:(NSString *)state {
+    if (_hostState != state && ![_hostState isEqual:state]) self.nativeDirty = YES;
+    _hostState = [state copy];
+}
+
+- (NSURL *)guardFile {
+    return [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"host-model.plist"];
+}
+
+// kills（装着钩子时连续几次播放中被结束）跟着同一个开关编号和插件版本走，换了就清零
+- (void)writeGuard:(NSString *)state epoch:(id)epoch {
+    NSDictionary *old = [NSDictionary dictionaryWithContentsOfURL:self.guardFile];
+    BOOL same = [old[@"epoch"] isEqual:epoch ?: @0] && [old[@"build"] isEqual:@IK_PLUGIN_BUILD];
+    id kills = same && [old[@"kills"] isKindOfClass:NSNumber.class] ? old[@"kills"] : @0;
+    [@{@"state":state, @"build":@IK_PLUGIN_BUILD, @"epoch":epoch ?: @0, @"kills":kills, @"wall":@(NSDate.date.timeIntervalSince1970)}
+        writeToURL:self.guardFile atomically:YES];
+}
+
+#pragma mark 运行记录
+
+- (NSURL *)sessionFile { return [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"session.plist"]; }
+
+// 加载时调用一次（同步）：把上一次运行的记录归档，装着钩子时播放中被结束就给保护记录的 kills 加一，否则清零；再开始这一次的记录
+- (void)beginSession {
+    NSURL *directory = self.file.URLByDeletingLastPathComponent;
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *previous = [NSDictionary dictionaryWithContentsOfURL:self.sessionFile];
+    NSURL *historyFile = [directory URLByAppendingPathComponent:@"sessions.plist"];
+    NSMutableArray *history = [[NSArray arrayWithContentsOfURL:historyFile] mutableCopy] ?: [NSMutableArray array];
+    if ([previous isKindOfClass:NSDictionary.class] && ![previous[@"pid"] isEqual:@(getpid())]) {
+        [history addObject:previous];
+        while (history.count > 5) [history removeObjectAtIndex:0];
+        [history writeToURL:historyFile atomically:YES];
+        NSMutableDictionary *guard = [[NSDictionary dictionaryWithContentsOfURL:self.guardFile] mutableCopy];
+        if (guard) {
+            BOOL killed = IKSessionEndedWhilePlaying(previous) && [previous[@"hooks"] isEqual:@YES];
+            guard[@"kills"] = killed ? @([guard[@"kills"] integerValue] + 1) : @0;
+            [guard writeToURL:self.guardFile atomically:YES];
+        }
+    }
+    self.pastSessions = history;
+    double wall = NSDate.date.timeIntervalSince1970;
+    self.session = [@{@"pid":@(getpid()), @"started":@(wall), @"wall":@(wall), @"lived":@0, @"state":@"launch",
+                      @"rate":@0, @"mb":@(IKFootprintMB()), @"hooks":@NO, @"clean":@NO} mutableCopy];
+    [self.session writeToURL:self.sessionFile atomically:YES];
+    self.sessionWrittenAt = NSProcessInfo.processInfo.systemUptime;
+}
+
+// 有变化（前后台、播放 / 暂停、钩子）时马上写，否则 10 秒一次
+- (void)beatSession:(NSDictionary *)info state:(NSString *)state clean:(BOOL)clean {
+    NSMutableDictionary *s = self.session;
+    if (!s) return;
+    double now = NSProcessInfo.processInfo.systemUptime, wall = NSDate.date.timeIntervalSince1970;
+    BOOL changed = clean;
+    if (state && ![s[@"state"] isEqual:state]) { s[@"state"] = state; changed = YES; }
+    if (info) {
+        id rate = info[MPNowPlayingInfoPropertyPlaybackRate];
+        NSNumber *value = @([rate isKindOfClass:NSNumber.class] && isfinite([rate doubleValue]) ? [rate doubleValue] : 0);
+        if (![s[@"rate"] isEqual:value]) { s[@"rate"] = value; changed = YES; }
+    }
+    NSNumber *hooks = @(self.hostHooks != nil && self.hostEnabled);
+    if (![s[@"hooks"] isEqual:hooks]) { s[@"hooks"] = hooks; changed = YES; }
+    if (!changed && now - self.sessionWrittenAt < 10) return;
+    if (clean) s[@"clean"] = @YES;
+    s[@"wall"] = @(wall);
+    s[@"lived"] = @(round(wall - [s[@"started"] doubleValue]));
+    s[@"mb"] = @(IKFootprintMB());
+    [s writeToURL:self.sessionFile atomically:YES];
+    self.sessionWrittenAt = now;
+    self.nativeDirty = YES;
+}
+
+// 每 5 秒看一次悬浮窗写进来的开关。第一次打开时先写下“正在探测”的保护记录再装钩子；
+// 下次启动发现记录还停在“正在探测”，说明上次没活过观察期，这个功能就此停用，直到用户重新打开开关
+- (void)refreshHostOptions {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (self.optionsCheckedAt && now - self.optionsCheckedAt < 5) return;
+    self.optionsCheckedAt = now;
+    NSURL *directory = self.file.URLByDeletingLastPathComponent;
+    NSDictionary *options = [NSDictionary dictionaryWithContentsOfURL:[directory URLByAppendingPathComponent:@"options.plist"]];
+    BOOL wanted = [options isKindOfClass:NSDictionary.class] && [options[@"hostModel"] isEqual:@YES];
+    if (self.hostHooks) { // 钩子装上就拿不下来，关掉开关后只是不再看送来的对象
+        if ([self.hostState hasPrefix:@"disabled"]) return;
+        self.hostEnabled = wanted;
+        if (!wanted) self.hostState = @"paused";
+        else if ([self.hostState isEqual:@"paused"]) self.hostState = @"armed";
+        return;
+    }
+    if (!wanted) { self.hostState = @"off"; return; }
+    NSDictionary *guard = [NSDictionary dictionaryWithContentsOfURL:[directory URLByAppendingPathComponent:@"host-model.plist"]];
+    id epoch = [options[@"epoch"] isKindOfClass:NSNumber.class] ? options[@"epoch"] : @0;
+    if ([IKHostModelDecision(options, guard, @IK_PLUGIN_BUILD) isEqual:@"disabled"]) {
+        if (![guard[@"state"] isEqual:@"disabled"]) [self writeGuard:@"disabled" epoch:epoch];
+        self.hostState = [guard[@"kills"] integerValue] >= 2 ? @"disabled-kills" : @"disabled";
+        return;
+    }
+    [self writeGuard:@"probing" epoch:epoch];
+    NSDictionary *written = [NSDictionary dictionaryWithContentsOfURL:[directory URLByAppendingPathComponent:@"host-model.plist"]];
+    if (![written[@"state"] isEqual:@"probing"]) { self.hostState = @"unwritable"; return; } // 记不下保护记录就不探测
+    self.hostState = @"probing";
+    self.hostCandidates = [NSMutableArray array];
+    __weak typeof(self) weak = self;
+    self.hostHooks = IKInstallHostLyricHooks(self.hostImagePrefix, ^(id text, NSString *source) { [weak hostOffered:text source:source]; });
+    self.hostEnabled = YES;
+    void (^survived)(void) = ^{
+        typeof(self) me = weak;
+        if (![me.hostState isEqual:@"probing"]) return;
+        [me writeGuard:@"armed" epoch:epoch];
+        me.hostState = @"armed";
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), self.queue, survived);
+    // 正常退到后台、被用户划掉都不算崩溃
+    for (NSString *name in @[@"UIApplicationWillResignActiveNotification", @"UIApplicationWillTerminateNotification"]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            typeof(self) me = weak;
+            if (me.queue) dispatch_async(me.queue, survived);
+        }];
+    }
+}
+
+// 默认只看播放器自己的应用包；测试里换成测试程序所在的目录
+- (NSString *)hostImagePrefix { return NSBundle.mainBundle.bundlePath; }
+
+// 在播放器自己的线程上（刚调完原方法）：只做限流和一次拷贝，解析放到插件自己的低优先级队列。
+// 限流：同一个对象 3 秒内只收一次，10 秒内最多 20 次，排队等解析的最多 2 份
+- (void)hostOffered:(id)text source:(NSString *)source {
+    dispatch_queue_t queue = self.queue;
+    if (!self.hostEnabled || !text || !queue) return;
+    @try {
+        static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+        static void *recent[8];
+        static double recentAt[8], windowStart;
+        static int cursor, windowCount, pending;
+        double now = NSProcessInfo.processInfo.systemUptime;
+        BOOL skip = NO;
+        os_unfair_lock_lock(&lock);
+        for (int i = 0; i < 8; i++) if (recent[i] == (__bridge void *)text && now - recentAt[i] < 3) skip = YES;
+        if (now - windowStart > 10) { windowStart = now; windowCount = 0; }
+        if (!skip && (++windowCount > 20 || pending >= 2)) skip = YES;
+        if (!skip) { recent[cursor] = (__bridge void *)text; recentAt[cursor] = now; cursor = (cursor + 1) % 8; pending++; }
+        os_unfair_lock_unlock(&lock);
+        if (skip) return;
+        id copy = [text copy];
+        dispatch_async(queue, ^{
+            os_unfair_lock_lock(&lock);
+            pending--;
+            os_unfair_lock_unlock(&lock);
+            NSDictionary *candidate = IKHostLyricCandidate(copy);
+            self.hostOffers++;
+            self.nativeDirty = YES;
+            if (!candidate) return;
+            NSMutableDictionary *entry = [candidate mutableCopy];
+            entry[@"uptime"] = @(now);
+            if (IKMetadataSymbol(source)) entry[@"type"] = source;
+            NSUInteger same = [self.hostCandidates indexOfObjectPassingTest:^BOOL(NSDictionary *c, NSUInteger i, BOOL *stop) {
+                return [c[@"payload"] isEqual:candidate[@"payload"]];
+            }];
+            if (same != NSNotFound) [self.hostCandidates removeObjectAtIndex:same];
+            [self.hostCandidates insertObject:entry atIndex:0];
+            while (self.hostCandidates.count > 3) [self.hostCandidates removeLastObject];
+            self.hostRevision++;
+            [self publish];
+        });
+    } @catch (__unused NSException *e) {}
+}
+
+// 给当前这首歌挑一份候选。有车载歌词时必须对得上（候选里有这一句）才用；
+// 没有车载歌词可对照时，只认这首歌开始前 20 秒以内送来的最新一份
+- (void)evaluateHostTimeline:(NSDictionary *)track {
+    if (!self.hostCandidates) return;
+    NSString *session = track[@"playSession"] ?: @"";
+    if (![session isEqual:self.hostSession ?: @""]) {
+        self.hostSession = session;
+        self.hostSessionAt = NSProcessInfo.processInfo.systemUptime;
+        self.hostConfirmed = NO;
+        self.hostMisses = 0;
+        self.hostEvaluated = NSNotFound;
+        if (self.hostLines) { self.hostLines = nil; self.hostChoiceToken++; }
+    }
+    if (!track || !self.hostEnabled) {
+        if (self.hostLines) { self.hostLines = nil; self.hostChoiceToken++; }
+        return;
+    }
+    NSString *car = self.tracker.carLyric ?: @"";
+    if (self.hostEvaluated == self.hostRevision && [car isEqual:self.hostEvaluatedLyric ?: @""]) return;
+    BOOL newLyric = ![car isEqual:self.hostEvaluatedLyric ?: @""];
+    self.hostEvaluated = self.hostRevision;
+    self.hostEvaluatedLyric = car;
+    double duration = [track[@"duration"] doubleValue];
+    NSArray *chosen = nil, *plain = nil;
+    NSString *type = nil, *plainType = nil;
+    BOOL confirmed = NO, plainConfirmed = NO;
+    for (NSDictionary *candidate in self.hostCandidates) {
+        NSArray *lines = IKResolveHostCandidate(candidate, duration);
+        if (!lines) continue;
+        BOOL match = NO;
+        if (car.length) {
+            if (!IKTimelineContainsLyric(lines, car)) continue;
+            match = YES;
+        } else if ([candidate[@"uptime"] doubleValue] < self.hostSessionAt - 20) {
+            break;
+        }
+        // 同一首歌 QQ 音乐会先后经过 LRC 和 QRC 两个解析器（#204 的诊断里两种都读到了）：
+        // 要带每个字时间的那份，岛上才能逐字填色；没有的话退回只有整句时间的
+        if (IKKaraokeLineCount(lines)) { chosen = lines; type = candidate[@"type"]; confirmed = match; break; }
+        if (!plain) { plain = lines; plainType = candidate[@"type"]; plainConfirmed = match; }
+    }
+    if (!chosen && plain) { chosen = plain; type = plainType; confirmed = plainConfirmed; }
+    if (!chosen && car.length && self.hostLines && !self.hostConfirmed) {
+        // 还没核对过的那份对不上刚出现的车载歌词：连着两句都对不上才放弃（车载歌词偶尔会夹一句不在歌词里的提示）
+        if (newLyric) self.hostMisses++;
+        if (self.hostMisses < 2) return;
+    }
+    if (!chosen && self.hostConfirmed) return; // 核对过的不因为某一句对不上就丢
+    if (chosen) self.hostMisses = 0;
+    if (chosen != self.hostLines && ![chosen isEqual:self.hostLines]) {
+        self.hostLines = chosen;
+        self.hostType = chosen ? type : nil;
+        self.hostChoiceToken++;
+        if (chosen) self.hostAdopted++;
+        self.nativeDirty = YES;
+    }
+    if (chosen) self.hostConfirmed = confirmed;
+}
+
 - (void)consumeInfo:(NSDictionary *)info bundle:(NSString *)bundle {
     if (info && ![info isKindOfClass:NSDictionary.class]) {
         [self recordPhase:@"invalid-metadata" bundle:bundle];
         return;
     }
     @try {
+        [self refreshHostOptions];
         if ([self writeInfo:info bundle:bundle]) {
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKLyricsChangedDarwin), NULL, NULL, true);
         }
@@ -293,6 +648,8 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKRecordingChangedDarwin), NULL, NULL, true);
         [self publishClockForBundle:bundle];
         [self recordPhase:info.count ? @"sampling" : @"idle" bundle:bundle];
+        [self beatSession:info state:nil clean:NO];
+        [self writeNativeStatus:bundle];
     } @catch (__unused NSException *exception) {
         [self recordPhase:@"sample-error" bundle:bundle];
     }
@@ -312,7 +669,9 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 
 - (void)start {
     if (self.timer) return;
-    dispatch_queue_t q = dispatch_queue_create("com.islandkit.player.lyrics", DISPATCH_QUEUE_SERIAL);
+    // 低优先级：插件的活不和播放器的解码、界面抢
+    dispatch_queue_t q = dispatch_queue_create("com.islandkit.player.lyrics",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     self.queue = q;
     for (NSNotificationName name in @[AVPlayerItemNewAccessLogEntryNotification, AVPlayerItemTimeJumpedNotification]) {
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
@@ -325,23 +684,49 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
             });
         }];
     }
+    __weak typeof(self) weak = self;
+    self.infoHooked = IKHookNowPlayingInfo(^(id info) { [weak hostPublished:info]; });
+    self.nativeDirty = YES;
+    NSDictionary *states = @{@"UIApplicationDidEnterBackgroundNotification":@"background",
+                             @"UIApplicationWillEnterForegroundNotification":@"foreground",
+                             @"UIApplicationWillTerminateNotification":@"terminated"};
+    for (NSString *name in states) {
+        NSString *state = states[name];
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            typeof(self) me = weak;
+            BOOL clean = [state isEqual:@"terminated"];
+            dispatch_queue_t queue = me.queue;
+            if (!queue) return;
+            // 退出通知之后进程随时会没，等它写完再返回。插件的队列从不同步等主线程，这里不会互相卡住
+            if (clean) dispatch_sync(queue, ^{ [me beatSession:nil state:state clean:YES]; });
+            else dispatch_async(queue, ^{ [me beatSession:nil state:state clean:NO]; });
+        }];
+    }
+    // 接上即时上报以后，播放器一更新就会收到，轮询只是兜底：5 秒一次，少唤醒播放器的主线程
+    uint64_t interval = self.infoHooked ? 5 * NSEC_PER_SEC : NSEC_PER_SEC / 2;
     self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-    dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, NSEC_PER_SEC/2, NSEC_PER_SEC/10);
+    dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, interval, interval / 5);
     dispatch_source_set_event_handler(self.timer, ^{ @autoreleasepool { [self publish]; } });
     dispatch_resume(self.timer);
 }
 @end
 
 __attribute__((constructor)) static void IKStartLyrics(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // 启动记录在加载时就同步写下：以前放在主队列里异步写，播放器启动途中被杀掉或主线程迟迟不空时，
+    // 悬浮窗就读不到任何记录，分不清是“没注入”还是“注入了但没跑到”
+    static IKPlayerLyrics *player;
+    @try {
         NSString *bid = NSBundle.mainBundle.bundleIdentifier;
-        if (bid.length && [bid caseInsensitiveCompare:@IK_PLAYER_BUNDLE] == NSOrderedSame) {
-            static IKPlayerLyrics *player;
-            player = [IKPlayerLyrics new];
-            NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
-            player.file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
-            [player recordPhase:@"loaded" bundle:bid];
-            IKWhenPlayerIsActive(^{ [player start]; });
-        }
+        if (!bid.length || [bid caseInsensitiveCompare:@IK_PLAYER_BUNDLE] != NSOrderedSame) return;
+        player = [IKPlayerLyrics new];
+        NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
+        player.file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
+        [player recordPhase:@"loaded" bundle:bid];
+        [player beginSession];
+    } @catch (__unused NSException *e) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        IKWhenPlayerIsActive(^{ [player start]; });
     });
 }

@@ -32,15 +32,13 @@
 	<true/>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
 	<key>com.apple.springboard.CFUserNotification</key>
 	<true/>
 	<key>com.apple.springboard.accessibility-window-hosting</key>
 	<true/>
 	<key>com.apple.springboard.appbackgroundstyle</key>
-	<true/>
-	<key>com.apple.springboard.disallowControlCenter</key>
-	<true/>
-	<key>com.apple.springboard.disallowNotificationCenter</key>
 	<true/>
 	<key>com.apple.springboard.system-component-layout-monitoring</key>
 	<true/>

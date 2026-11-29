@@ -33,6 +33,11 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 覆盖模式下，开孔下沿在本视图坐标里的位置；文字要放到它下面
 @property (nonatomic) CGFloat cutoutBand;
 @property (nonatomic) BOOL coversCutout;   // YES：盖在开孔上，内容要避让；NO：独立胶囊，自由布局
+// 贴合原生岛（0.6.9）：> 0 表示胶囊现在是“原生岛四周各外扩这么多”的外形（紧凑态、悬挂歌词）。
+// 这时开孔上沿在本视图里的位置就是 fitInset，封面和音柱放进开孔两侧那两小块，圆角和原生岛的圆头同心
+@property (nonatomic) CGFloat fitInset;
+// 点的位置是不是落在录屏小红点附近（放歌同时录屏时，点红点让开去点系统的录屏指示）
+- (BOOL)recordDotHit:(CGPoint)point;
 @property (nonatomic, strong) UIColor *accent;
 @property (nonatomic, readonly) IKCoverView *cover;
 
@@ -53,6 +58,9 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 过长的歌词跟着填色进度向左滚动。title 是歌名，只在双行时显示在歌词上方，不参与歌词的动画。
 // lineDuration <= 0 表示没有时间信息（整行直接高亮）
 - (void)setLyric:(NSString *)lyric title:(NSString *)title
+    lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
+// words：这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。有它时填色按字走，没有时整句匀速
+- (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
 
 // round：YES 时按头像显示成圆形，NO 时按应用图标显示成圆角方形

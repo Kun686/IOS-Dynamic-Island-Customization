@@ -34,6 +34,9 @@ static NSMutableArray<NSString *> *messages;
 #define NSClassFromString(name) FixtureApp.class
 #undef IKDataDir
 #define IKDataDir store
+static NSString *prefsFile;
+#undef IKPrefsPath
+#define IKPrefsPath prefsFile
 #import "../sources/IKMusicCenter.m"
 #undef NSClassFromString
 #define MRKEY(name) CFStringRef kMRMediaRemoteNowPlayingInfo##name = CFSTR(#name)
@@ -62,6 +65,31 @@ static NSDictionary *settingsTarget(void) {
     return result;
 }
 
+// 0.7.1：带每个字时间的时间轴（QQ 音乐的 QRC）经插件文件送到悬浮窗后，当前句里每个字的时间相对句首给出
+static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
+    [center clearPlayerScope];
+    bundle = player;
+    playing = YES;
+    NSString *path = IKPlayerLyricsPath(bundle);
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    // 两句之间空 3.5 秒：短于 2 秒的空档会把上一句（填满的样子）留到下一句开始
+    NSArray *lines = IKParseTimedLyrics(@"[1000,3500]上(1000,1000)句(2000,2500)\n[8000,2000]下(8000,1000)句(9000,1000)", 98);
+    NSDictionary *snapshot = @{@"schema":@2, @"bundleID":bundle, @"active":@YES, @"source":@"hostModel", @"sourceKey":@"Fixture.setLyricContent",
+                               @"externalID":@"karaoke", @"title":@"逐字", @"artist":@"歌手", @"duration":@98, @"lines":lines};
+    check([snapshot writeToFile:path atomically:YES], "deliver a karaoke snapshot");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@2.5};
+    [center refresh];
+    NSArray<NSDictionary *> *words = center.bridgeLyricWords;
+    check([center.bridgeLyric isEqual:@"上句"] && words.count == 2 && fabs([words[0][@"start"] doubleValue]) < 1e-9 &&
+          fabs([words[1][@"start"] doubleValue] - 1.0) < 1e-9 && fabs([words[1][@"end"] doubleValue] - 3.5) < 1e-9 && [words[1][@"location"] isEqual:@1],
+          "the HUD hands each character's time to the island, relative to the line");
+    check([messages containsObject:[NSString stringWithFormat:@"lyrics timeline app=%@ source=hostModel key=Fixture.setLyricContent lines=2 karaoke=1",bundle]],
+          "the log says the timeline has character times");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
+    [center refresh];
+    check(!center.bridgeLyric.length && !center.bridgeLyricWords, "between lines there are no words either");
+}
+
 static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSString *player, NSString *directory) {
     [center clearPlayerScope];
     bundle = player;
@@ -78,7 +106,7 @@ static void testPublishedHandoff(IKMusicCenter *center, NSString *fixtures, NSSt
     event[@"ElapsedTime"] = @2.5;
     [center refresh];
     check([center.bridgeLyric isEqual:@"乙"] && center.bridgeLyricElapsed == 0, "HUD switches at 2.500 seconds");
-    check([messages containsObject:[NSString stringWithFormat:@"lyrics timeline app=%@ source=publishedField key=player.syncedLyrics lines=2",bundle]],
+    check([messages containsObject:[NSString stringWithFormat:@"lyrics timeline app=%@ source=publishedField key=player.syncedLyrics lines=2 karaoke=0",bundle]],
           "HUD records the actual field from the adapter");
 
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithContentsOfFile:source];
@@ -352,6 +380,83 @@ static void testAppIcons(NSString *root) {
     check(![avatars saveImageData:png forBundle:app title:longTitle].saved, "titles above 256 characters are refused");
 }
 
+// 0.6.8：联网匹配默认关；“从播放器内部读取整首歌词”的开关送进播放器容器；诊断和设置页里的原生同步状态
+static void testNativeSync(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
+    [fm removeItemAtPath:prefsFile error:nil];
+    check(!IKNetLyricsEnabledOnDisk(), "network matching is off unless the user turned it on");
+    NSString *qq = @"com.tencent.QQMusic";
+    NSString *path = IKPlayerLyricsPath(qq), *directory = path.stringByDeletingLastPathComponent;
+    NSString *options = [directory stringByAppendingPathComponent:IKPlayerOptionsName];
+    [fm removeItemAtPath:directory error:nil];
+    [@{@"hostLyrics":@YES, @"hostLyricsEpoch":@4} writeToFile:prefsFile atomically:YES];
+    check(!IKSyncPlayerOptions(path) && ![fm fileExistsAtPath:directory], "the plugin directory is never created from outside");
+    [fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    check(IKSyncPlayerOptions(path) && [[NSDictionary dictionaryWithContentsOfFile:options] isEqual:@{@"hostModel":@YES, @"epoch":@4}],
+          "the switch and its epoch reach the player container");
+    check(!IKSyncPlayerOptions(path), "unchanged options are not rewritten");
+    [@{@"hostLyrics":@NO, @"hostLyricsEpoch":@4} writeToFile:prefsFile atomically:YES];
+    check(IKSyncPlayerOptions(path) && [[NSDictionary dictionaryWithContentsOfFile:options][@"hostModel"] isEqual:@NO], "turning it off is delivered too");
+    NSString *other = IKPlayerLyricsPath(@"com.netease.cloudmusic").stringByDeletingLastPathComponent;
+    [fm removeItemAtPath:other error:nil];
+    [fm createDirectoryAtPath:other.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createSymbolicLinkAtPath:other withDestinationPath:directory error:nil];
+    [@{@"hostLyrics":@YES, @"hostLyricsEpoch":@5} writeToFile:prefsFile atomically:YES];
+    check(!IKSyncPlayerOptions([other stringByAppendingPathComponent:@"lyrics.plist"]) &&
+          [[NSDictionary dictionaryWithContentsOfFile:options][@"hostModel"] isEqual:@NO], "a symlinked plugin directory is refused");
+    [fm removeItemAtPath:other error:nil];
+
+    [fm removeItemAtPath:[directory stringByAppendingPathComponent:IKPlaybackLaunchName] error:nil];
+    NSString *report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"com.tencent.QQMusic 插件检查：容器里的 Library/IslandKit 存在"] && [report containsString:@"options.plist"],
+          "a missing launch record says what is and is not there");
+    NSDictionary *native = @{@"schema":@1, @"bundleID":qq, @"build":@"0.6.8", @"infoHook":@YES, @"infoCalls":@12,
+        @"wall":@(NSDate.date.timeIntervalSince1970), @"uptime":@1,
+        @"host":@{@"state":@"armed", @"classes":@3, @"hooks":@2, @"names":@[@"QMLyricView.setLyricInfo:", @"bad name!"], @"offers":@5,
+                  @"candidates":@1, @"adopted":@1, @"confirmed":@YES, @"type":@"QMLyricInfo.sentences"},
+        @"trace":@[@{@"t":@0.5, @"pos":@12.0, @"rate":@1, @"f":@[@1, @2, @0]}, @{@"t":@"x"}]};
+    [native writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"原生同步 插件=0.6.8 即时上报=已接入 次数=12 内部歌词=已启用"] && [report containsString:@"来源=QMLyricInfo.sentences"],
+          "the report carries the native sync state");
+    check([report containsString:@"QMLyricView.setLyricInfo:"] && ![report containsString:@"bad name"] && [report containsString:@"0.50 12.00 x1.0 1,2,0"],
+          "wrapped method names and the field trace are validated before export");
+    NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
+    check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
+          [status[1] hasPrefix:@"网易云音乐：没有检测到插件"], "settings page status per player");
+    check([status[0] containsString:@"这是旧版插件，请换成 0.7.1 的插件"], "an old plugin build is called out");
+    NSMutableDictionary *current = [native mutableCopy];
+    current[@"build"] = @"0.7.0";
+    [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    check([[IKMusicCenter playerPluginStatus][0] containsString:@"才有每个字的时间"], "0.7.0 is asked to upgrade for character times");
+    current[@"build"] = @"0.7.1";
+    [current writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    check(![[IKMusicCenter playerPluginStatus][0] containsString:@"请换成"], "the current plugin build is not called out");
+    [native writeToFile:[directory stringByAppendingPathComponent:IKNativeSyncName] atomically:YES];
+    // 真机 #185：文件在、但系统不让读（这里用去掉读权限来模拟）。不能再说成“没有检测到插件”
+    NSString *nativeFile = [directory stringByAppendingPathComponent:IKNativeSyncName];
+    chmod(nativeFile.fileSystemRepresentation, 0);
+    status = [IKMusicCenter playerPluginStatus];
+    check([status[0] hasPrefix:@"QQ 音乐：插件在运行，但本 App 读不到它写的文件：读取被系统拒绝（"], "unreadable plugin files are reported as such");
+    NSString *launchFile = [directory stringByAppendingPathComponent:IKPlaybackLaunchName];
+    [@{@"bundleID":qq, @"phase":@"sampling", @"version":@"15.2.3", @"wall":@1000} writeToFile:launchFile atomically:YES];
+    chmod(launchFile.fileSystemRepresentation, 0);
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"com.tencent.QQMusic 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
+    chmod(nativeFile.fileSystemRepresentation, 0644);
+    chmod(launchFile.fileSystemRepresentation, 0644);
+    NSString *line = @"11-29 12:00:00 lyrics timeline app=com.tencent.QQMusic source=hostModel key=QMLyricInfo.sentences lines=42\n11-29 12:00:01 record yield reason=tap\n11-29 12:00:02 touch passthrough=1 supported=1\n11-29 12:00:03 free text 不导出\n11-29 12:00:04 record yield reason=dot\n11-29 12:00:05 system island frames: {{126.33, 11.33}, {177.67, 36.67}}\n11-29 12:00:06 windowLevel applied=2147483000 context=1234\n11-29 12:00:07 player files unreadable errno=1\n11-29 12:00:08 lyrics timeline app=com.tencent.QQMusic source=hostModel key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1\n";
+    [line writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"source=hostModel key=QMLyricInfo.sentences lines=42"] && [report containsString:@"record yield reason=tap"] &&
+          [report containsString:@"touch passthrough=1 supported=1"] && ![report containsString:@"不导出"], "new HUD events are exported, free text is not");
+    check([report containsString:@"record yield reason=dot"] && [report containsString:@"system island frames: {{126.33, 11.33}, {177.67, 36.67}}"] &&
+          [report containsString:@"windowLevel applied=2147483000 context=1234"] && [report containsString:@"player files unreadable errno=1"],
+          "island geometry, window level and denied reads are exported");
+    check([report containsString:@"key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1"], "the karaoke flag is exported");
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
     store = [@(argv[1]) stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -491,6 +596,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(!m.hasTrack && !m.reportedLyric && !m.recording, "empty playback clears song");
     testPublishedHandoff(m,@(argv[1]),@"com.tencent.QQMusic",@"qq");
     testPublishedHandoff(m,@(argv[1]),@"com.netease.cloudmusic",@"netease");
+    testKaraokeBridge(m,@"com.tencent.QQMusic");
     testSampleFolder();
     IKLocalAvatar *avatars = [[IKLocalAvatar alloc] initWithDirectory:[NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"avatars"]]];
     NSURL *picture = [NSURL fileURLWithPath:@"Resources/icon.png"];
@@ -520,6 +626,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     chmod(lockedRoot.fileSystemRepresentation, 0755);
     testAvatarFormats(store);
     testAppIcons(store);
+    testNativeSync();
     if (![NSFileManager.defaultManager removeItemAtPath:store error:nil]) return 2;
     printf("HUD and settings: %d checks passed\n",count);
     return 0;

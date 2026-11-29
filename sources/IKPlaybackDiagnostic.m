@@ -108,7 +108,7 @@ static NSString *IKReportLine(NSDictionary *s, NSString *bundle) {
     NSDictionary *result = s[@"result"];
     NSString *evidence = @"observedOnly";
     if ([result isKindOfClass:NSDictionary.class]) {
-        if (![@[@"metadata",@"publishedField",@"sidecar",@"audio",@"timedAudio",@"idle",@"clock",@"unwritten"] containsObject:result[@"source"] ?: @""] ||
+        if (![@[@"metadata",@"publishedField",@"sidecar",@"audio",@"timedAudio",@"hostModel",@"idle",@"clock",@"unwritten"] containsObject:result[@"source"] ?: @""] ||
             ![result[@"lines"] isKindOfClass:NSNumber.class] || [result[@"lines"] integerValue]<0 || [result[@"lines"] integerValue]>4000) return nil;
         NSString *name = IKMetadataSymbol(result[@"key"]) ? result[@"key"] : @"-";
         evidence = [NSString stringWithFormat:@"%@ key=%@ lines=%ld",result[@"source"],name,(long)[result[@"lines"] integerValue]];
@@ -170,4 +170,108 @@ NSString *IKDiagnosticHistory(NSURL *directory, NSString *bundle) {
         [lines addObject:[NSString stringWithFormat:@"%@ %@",when,summary]];
     }
     return lines.count ? [lines componentsJoinedByString:@"\n"] : nil;
+}
+
+#pragma mark 原生同步状态（0.6.8）
+
+static NSDictionary *IKHostStateNames(void) {
+    return @{@"off":@"未开启", @"probing":@"刚装好，观察中", @"armed":@"已启用", @"paused":@"已暂停",
+             @"disabled":@"已自动停用（上次探测时播放器没有正常结束）",
+             @"disabled-kills":@"已自动停用（装着钩子时连续两次在播放中被结束）", @"unwritable":@"保护记录写不进去，未启用"};
+}
+
+// 类名.方法名：字母、数字、下划线、点、冒号、美元符号
+static BOOL IKHookName(id name) {
+    if (![name isKindOfClass:NSString.class] || ![name length] || [name length] > 160) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:$"];
+    return [name rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+static NSInteger IKCount(id value) {
+    return [value isKindOfClass:NSNumber.class] ? MAX(0, MIN([value integerValue], 999999)) : 0;
+}
+
+// 之前一次运行：什么时候开始、活了多久、最后在前台还是后台、在不在播放、内存、钩子开没开、怎么结束的
+static NSString *IKSessionLine(NSDictionary *s) {
+    if (![s isKindOfClass:NSDictionary.class]) return nil;
+    double started = [s[@"started"] isKindOfClass:NSNumber.class] ? [s[@"started"] doubleValue] : 0;
+    double lived = [s[@"lived"] isKindOfClass:NSNumber.class] ? [s[@"lived"] doubleValue] : -1;
+    double rate = [s[@"rate"] isKindOfClass:NSNumber.class] ? [s[@"rate"] doubleValue] : 0;
+    NSInteger mb = [s[@"mb"] isKindOfClass:NSNumber.class] ? [s[@"mb"] integerValue] : -1;
+    if (!isfinite(started) || started <= 0 || started > 1e11 || !isfinite(lived) || lived < 0 || lived > 1e8 || !isfinite(rate)) return nil;
+    NSDictionary *states = @{@"launch":@"启动中", @"foreground":@"前台", @"background":@"后台", @"terminated":@"已退出"};
+    NSString *state = states[s[@"state"] ?: @""] ?: @"未知";
+    NSString *when = [[NSISO8601DateFormatter new] stringFromDate:[NSDate dateWithTimeIntervalSince1970:started]];
+    NSString *end = [s[@"clean"] isEqual:@YES] ? @"收到退出通知（用户划掉或正常退出）"
+        : rate > 0 ? @"没收到退出通知，最后还在播放（播放中被系统结束或崩溃）"
+                   : @"没收到退出通知，最后已暂停（多半是暂停后被系统回收，正常）";
+    return [NSString stringWithFormat:@"  之前的运行：%@ 起 %.1f 分钟，最后在%@、%@，内存 %@，内部歌词钩子=%@，结束=%@",
+            when, lived / 60, state, rate > 0 ? @"播放中" : @"未播放",
+            mb >= 0 && mb < 100000 ? [NSString stringWithFormat:@"%ld MB", (long)mb] : @"未知",
+            [s[@"hooks"] isEqual:@YES] ? @"开" : @"关", end];
+}
+
+static BOOL IKNativePacket(NSDictionary *packet, NSString *bundle) {
+    return [packet isKindOfClass:NSDictionary.class] && [packet[@"schema"] isEqual:@1] &&
+        [packet[@"bundleID"] isKindOfClass:NSString.class] && [packet[@"bundleID"] caseInsensitiveCompare:bundle] == NSOrderedSame &&
+        [packet[@"host"] isKindOfClass:NSDictionary.class];
+}
+
+NSString *IKNativeSyncSummary(NSDictionary *packet, NSString *bundle) {
+    if (!IKNativePacket(packet, bundle)) return nil;
+    NSDictionary *host = packet[@"host"];
+    NSString *state = IKHostStateNames()[host[@"state"] ?: @""] ?: @"未知";
+    NSString *type = IKMetadataSymbol(host[@"type"]) ? host[@"type"] : @"-";
+    NSMutableArray *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"%@ 原生同步 插件=%@ 即时上报=%@ 次数=%ld 内部歌词=%@ 类=%ld 方法=%ld 送检=%ld 候选=%ld 采用=%ld 已核对=%d 来源=%@",
+        bundle, IKPlayerVersion(packet[@"build"]), [packet[@"infoHook"] isEqual:@YES] ? @"已接入" : @"未接入", (long)IKCount(packet[@"infoCalls"]),
+        state, (long)IKCount(host[@"classes"]), (long)IKCount(host[@"hooks"]), (long)IKCount(host[@"offers"]),
+        (long)IKCount(host[@"candidates"]), (long)IKCount(host[@"adopted"]), [host[@"confirmed"] isEqual:@YES], type]];
+    NSMutableArray *names = [NSMutableArray array];
+    NSArray *rawNames = [host[@"names"] isKindOfClass:NSArray.class] ? host[@"names"] : @[];
+    for (id name in rawNames) if (names.count < 16 && IKHookName(name)) [names addObject:name];
+    if (names.count) [lines addObject:[@"  包住的方法: " stringByAppendingString:[names componentsJoinedByString:@", "]]];
+    NSInteger mb = [packet[@"mb"] isKindOfClass:NSNumber.class] ? MIN(MAX([packet[@"mb"] integerValue], -1), 99999) : -1;
+    if (mb >= 0) [lines addObject:[NSString stringWithFormat:@"  播放器此刻内存 %ld MB", (long)mb]];
+    NSArray *sessions = [packet[@"sessions"] isKindOfClass:NSArray.class] ? packet[@"sessions"] : @[];
+    for (NSUInteger i = sessions.count > 5 ? sessions.count - 5 : 0; i < sessions.count; i++) {
+        NSString *line = IKSessionLine(sessions[i]);
+        if (line) [lines addObject:line];
+    }
+    NSArray *trace = [packet[@"trace"] isKindOfClass:NSArray.class] ? packet[@"trace"] : @[];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSUInteger i = trace.count > 24 ? trace.count - 24 : 0; i < trace.count; i++) {
+        NSDictionary *entry = trace[i];
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
+        NSArray *labels = entry[@"f"];
+        if (![labels isKindOfClass:NSArray.class] || labels.count != 3 || ![entry[@"t"] isKindOfClass:NSNumber.class] ||
+            ![entry[@"pos"] isKindOfClass:NSNumber.class]) continue;
+        double t = [entry[@"t"] doubleValue], pos = [entry[@"pos"] doubleValue];
+        double rate = [entry[@"rate"] isKindOfClass:NSNumber.class] ? [entry[@"rate"] doubleValue] : -1;
+        if (!isfinite(t) || !isfinite(pos) || !isfinite(rate) || t < 0 || t > 1e7 || pos < -1 || pos > 1e6) continue;
+        [rows addObject:[NSString stringWithFormat:@"  %.2f %.2f x%.1f %ld,%ld,%ld", t, pos, rate,
+            (long)IKCount(labels[0]), (long)IKCount(labels[1]), (long)IKCount(labels[2])]];
+    }
+    if (rows.count) {
+        [lines addObject:@"  显示字段变化（秒 进度 速率 标题#,歌手#,专辑#；同一个编号是同一段文字，0 是空）:"];
+        [lines addObjectsFromArray:rows];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+NSString *IKNativeSyncBrief(NSDictionary *packet, NSString *bundle, double wall) {
+    if (!IKNativePacket(packet, bundle) || ![packet[@"infoHook"] isEqual:@YES]) return nil;
+    NSDictionary *host = packet[@"host"];
+    double age = [packet[@"wall"] isKindOfClass:NSNumber.class] ? wall - [packet[@"wall"] doubleValue] : -1;
+    NSString *when = age >= 0 && age < 90 ? @"刚刚" : age >= 0 && age < 86400 ? [NSString stringWithFormat:@"%ld 分钟前", (long)(age / 60) + 1] : @"较早";
+    NSString *state = IKHostStateNames()[host[@"state"] ?: @""] ?: @"未知";
+    NSString *found = IKCount(host[@"adopted"]) > 0 ? @"，已读到整首歌词" : @"";
+    NSArray *sessions = [packet[@"sessions"] isKindOfClass:NSArray.class] ? packet[@"sessions"] : @[];
+    NSDictionary *last = sessions.lastObject;
+    BOOL killed = [last isKindOfClass:NSDictionary.class] && ![last[@"clean"] isEqual:@YES] &&
+        [last[@"rate"] isKindOfClass:NSNumber.class] && [last[@"rate"] doubleValue] > 0;
+    return [NSString stringWithFormat:@"插件 %@ 已接入即时上报（最后上报：%@）；内部歌词：%@%@%@",
+            IKPlayerVersion(packet[@"build"]), when, state, found,
+            killed ? @"。上一次播放器是在播放中被结束的，详情见导出的诊断" : @""];
 }

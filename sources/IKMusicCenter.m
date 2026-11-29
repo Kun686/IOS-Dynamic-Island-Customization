@@ -1,3 +1,6 @@
+#import <fcntl.h>
+#import <errno.h>
+#import <unistd.h>
 #import "IKMusicCenter.h"
 #import "MediaRemote.h"
 #import "IKPlaybackDiagnostic.h"
@@ -81,10 +84,28 @@ static BOOL IKNetLyricsEnabled(void) {
     return [IKPrefs respondsToSelector:@selector(shared)] && [IKPrefs shared].netLyrics;
 }
 
-// 设置 App 里的 IKPrefs 不跟着开关刷新，直接读配置文件；没写过这个键就是默认的打开
+// 设置 App 里的 IKPrefs 不跟着开关刷新，直接读配置文件；没写过这个键就是默认的关闭（0.6.8 起）
 static BOOL IKNetLyricsEnabledOnDisk(void) {
     id value = [NSDictionary dictionaryWithContentsOfFile:IKPrefsPath][@"netLyrics"];
-    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : NO;
+}
+
+// “从播放器内部读取整首歌词”（实验功能）的开关要让播放器里的插件看到：写进它容器里我们自己的目录。
+// 这个目录由插件创建；不存在说明插件还没加载过，这里不替它建（悬浮进程是 root，建出来的目录插件写不进去）。
+// 是符号链接的也不写。返回这次有没有写
+static BOOL IKSyncPlayerOptions(NSString *playerPath) {
+    if (!playerPath.length) return NO;
+    NSString *directory = playerPath.stringByDeletingLastPathComponent;
+    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:directory error:nil];
+    if (![attributes[NSFileType] isEqual:NSFileTypeDirectory]) return NO;
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:IKPrefsPath];
+    BOOL on = [prefs[@"hostLyrics"] isKindOfClass:NSNumber.class] && [prefs[@"hostLyrics"] boolValue];
+    NSInteger epoch = [prefs[@"hostLyricsEpoch"] isKindOfClass:NSNumber.class] ? [prefs[@"hostLyricsEpoch"] integerValue] : 0;
+    NSDictionary *wanted = @{@"hostModel":@(on), @"epoch":@(epoch)};
+    NSString *file = [directory stringByAppendingPathComponent:IKPlayerOptionsName];
+    NSDictionary *current = [NSDictionary dictionaryWithContentsOfFile:file];
+    if ([current isEqual:wanted] || (!current && !on)) return NO; // 没变；从没开过的也不用写
+    return [wanted writeToFile:file atomically:YES];
 }
 
 static BOOL IKNetProviderName(id value) {
@@ -166,12 +187,14 @@ static BOOL IKWriteNetTimeline(NSString *bid, NSDictionary *track, IKNetLyricsRe
 @property(nonatomic, copy) NSString *playerLine, *loggedSession, *lastDiagnostic;
 @property(nonatomic) double playerLineExpiry;
 @property(nonatomic) NSInteger loggedField;
+@property(nonatomic) int loggedReadErrno;
 @property(nonatomic, strong) UIImage *artwork;
 @property(nonatomic, strong) NSData *artworkData;
 @property(nonatomic) BOOL isPlaying, lyricsBridgeActive, singleCue;
 @property(nonatomic) double systemDiscontinuity;
 @property(nonatomic) double duration, bridgeLyricElapsed, bridgeLyricDuration;
 @property(nonatomic, copy) NSString *bridgeLyric, *bridgeNextLyric, *bridgeTitle;
+@property(nonatomic, copy) NSArray<NSDictionary *> *bridgeLyricWords;
 @property(nonatomic, strong) IKPlaybackClock *clock;
 @property(nonatomic, copy) NSArray *bridgeLines, *loadedKey;
 @property(nonatomic, copy) NSDictionary *loadedTrack;
@@ -217,6 +240,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     dispatch_async(dispatch_get_main_queue(), ^{
         dispatch_async(dispatch_get_main_queue(), ^{
             IKMusicCenter *m = [IKMusicCenter shared];
+            IKSyncPlayerOptions(m.playerPath);
             if ([m refreshLyricsBridge])
                 [[NSNotificationCenter defaultCenter] postNotificationName:IKMusicDidChangeNotification object:m];
         });
@@ -282,6 +306,20 @@ static id IKFileStamp(NSString *path) {
     return @[path, attrs[NSFileSystemFileNumber], attrs[NSFileModificationDate], attrs[NSFileSize]];
 }
 
+// 文件读不读得到。返回 0 = 读得到；否则是 errno（ENOENT = 不存在）。
+// 真机上出现过“文件在（stat 成功）但打不开（EPERM）”：没有读取应用数据容器的权限时，系统拒绝访问其它应用的容器
+static int IKReadErrno(NSString *path) {
+    if (!path.length) return ENOENT;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+    if (fd >= 0) { close(fd); return 0; }
+    return errno ?: EIO;
+}
+
+static NSString *IKReadDenied(NSString *path) {
+    int code = IKReadErrno(path);
+    return code && code != ENOENT ? [NSString stringWithFormat:@"读取被系统拒绝（%s）", strerror(code)] : nil;
+}
+
 static NSDictionary *IKSnapshot(NSString *path) {
     NSData *d = path ? IKReadLyricFile([NSURL fileURLWithPath:path]) : nil;
     id value = d ? [NSPropertyListSerialization propertyListWithData:d options:NSPropertyListImmutable format:nil error:nil] : nil;
@@ -290,6 +328,13 @@ static NSDictionary *IKSnapshot(NSString *path) {
 
 - (void)logPlayerDiagnostic {
     if (!IKSupportedPlayer(self.mediaApplicationID)) return;
+    // 插件每隔几秒发一次诊断通知：借这个时机把开关补送过去（插件的目录可能是在悬浮窗认出播放器之后才建出来的）
+    IKSyncPlayerOptions(self.playerPath);
+    // 插件的文件在却读不到：记一行，导出诊断时能看到是悬浮进程这边被系统拦了
+    int denied = IKReadErrno(IKAdjacentFile(self.playerPath,IKPlaybackLaunchName));
+    if (denied && denied != ENOENT && denied != self.loggedReadErrno)
+        [IKPrefs log:[NSString stringWithFormat:@"player files unreadable errno=%d", denied]];
+    self.loggedReadErrno = denied;
     NSDictionary *packet = IKSnapshot(IKAdjacentFile(self.playerPath,IKPlaybackDiagnosticsName));
     NSString *summary = IKDiagnosticSummary(packet,self.mediaApplicationID,NSProcessInfo.processInfo.systemUptime,
                                             NSDate.date.timeIntervalSince1970);
@@ -443,8 +488,8 @@ static NSDictionary *IKSnapshot(NSString *path) {
             self.singleCue = [chosen[@"single"] boolValue];
             self.bridgeSource = chosen[@"kind"];
             if ([chosen[@"kind"] isEqual:@"net"]) self.bridgePacket = chosen[@"packet"];
-            [IKPrefs log:[NSString stringWithFormat:@"lyrics timeline app=%@ source=%@%@ lines=%lu",
-                          bid, chosen[@"source"], chosen[@"field"], (unsigned long)rows.count]];
+            [IKPrefs log:[NSString stringWithFormat:@"lyrics timeline app=%@ source=%@%@ lines=%lu karaoke=%d",
+                          bid, chosen[@"source"], chosen[@"field"], (unsigned long)rows.count, IKKaraokeLineCount(rows) > 0]];
         }
     }
     self.lyricsBridgeActive = self.bridgeLines.count > 0;
@@ -547,8 +592,14 @@ static NSDictionary *IKSnapshot(NSString *path) {
         [NSNotificationCenter.defaultCenter postNotificationName:IKMusicDidChangeNotification object:self];
 }
 
+// 歌词用的播放位置：推算出的进度加上用户设的“时间微调”（进度环不加）。单测宿主的 IKPrefs 只桩了 +log:
+- (double)lyricPosition {
+    double shift = [IKPrefs respondsToSelector:@selector(shared)] ? [IKPrefs shared].lyricShift : 0;
+    return [self currentElapsed] + (isfinite(shift) ? MAX(-2, MIN(2, shift)) : 0);
+}
+
 - (void)advanceLyricsBridge {
-    double pos = [self currentElapsed];
+    double pos = [self lyricPosition];
     NSUInteger index = IKCurrentLyricIndex(self.bridgeLines, pos);
     NSDictionary *line = index == NSNotFound ? nil : self.bridgeLines[index];
     if (self.singleCue) self.lyricsBridgeActive = line != nil;
@@ -556,6 +607,13 @@ static NSDictionary *IKSnapshot(NSString *path) {
     double start = [line[@"start"] doubleValue];
     self.bridgeLyricDuration = line ? [line[@"end"] doubleValue]-start : 0;
     self.bridgeLyricElapsed = MIN(self.bridgeLyricDuration, MAX(0,pos-start));
+    NSMutableArray *words = nil;
+    for (NSDictionary *w in line[@"words"]) {
+        if (!words) words = [NSMutableArray array];
+        [words addObject:@{@"start":@([w[@"start"] doubleValue]-start), @"end":@([w[@"end"] doubleValue]-start),
+                           @"location":w[@"location"], @"length":w[@"length"]}];
+    }
+    self.bridgeLyricWords = words;
     NSUInteger next = IKNextLyricIndex(self.bridgeLines, pos);
     self.bridgeNextLyric = next < self.bridgeLines.count ? self.bridgeLines[next][@"text"] : nil;
 }
@@ -564,7 +622,7 @@ static NSDictionary *IKSnapshot(NSString *path) {
     [self.boundary invalidate];
     self.boundary = nil;
     if (!self.bridgeLines.count || self.playbackSpeed <= 0) return;
-    double pos = [self currentElapsed];
+    double pos = [self lyricPosition];
     NSUInteger i = IKCurrentLyricIndex(self.bridgeLines, pos), next = IKNextLyricIndex(self.bridgeLines, pos);
     double boundary;
     if (i != NSNotFound) boundary = [self.bridgeLines[i][@"displayEnd"] doubleValue];
@@ -664,7 +722,10 @@ static NSDictionary *IKSnapshot(NSString *path) {
         if (switched) [self clearPlayerScope];
         BOOL newScope = switched || ![(self.mediaApplicationID ?: @"") isEqual:(bid ?: @"")];
         self.mediaApplicationID = [bid isKindOfClass:NSString.class] ? bid : nil;
-        if (newScope || !self.playerPath) self.playerPath = IKPlayerLyricsPath(self.mediaApplicationID);
+        if (newScope || !self.playerPath) {
+            self.playerPath = IKPlayerLyricsPath(self.mediaApplicationID);
+            IKSyncPlayerOptions(self.playerPath);
+        }
         if (info && newScope) [self applyInfo:info playing:playing ? playing.boolValue : self.isPlaying];
     });
     MRMediaRemoteGetNowPlayingApplicationIsPlaying(main, ^(Boolean value) {
@@ -748,6 +809,39 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
     });
 }
 
+// 读不到插件的启动记录时，说明白是哪一步断的：插件的目录在不在、里面有哪些我们自己的文件、
+// 播放器的应用包里有没有 IslandKit 的 dylib（TrollFools 注入时会把它拷进去）。只列我们自己起的文件名
+static NSString *IKPluginPresence(NSString *bid, NSString *playerPath) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *directory = playerPath.stringByDeletingLastPathComponent;
+    NSArray *known = @[@"lyrics.plist", @"recording.plist", @"clock.plist", IKPlaybackLaunchName, IKPlaybackDiagnosticsName,
+                       IKPlaybackHistoryName, IKNativeSyncName, IKPlayerOptionsName, @"host-model.plist"];
+    NSMutableArray *present = [NSMutableArray array];
+    BOOL isDirectory = NO, exists = [fm fileExistsAtPath:directory isDirectory:&isDirectory] && isDirectory;
+    for (NSString *name in known)
+        if (exists && [fm fileExistsAtPath:[directory stringByAppendingPathComponent:name]]) [present addObject:name];
+    NSString *injected = @"没查到应用包";
+    @try {
+        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+        SEL makeProxy = NSSelectorFromString(@"applicationProxyForIdentifier:"), bundleURL = NSSelectorFromString(@"bundleURL");
+        id proxy = [proxyClass respondsToSelector:makeProxy] ? ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, makeProxy, bid) : nil;
+        NSURL *bundle = [proxy respondsToSelector:bundleURL] ? ((id (*)(id, SEL))objc_msgSend)(proxy, bundleURL) : nil;
+        if ([bundle isKindOfClass:NSURL.class] && bundle.isFileURL) {
+            NSUInteger found = 0;
+            for (NSString *sub in @[@"", @"Frameworks"]) {
+                NSString *folder = [bundle.path stringByAppendingPathComponent:sub];
+                for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil] ?: @[])
+                    if ([name hasPrefix:@"IslandKit-"] && [name.pathExtension isEqual:@"dylib"]) found++;
+            }
+            injected = found ? [NSString stringWithFormat:@"找到 %lu 个 IslandKit dylib", (unsigned long)found]
+                             : @"没有找到 IslandKit 的 dylib（多半是还没注入，或播放器更新后注入被清掉了）";
+        }
+    } @catch (__unused NSException *e) {}
+    return [NSString stringWithFormat:@"%@ 插件检查：容器里的 Library/IslandKit %@%@；应用包里%@", bid,
+            exists ? @"存在" : @"不存在（插件从没在这个播放器里跑起来过）",
+            present.count ? [NSString stringWithFormat:@"，有 %@", [present componentsJoinedByString:@"、"]] : @"", injected];
+}
+
 static NSString *IKSelectedShapePath(NSString *bundle) {
     if (!IKSupportedPlayer(bundle)) return nil;
     NSString *name = [NSString stringWithFormat:@"selected-lyric-%@.plist",bundle.lowercaseString];
@@ -763,7 +857,8 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
         NSDictionary *phases = @{@"loaded":@"已加载，等待播放器前台及首次采样", @"idle":@"采样成功，暂未播放",
             @"sampling":@"收到播放信息", @"read-error":@"读取播放信息异常", @"sample-error":@"处理播放样本异常",
             @"invalid-metadata":@"播放器返回了不支持的元数据类型"};
-        NSString *phase = [launch[@"bundleID"] isEqual:bid] && [launch[@"phase"] isKindOfClass:NSString.class] ? phases[launch[@"phase"]] : nil;
+        BOOL sameApp = [launch[@"bundleID"] isKindOfClass:NSString.class] && [launch[@"bundleID"] caseInsensitiveCompare:bid] == NSOrderedSame;
+        NSString *phase = sameApp && [launch[@"phase"] isKindOfClass:NSString.class] ? phases[launch[@"phase"]] : nil;
         NSString *when = @"";
         double stamp = [launch[@"wall"] isKindOfClass:NSNumber.class] ? [launch[@"wall"] doubleValue] : 0;
         if (phase && isfinite(stamp) && stamp > 0 && stamp < 1e11) {
@@ -771,26 +866,63 @@ static NSString *IKSelectedShapePath(NSString *bundle) {
             when = [@" " stringByAppendingString:[[NSISO8601DateFormatter new] stringFromDate:date]];
         }
         NSString *version = phase ? [@" 播放器版本=" stringByAppendingString:IKPlayerVersion(launch[@"version"])] : @"";
+        NSString *denied = path ? IKReadDenied(IKAdjacentFile(path,IKPlaybackLaunchName)) : nil;
+        NSString *missing = denied ? [@"启动记录存在，但" stringByAppendingString:denied] : @"未读到启动记录";
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
-            bid, phase ?: (path ? @"未读到启动记录" : @"播放器容器不可用"), when, version]];
+            bid, phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
         NSString *history = path ? IKDiagnosticHistory([NSURL fileURLWithPath:path.stringByDeletingLastPathComponent],bid) : nil;
         if (!history) history = IKDiagnosticSummary(IKSnapshot(IKAdjacentFile(path,IKPlaybackDiagnosticsName)),bid,
                                                    NSProcessInfo.processInfo.systemUptime,NSDate.date.timeIntervalSince1970);
         [parts addObject:history ?: @"未读到可用的播放器采样。"];
+        if (path && !phase) [parts addObject:IKPluginPresence(bid, path)];
+        NSString *native = IKNativeSyncSummary(IKSnapshot(IKAdjacentFile(path,IKNativeSyncName)),bid);
+        if (native) [parts addObject:native];
         NSString *file = IKFileShapeSummary(IKSnapshot(IKSelectedShapePath(bid)));
         if (file) [parts addObject:[NSString stringWithFormat:@"%@ selected/%@",bid,file]];
     }
     // Older HUDs already recorded these events. Export only known fields, never free-form log lines.
     NSURL *url = [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"island.log"]];
     NSString *log = [[NSString alloc] initWithData:IKReadLyricFile(url) ?: [NSData data] encoding:NSUTF8StringEncoding];
-    NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]|lyric field=[0-3]|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d))$";
+    NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]|lyric field=[0-3]|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}|system island monitor: (?:started|class unavailable, using worst-case widths)|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d))$";
     NSRegularExpression *events = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
     NSArray *matches = log ? [events matchesInString:log options:0 range:NSMakeRange(0,log.length)] : nil;
     [parts addObject:matches.count ? @"悬浮窗最近的播放与切换记录" : @"悬浮窗尚无可导出的播放或切换记录。"];
-    for (NSUInteger i = matches.count > 24 ? matches.count - 24 : 0; i < matches.count; i++) {
+    for (NSUInteger i = matches.count > 40 ? matches.count - 40 : 0; i < matches.count; i++) {
         [parts addObject:[log substringWithRange:[matches[i] range]]];
     }
     return [parts componentsJoinedByString:@"\n"];
+}
+
+// 设置页“歌词来源”里显示的插件状态：每个播放器一行
++ (NSArray<NSString *> *)playerPluginStatus {
+    NSMutableArray *lines = [NSMutableArray array];
+    NSDictionary *names = @{@"com.tencent.QQMusic":@"QQ 音乐", @"com.netease.cloudmusic":@"网易云音乐"};
+    double wall = NSDate.date.timeIntervalSince1970;
+    for (NSString *bid in @[@"com.tencent.QQMusic", @"com.netease.cloudmusic"]) {
+        NSString *path = IKPlayerLyricsPath(bid);
+        if (!path) continue; // 没装这个播放器
+        NSDictionary *native = IKSnapshot(IKAdjacentFile(path,IKNativeSyncName));
+        NSString *brief = IKNativeSyncBrief(native, bid, wall);
+        // 0.6.8 的“内部歌词”会包住播放器里每句、每帧都调用的方法，真机上（#191）播放器之后在后台被结束，0.7.0 改了
+        NSString *build = IKPlayerVersion(native[@"build"]);
+        if (brief && ![build isEqual:@"?"]) {
+            if ([build compare:@"0.7.0" options:NSNumericSearch] == NSOrderedAscending)
+                brief = [brief stringByAppendingString:@"。这是旧版插件，请换成 0.7.1 的插件（旧版的内部歌词可能让播放器在后台被结束）"];
+            else if ([build compare:@"0.7.1" options:NSNumericSearch] == NSOrderedAscending)
+                brief = [brief stringByAppendingString:@"。请换成 0.7.1 的插件，才有每个字的时间（逐字填色）"];
+        }
+        if (!brief) {
+            NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
+            NSString *denied = IKReadDenied(IKAdjacentFile(path,IKNativeSyncName)) ?: IKReadDenied(IKAdjacentFile(path,IKPlaybackLaunchName));
+            if (denied)
+                brief = [NSString stringWithFormat:@"插件在运行，但本 App 读不到它写的文件：%@。请确认装的是 0.6.9 或更新的安装包（带读取应用数据容器的权限）", denied];
+            else brief = [launch[@"phase"] isKindOfClass:NSString.class]
+                ? @"检测到旧版插件（没有即时上报），请换成 0.7.1 的插件后重新打开播放器"
+                : @"没有检测到插件";
+        }
+        [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];
+    }
+    return lines;
 }
 
 // The settings file picker supplies the root. Only shapes leave this method.

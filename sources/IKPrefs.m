@@ -1,3 +1,5 @@
+#import <sys/stat.h>
+#import <unistd.h>
 #import "IKPrefs.h"
 
 static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
@@ -22,6 +24,22 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
         [s reload];
     });
     return s;
+}
+
++ (BOOL)writeValue:(id)value forKey:(NSString *)key {
+    if (!value || !key.length) return NO;
+    NSString *path = IKPrefsPath;
+    NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if ([d[key] isEqual:value]) return YES;
+    d[key] = value;
+    struct stat before;
+    BOOL had = lstat(path.fileSystemRepresentation, &before) == 0 && S_ISREG(before.st_mode);
+    if (![d writeToFile:path atomically:YES]) return NO;
+    // 不是 root 时 lchown 会失败，那时文件本来就是自己的，不用管
+    lchown(path.fileSystemRepresentation, had ? before.st_uid : 501, had ? before.st_gid : 501);
+    chmod(path.fileSystemRepresentation, had ? (before.st_mode & 0777) : 0644);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR(IKPrefsHUDChangedDarwin), NULL, NULL, true);
+    return YES;
 }
 
 + (void)log:(NSString *)message {
@@ -134,6 +152,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.musicStyle     = style >= 0 && style <= 2 ? style : 0;
     self.defaultCompact = (self.musicStyle == 1);
     self.recordIndicator = b(@"recordIndicator", YES);
+    self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);
     self.glowBorder     = b(@"glowBorder", NO);
@@ -175,6 +194,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.ringColor      = IKColorFromHex(d[@"ringColor"], lime);
     self.lyricEffect    = (NSInteger)n(@"lyricEffect", 1);
     self.lyricFontSize  = MIN(18, MAX(13, n(@"lyricFontSize", 16)));
+    self.lyricShift     = clamp(n(@"lyricShift", 0), -2, 2);
 }
 
 @end

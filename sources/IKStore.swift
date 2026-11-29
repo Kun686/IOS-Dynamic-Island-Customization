@@ -17,6 +17,7 @@ struct Settings {
     var progressRing = true
     var lyricEffect = 1        // 0 无 / 1 逐行填色 / 2 淡入
     var lyricFontSize = 16.0
+    var lyricShift = 0.0       // 歌词时间微调（秒）：正数让歌词提前，−2…2
     var lyricColorMode = 0     // 0 强调色 / 1 跟随封面 / 2 自定义
     var titleColorMode = 3     // 同上，另有 3 默认白色
     var ringColorMode = 1
@@ -29,8 +30,11 @@ struct Settings {
     var lyricOffsetY = 0.0     // 自定义：上下偏移，正数向下
     var defaultMusicView = 0   // 0 歌词态 / 1 紧凑态 / 2 悬挂歌词
     var recordIndicator = true // 录屏时在岛上提示
+    var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
     var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
+    var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
+    var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
     var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
     var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
     var glowBacklight = false  // 呼吸背光：胶囊下方一团模糊的同色光，一呼一吸
@@ -60,9 +64,12 @@ struct Settings {
         lyricOffsetY = max(-12, min(12, d["lyricOffsetY"] as? Double ?? lyricOffsetY))
         if let style = d["defaultMusicView"] as? Int, (0...2).contains(style) { defaultMusicView = style }
         recordIndicator = d["recordIndicator"] as? Bool ?? recordIndicator
+        fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
         wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
+        hostLyrics = d["hostLyrics"] as? Bool ?? hostLyrics
+        hostLyricsEpoch = d["hostLyricsEpoch"] as? Int ?? hostLyricsEpoch
         glowBorder = d["glowBorder"] as? Bool ?? glowBorder
         glowBacklight = d["glowBacklight"] as? Bool ?? glowBacklight
         if let preset = d["glowPreset"] as? Int, IKGlowPreset.all.indices.contains(preset) { glowPreset = preset }
@@ -76,6 +83,7 @@ struct Settings {
         progressRing = d["progressRing"] as? Bool ?? progressRing
         lyricEffect = d["lyricEffect"] as? Int ?? lyricEffect
         lyricFontSize = d["lyricFontSize"] as? Double ?? lyricFontSize
+        lyricShift = max(-2, min(2, d["lyricShift"] as? Double ?? lyricShift))
         lyricColorMode = d["lyricColorMode"] as? Int ?? lyricColorMode
         titleColorMode = d["titleColorMode"] as? Int ?? titleColorMode
         ringColorMode = d["ringColorMode"] as? Int ?? ringColorMode
@@ -99,7 +107,7 @@ struct Settings {
             "transitionStyle": transitionStyle, "windowLevelBoost": windowLevelBoost,
             "spinSeconds": spinSeconds, "notifDuration": notifDuration,
             "notifApps": notifApps, "accent": accent, "placement": placement, "progressRing": progressRing,
-            "lyricEffect": lyricEffect, "lyricFontSize": lyricFontSize,
+            "lyricEffect": lyricEffect, "lyricFontSize": lyricFontSize, "lyricShift": lyricShift,
             "lyricColorMode": lyricColorMode, "ringColorMode": ringColorMode,
             "lyricColor": lyricColor, "ringColor": ringColor,
             "titleColorMode": titleColorMode, "titleColor": titleColor, "songTitleColor": titleColor,
@@ -110,6 +118,8 @@ struct Settings {
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight,
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
+            "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,
+            "fitSystemIsland": fitSystemIsland,
         ]
     }
 
@@ -156,6 +166,8 @@ final class Store: ObservableObject {
     static let path = "/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
     static let darwinName = "com.islandkit.prefs/changed"
     static let demoDarwinName = "com.islandkit.demo/transition"
+    // 悬浮进程自己改了配置（点按岛切换播放样式后写回“默认播放样式”）时发这个通知
+    static let hudDarwinName = "com.islandkit.prefs/hud-changed"
 
     @Published var s = Settings() {
         didSet { save() }
@@ -182,6 +194,24 @@ final class Store: ObservableObject {
             s.netLyrics = false
             s.netLyricsDefaultOffApplied = true
             save()
+        }
+        // Store 和 App 同寿命，不需要注销
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer = observer else { return }
+                let store = Unmanaged<Store>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { store.reloadHUDKeys() }
+            },
+            Store.hudDarwinName as CFString, nil, .deliverImmediately)
+    }
+
+    // 把悬浮进程会改的键从配置文件读回来（现在只有“默认播放样式”：在岛上点按 / 长按切换后，设置里的选中项跟着变）。
+    // 只读这几个键，不整份覆盖：其余的值以设置界面里正在编辑的为准。App 回到前台时也调一次，后台期间的通知可能收不到
+    func reloadHUDKeys() {
+        guard let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any] else { return }
+        if let style = d["defaultMusicView"] as? Int, (0...2).contains(style), style != s.defaultMusicView {
+            s.defaultMusicView = style
         }
     }
 

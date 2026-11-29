@@ -341,6 +341,81 @@ int main(void) { @autoreleasepool {
     check([row1.layer animationForKey:@"notificationEntrance"] && [row2.layer animationForKey:@"notificationEntranceFade"] &&
           [row2.layer animationForKey:@"notificationEntrance"].beginTime > [row1.layer animationForKey:@"notificationEntrance"].beginTime,
           "notification text slides in staggered");
+    // ---- 贴合原生岛（0.6.9）：原生岛 177.67 × 36.67，胶囊四周各外扩 4.5，开孔上沿在 4.5、下沿在 41.17 ----
+    CGFloat fitW = 177.67 + 9, fitBand = 4.5 + 36.67, fitSide = (fitW - 126) / 2;
+    IKIslandView *f = [[IKIslandView alloc] initWithFrame:CGRectMake(0, 0, fitW, 36.67 + 9)];
+    f.coversCutout = YES;
+    f.cutoutWidth = 126;
+    f.fitInset = 4.5;
+    f.cutoutBand = fitBand;
+    f.state = IKStateMusicCompact;
+    [f layoutIfNeeded];
+    UIView *fBars = [f valueForKey:@"barsView"], *fRing = [f valueForKey:@"ringHolder"], *fRow = [f valueForKey:@"row1"], *fDot = [f valueForKey:@"recordDot"];
+    check(!f.cover.hidden && !fBars.hidden, "fitted compact still shows cover and bars in the narrow sides");
+    check(CGRectGetMinX(f.cover.frame) >= 3 && CGRectGetMaxX(f.cover.frame) <= fitSide - 3 &&
+          CGRectGetMinX(fBars.frame) >= fitW - fitSide + 3 && CGRectGetMaxX(fBars.frame) <= fitW - 3,
+          "fitted cover and bars stay out of the cutout and off the rim");
+    check(near(CGRectGetMidY(f.cover.frame), (36.67 + 9) / 2, 0.01) && near(CGRectGetMidY(fBars.frame), (36.67 + 9) / 2, 0.01) &&
+          near(f.layer.cornerRadius, (36.67 + 9) / 2, 0.01), "fitted compact is a pill centred on the native row");
+    check(!fRing.hidden, "fitted keeps the progress ring while the glow border is off");
+    f.glowBorder = YES;
+    [f setNeedsLayout];
+    [f layoutIfNeeded];
+    check(fRing.hidden, "fitted with the glow border hides the progress ring that would sit on the native outline");
+    f.glowBorder = NO;
+    f.frame = CGRectMake(0, 0, fitW, fitBand + 22);
+    f.state = IKStateLyricHang;
+    f.lyricLines = 1;
+    [f setLyric:@"贴合时的一行歌词" title:@"歌名" lineDuration:8 elapsed:1 playing:NO];
+    [f layoutIfNeeded];
+    check(!fRow.hidden && CGRectGetMinY(fRow.frame) >= fitBand + 2.9 && CGRectGetMaxY(fRow.frame) <= f.bounds.size.height - 2 &&
+          near(CGRectGetMidX(fRow.frame), fitW / 2, 0.01), "fitted hang puts the lyric below the native outline, centred");
+    check(near(CGRectGetMidY(f.cover.frame), (4.5 + fitBand) / 2, 0.01) && CGRectGetMaxY(f.cover.frame) <= fitBand - 3 &&
+          near(f.layer.cornerRadius, (fitBand + 4.5) / 2, 0.01), "fitted hang keeps cover on the native row and corners concentric with it");
+    f.recording = YES;
+    [f layoutIfNeeded];
+    check(fBars.hidden && !fDot.hidden && near(CGRectGetMidX(fDot.frame), CGRectGetMidX(fBars.frame), 0.01) &&
+          [f recordDotHit:CGPointMake(CGRectGetMidX(fDot.frame) + 10, CGRectGetMidY(fDot.frame))] && ![f recordDotHit:CGPointMake(14, 60)],
+          "fitted while recording: the red dot replaces the bars and can be hit");
+    f.recording = NO;
+    check(![f recordDotHit:CGPointMake(CGRectGetMidX(fDot.frame), CGRectGetMidY(fDot.frame))], "no dot target when not recording");
+    f.fitInset = 0;
+    f.cutoutBand = 38.17;
+    f.state = IKStateMusicCompact;
+    f.frame = CGRectMake(0, 0, 260, 39.67);
+    [f layoutIfNeeded];
+    check(near(f.cover.frame.origin.x, 5, 0.01) && f.cover.bounds.size.width == 27 && !fRing.hidden && !fBars.hidden &&
+          near(f.layer.cornerRadius, 39.67 / 2, 0.01), "turning fit off restores the regular compact layout");
+    // ---- 逐字填色（0.7.1）：两个字，第一个唱 0–1 秒，第二个唱 2–3.5 秒，中间停住 ----
+    IKIslandView *k = [[IKIslandView alloc] initWithFrame:CGRectMake(0, 0, 381, 78)];
+    k.coversCutout = YES;
+    k.cutoutBand = 38;
+    k.cutoutWidth = 125;
+    k.lyricLines = 1;
+    k.state = IKStateLyric;
+    k.lyricEffect = 1;
+    NSArray *words = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1}, @{@"start":@2, @"end":@3.5, @"location":@1, @"length":@1}];
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:1.5 playing:NO];
+    [k layoutIfNeeded];
+    UIView *kRow = [k valueForKey:@"row1"];
+    CALayer *kMask = [kRow valueForKey:@"fillMask"];
+    check(kMask && near(kMask.transform.m11, 0.5, 0.06), "paused between two words: the first character is filled, the second is not");
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:0 playing:YES];
+    [k layoutIfNeeded];
+    CAKeyframeAnimation *fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check([fill isKindOfClass:CAKeyframeAnimation.class] && fill.values.count == 4 && near(fill.duration, 3.5, 0.01) &&
+          near([fill.keyTimes[1] doubleValue], 1 / 3.5, 0.01) && near([fill.keyTimes[2] doubleValue], 2 / 3.5, 0.01) &&
+          near([fill.values[1] doubleValue], 0.5, 0.06) && near([fill.values[2] doubleValue], 0.5, 0.06) && [fill.values[3] doubleValue] == 1,
+          "playing: the fill follows each character's time and holds between them");
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:2.75 playing:YES];
+    [k layoutIfNeeded];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill.values.count == 2 && near([fill.values[0] doubleValue], 0.75, 0.06) && near(fill.duration, 0.75, 0.01), "resuming inside the second character continues from there");
+    [k setLyric:@"上句" title:@"歌名" lineDuration:3.5 elapsed:0 playing:YES];
+    [k layoutIfNeeded];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill.values.count == 2 && [fill.values[0] doubleValue] <= 0.001 && [fill.values[1] doubleValue] == 1 && near(fill.duration, 3.5, 0.01),
+          "without character times the fill is one straight line");
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

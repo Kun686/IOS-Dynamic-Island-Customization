@@ -22,7 +22,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             for key in ["placement", "transitionStyle", "lyricLines", "lyricEffect", "titleColorMode", "lyricColorMode",
                         "coverExtraWidth", "coverExtraHeight", "coverOffsetY", "coverCompactSide", "calibrateUntil",
                         "lyricAlignment", "lyricOffsetX", "lyricOffsetY", "musicStyle",
-                        "glowBorder", "glowBacklight", "glowPreset", "glowSeconds", "spinEnabled"] {
+                        "glowBorder", "glowBacklight", "glowPreset", "glowSeconds", "spinEnabled", "lyricShift"] {
                 if let v = env["IK_" + key], let d = Double(v) { o[key] = d }
             }
             if let c = env["IK_titleColor"] { o["titleColor"] = UIColor(Color(hex: c)) }
@@ -43,14 +43,9 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             switch scenario {
             case "lyric": root = AnyView(NavigationStack { LyricView() })
             case "appearance": root = AnyView(NavigationStack { AppearanceView() })
-            case "appearance-bottom":
-                if #available(iOS 17.0, *) {
-                    root = AnyView(NavigationStack { AppearanceView().defaultScrollAnchor(.bottom) })
-                } else { root = AnyView(NavigationStack { AppearanceView() }) }
-            case "lyric-bottom":
-                if #available(iOS 17.0, *) {
-                    root = AnyView(NavigationStack { LyricView().defaultScrollAnchor(.bottom) })
-                } else { root = AnyView(NavigationStack { LyricView() }) }
+            // “-bottom”/“-mid”：Form 不认 defaultScrollAnchor，等界面出来后直接把里面的滚动视图滚到指定位置（IK_SCROLL 是 0…1 的比例）
+            case "appearance-bottom": root = AnyView(NavigationStack { AppearanceView() })
+            case "lyric-bottom": root = AnyView(NavigationStack { LyricView() })
             case "about": root = AnyView(NavigationStack { AboutView() })
             case "notify": root = AnyView(NavigationStack { NotifyView() })
             default: root = AnyView(NavigationStack { HomeView() })
@@ -58,6 +53,19 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             w.rootViewController = UIHostingController(rootView: root.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(.dark))
             w.makeKeyAndVisible()
+            if scenario.hasSuffix("-bottom") {
+                let fraction = CGFloat(Double(env["IK_SCROLL"] ?? "1") ?? 1)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    func find(_ v: UIView) -> UIScrollView? {
+                        if let s = v as? UIScrollView, s.contentSize.height > s.bounds.height + 40 { return s }
+                        for sub in v.subviews { if let s = find(sub) { return s } }
+                        return nil
+                    }
+                    guard let scroll = find(w) else { return }
+                    let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+                    scroll.setContentOffset(CGPoint(x: 0, y: max(-scroll.adjustedContentInset.top, bottom * fraction)), animated: false)
+                }
+            }
 #endif
         }
         return true
@@ -95,9 +103,9 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             at(0.1, "start") { m.h_setTitle("歌曲", artist: "歌手", album: "专辑", duration: 150, playing: true) }
             at(0.16, "same geometry refresh") { ctl.refresh() }
             // 点按按 歌词态 → 悬挂歌词 → 紧凑态 → 歌词态 循环，三下回到歌词态
-            at(0.22, "hang") { ctl.perform(NSSelectorFromString("tapped")) }
-            at(0.26, "compact") { ctl.perform(NSSelectorFromString("tapped")) }
-            at(0.30, "lyric again") { ctl.perform(NSSelectorFromString("tapped")) }
+            at(0.22, "hang") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+            at(0.26, "compact") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+            at(0.30, "lyric again") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
             at(0.37, "demo") { ctl.perform(NSSelectorFromString("playTransitionDemo")) }
             at(0.45, "restart demo") { ctl.perform(NSSelectorFromString("playTransitionDemo")) }
             at(0.55, "interrupt with notification") {
@@ -144,9 +152,9 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                 ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小明", message: "今晚一起吃饭吗？", avatar: nil)
             }
             at(4.0, "dismiss -> lyric") { ctl.perform(NSSelectorFromString("dismissNotification")) }
-            at(5.2, "tap -> compact") { ringPhase = true; ctl.perform(NSSelectorFromString("tapped")) }
-            at(6.4, "tap -> lyric") { ctl.perform(NSSelectorFromString("tapped")) }
-            at(7.4, "tap -> compact") { ctl.perform(NSSelectorFromString("tapped")) }
+            at(5.2, "tap -> compact") { ringPhase = true; ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+            at(6.4, "tap -> lyric") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+            at(7.4, "tap -> compact") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
             at(8.4, "notification while compact") {
                 ringPhase = false
                 ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小红", message: "收到", avatar: nil)
@@ -182,8 +190,8 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                     ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小明", message: "今晚一起吃饭吗？", avatar: nil)
                 }
                 at(4.0, "dismiss -> hang") { ctl.perform(NSSelectorFromString("dismissNotification")) }
-                at(5.2, "tap -> compact") { ctl.perform(NSSelectorFromString("tapped")) }
-                at(6.4, "tap -> hang") { ctl.perform(NSSelectorFromString("tapped")) }
+                at(5.2, "tap -> compact") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+                at(6.4, "tap -> hang") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
                 at(7.6, "recording starts while hang") { HarnessHUD.setScreenCaptured(true) }
                 at(10.8, "probe hang with record dot") {}
                 at(11.0, "recording stops") { HarnessHUD.setScreenCaptured(false) }
@@ -225,10 +233,10 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             at(1.0, "lyric A") { m.h_setTitle("晴天", artist: "你不能理所当然了你的资格", album: "叶惠美", duration: 269, playing: true) }
             at(2.0, "start sampling") { sampling = true; states.append(shown()) }
             at(3.0, "lyric B (line change)") { m.h_setTitle("晴天", artist: "我需要更多安全感", album: "叶惠美", duration: 269, playing: true) }
-            at(4.0, "tap 1") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
+            at(4.0, "tap 1") { ctl.perform(NSSelectorFromString("tapped:"), with: nil); states.append(shown()) }
             at(5.0, "lyric C (line change in next style)") { m.h_setTitle("晴天", artist: "故事的小黄花", album: "叶惠美", duration: 269, playing: true) }
-            at(6.0, "tap 2") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
-            at(7.0, "tap 3") { ctl.perform(NSSelectorFromString("tapped")); states.append(shown()) }
+            at(6.0, "tap 2") { ctl.perform(NSSelectorFromString("tapped:"), with: nil); states.append(shown()) }
+            at(7.0, "tap 3") { ctl.perform(NSSelectorFromString("tapped:"), with: nil); states.append(shown()) }
             at(8.0, "notification") {
                 ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小明", message: "今晚一起吃饭吗？", avatar: nil)
             }
@@ -242,14 +250,33 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             return
         }
         if env["IK_TL"] == "recordtap" {
-            // 只有录屏提示时点一下岛：让开 6 秒（露出系统岛自己的录屏指示），之后回来
+            // 0.6.9：只有录屏时胶囊挂在系统岛正下方，不和它相交；点它不会收起，也不切换
             let ctl = IKController.shared()!
+            let p = IKPrefs.shared()!
+            let sw = UIScreen.main.bounds.width
+            let sys = CGRect(x: (sw - 177.67) / 2, y: p.islandTop, width: 177.67, height: p.cutoutHeight)
+            at(0.2, "system shows its own recording indicator") { HarnessHUD.setSystemFrames([NSValue(cgRect: sys)]) }
             at(0.6, "recording starts, no music") { HarnessHUD.setScreenCaptured(true) }
-            at(6.5, "probe record state") {}
-            at(7.0, "tap record capsule") { ctl.perform(NSSelectorFromString("tapped")) }
-            at(7.8, "probe yielded (should be hidden)") {}
-            at(12.5, "probe still yielded") {}
-            at(13.8, "probe back") {}
+            at(6.5, "probe record state (below the system island)") {}
+            at(7.0, "tap record capsule") { ctl.perform(NSSelectorFromString("tapped:"), with: nil) }
+            at(7.8, "probe after tap (still shown)") {}
+            return
+        }
+        if env["IK_TL"] == "fit" {
+            // 0.6.9 贴合原生岛：原生岛有活动（177.67 宽）时，紧凑态 / 悬挂歌词（IK_musicStyle=1 / 2）= 原生岛四周外扩 4.5；
+            // 活动消失（缩回开孔）后恢复成设置里的大小
+            let p = IKPrefs.shared()!
+            let sw = UIScreen.main.bounds.width
+            let sys = CGRect(x: (sw - 177.67) / 2, y: p.islandTop, width: 177.67, height: p.cutoutHeight)
+            let idle = CGRect(x: (sw - p.cutoutWidth) / 2, y: p.islandTop, width: p.cutoutWidth, height: p.cutoutHeight)
+            at(0.2, "system music activity 177.67") { HarnessHUD.setSystemFrames([NSValue(cgRect: sys)]) }
+            at(0.4, "track starts") { m.h_setTitle("晴天", artist: "周杰伦", album: "叶惠美", duration: 269, playing: true) }
+            at(1.0, "lyric") { m.h_setTitle("晴天", artist: "故事的小黄花", album: "叶惠美", duration: 269, playing: true) }
+            at(2.6, "probe fitted") {}
+            at(3.0, "system activity dismissed") { HarnessHUD.setSystemFrames([NSValue(cgRect: idle)]) }
+            at(4.6, "probe regular size") {}
+            at(5.0, "system activity back") { HarnessHUD.setSystemFrames([NSValue(cgRect: sys)]) }
+            at(6.6, "probe fitted again") {}
             return
         }
         if env["IK_TL"] == "align" {
@@ -264,7 +291,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             let sw = UIScreen.main.bounds.width, top = p.islandTop, h = p.cutoutHeight
             func pill(_ w: CGFloat) -> NSValue { NSValue(cgRect: CGRect(x: (sw - w) / 2, y: top, width: w, height: h)) }
             at(0.3, "track starts, system island unknown") { m.h_setTitle("晴天", artist: "周杰伦", album: "叶惠美", duration: 269, playing: true) }
-            at(1.2, "tap -> compact, still unknown") { IKController.shared().perform(NSSelectorFromString("tapped")) }
+            at(1.2, "tap -> compact, still unknown") { IKController.shared().perform(NSSelectorFromString("tapped:"), with: nil) }
             at(2.0, "probe") {}
             at(2.2, "system: inert") { HarnessHUD.setSystemFrames([pill(p.cutoutWidth)]) }
             at(3.0, "probe") {}
@@ -344,7 +371,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         at(16.1, "probe demo retracting") {}
         at(17.2, "probe after demo") {}
         at(18.0, "resume playing") { m.h_setTitle("晴天", artist: long, album: "叶惠美", duration: 269, playing: true) }
-        at(18.9, "tap (collapse to compact)") { IKController.shared().perform(NSSelectorFromString("tapped")) }
+        at(18.9, "tap (collapse to compact)") { IKController.shared().perform(NSSelectorFromString("tapped:"), with: nil) }
         at(20.0, "probe compact") {}
         at(20.4, "notification") {
             IKController.shared().showNotification(withBundle: "com.apple.MobileSMS", appName: "信息", title: "小明",

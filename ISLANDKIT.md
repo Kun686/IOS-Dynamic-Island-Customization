@@ -64,7 +64,119 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
 - 文字比胶囊宽时不截断：有时间信息的歌词跟着进度向左滚动（填色时让填色前沿停在可见宽度的 55% 处）；
   没有时间信息的歌名来回缓慢滚动。暂停时停在当前位置。通知的两行仍然是截断加省略号。
 
-## 联网逐句歌词（0.6.7）
+## 0.7.1：逐字填色（#204）
+
+0.7.0 在真机上读到了 QQ 音乐的整首歌词（`KSQrcLyricParser.setLyricContent`、`KSLrcLyricParser.setLyricContent` 各一份），
+用户仍说“歌词的动效没有匹配上”。岛的“逐行填色”是整句在时长内匀速铺满，而 QQ 音乐自己的歌词是按每个字的时间（QRC）铺色的；
+`IKParseTimedLyrics` 原来把 `字(起点,时长)` 标记直接删掉。0.7.1：
+
+- 解析（`IKKaraokeWords`）：QRC `字(起点,时长)`、YRC `(起点,时长,0)字` 的每个字都记下 `start`、`end`（秒，绝对时间）和在这一行文字里的
+  `location`、`length`（按去掉两端空白后的文字算）。每行最多 400 个字。`IKNormalizeLyricLines` 校验后带着 `words` 走，所以插件写的
+  `lyrics.plist`、悬浮窗读回来都有它；`IKKaraokeLineCount` 数带字时间的行数，日志 `lyrics timeline … karaoke=0|1`。
+- 插件选时间轴（`evaluateHostTimeline:`）：同一首歌 QRC 和 LRC 两份都在时，要带字时间的那份；之后 LRC 再更新也不换回去。
+- 悬浮窗（`IKMusicCenter.bridgeLyricWords`）：当前句里每个字的时间，相对句首；控制器按播放速率换算后交给岛。
+- 岛（`IKLineView.rebuildFillCurve`）：填色前沿随时间走的折线——每个字在自己的时间段里铺过自己那几个字的宽度（宽度用这一行的字体量
+  `substringToIndex:` 的宽度），字与字之间停住，行尾落在（时长，1）；只有整句时间时是 0→1 的直线。暂停时取折线上那一点；播放时用
+  `CAKeyframeAnimation`（linear）从现在走到行尾，滚动的关键帧同样取自这条折线（拐点加上穿过 55% 可见宽度那两个时刻）。
+- 歌词时间微调 `lyricShift`（−2…2 秒，默认 0；设置页“歌词 → 动效与字号 → 时间微调”）：`IKMusicCenter.lyricPosition` 在推算的进度上加它，
+  只影响歌词换句和填色，不影响进度环。如果真机上的“没匹配上”其实是整体早了或晚了，用它就能对上。
+
+测试：`devkit/test-player.m`（QRC / YRC / XML 的字时间、空白修剪、越界丢弃、毫秒单位、经插件快照往返）、
+`devkit/test-host-model.m`（QRC 优先于 LRC）、`devkit/test-music-center.m`（`bridgeLyricWords` 相对句首、日志 `karaoke=1`）、
+`devkit/test-island-layout.m`（暂停在两个字之间、播放时关键帧的时间和值、从第二个字中间继续、没有字时间时的直线）。
+
+关于页去掉了“致谢”，改成本版更新内容和“检查更新”的入口（`IKReleaseNotes`、`IKUpdateCheck.endpoint`，后者为 nil 时按钮只提示还没接入）。
+TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行”一行只剩一行字，状态文字挪到这一组下面，图标和下面各行的图标对齐。
+
+## 0.7.0：插件让 QQ 音乐在后台被结束（#191）
+
+0.6.9 补上读取容器的权限后，真机上第一次读到了插件的数据：即时上报已接入，“内部歌词”读到了整首歌词（`timeline=hostModel key=NSString lines=81`），
+但用户反馈 QQ 音乐会在后台被结束。同一份诊断里，0.6.8 插件的钩子包住了 64 个方法，其中有 `KSKaraokeLyricLine.setSentence:` /
+`updateSentence:`、`KSLrcLyricParser.parseLrcSentence:` 这类每句、每帧都会调用的方法，而且每次调用都在播放器自己的线程上
+读参数对象的属性、解析文本；字段变化轨迹里有一段约 127 秒播放进度几乎不动。没有崩溃报告，不能确定就是它，但它是插件里最重、最可疑的一块。0.7.0：
+
+- 只包“收到整段歌词文本”的入口（`IKHostLyricSelector`：名字里有 lyric / lrc / qrc，并且是 content、`setLyric:` 这类；
+  带 sentence、line、update、parser 等的一律不包），最多 24 个。那次读到歌词的就是整段文本，所以不损失功能。
+- 包住的方法里，在播放器线程上只判断参数是不是 24 字节到 512 KB 的字符串 / 数据，不再读任何对象的属性；
+  拷贝一份交给插件自己的队列（QoS utility）去解析，排队最多 2 份，10 秒最多 20 次。
+- 接上即时上报（`setNowPlayingInfo:`）后，兜底轮询从 0.5 秒放宽到 5 秒。
+- 来源记成“类名.方法名”（例如 `KSLrcLyricParser.parseLrcLyricContent`），诊断里能看到是哪个方法给的。
+- 文本形式的候选也检查“最后一句不到时长两成就不是这首”（播放器会预先加载下一首的歌词）。
+
+运行记录（为了分清是被系统结束还是崩溃）：插件每次运行写 `session.plist`（开始时间、活了多久、前台 / 后台、最后一次看到的播放速率、
+内存占用 `phys_footprint`、钩子开没开、有没有收到退出通知），有变化时马上写，否则 10 秒一次；下次启动时归档到 `sessions.plist`（留 5 条）。
+导出的诊断里每条一行“之前的运行：… 结束=…”。没收到退出通知且最后还在播放的，算“播放中被结束”（`IKSessionEndedWhilePlaying`）；
+暂停后被系统挂起、之后回收不算。装着钩子时连续两次播放中被结束，`host-model.plist` 的 `kills` 到 2，内部歌词自动停用
+（状态 `disabled-kills`），再打开一次开关（新的 epoch）才重试。设置页检测到 0.7.0 以前的插件时提示换新。
+
+## 0.6.9：真机反馈 #185
+
+**读不到播放器容器（“明明注入了插件却显示没有检测到”）。** 0.6.8 的诊断里，QQ 音乐容器的 `Library/IslandKit/` 下
+`playback-launch.plist`、`native-sync.plist` 都在（`stat` 成功），但设置 App 打不开它们；同一份诊断里，本 App 自己容器的 `tmp`
+也是“属主 501、权限 755，却 Operation not permitted”。两件事是同一个原因：安装包带 `platform-application` 和 `no-sandbox`，
+但没有访问“应用数据容器”这一类存储的权限，系统就不让它碰任何应用的数据容器（包括自己的）。所以 0.6.2 以来插件写的文件
+悬浮进程和设置 App 其实都没读到过，岛上的歌词一直来自系统播放信息；相册选图、文件导出失败（选择器要往 `tmp` 里拷文件）也是它。
+0.6.9 在 `supports/entitlements.plist` 里加了 `com.apple.private.security.storage.AppDataContainers`。这是按现象推断的，没有在真机上验证；
+验证办法：装 0.6.9 后“歌词 → 歌词来源”显示“插件 … 已接入即时上报”，导出诊断第一行的临时目录变成“可写”。仍然读不到时，
+设置页和诊断会写明“读取被系统拒绝（…）”，`island.log` 里有 `player files unreadable errno=…`。
+
+**在本 App 里拉不下控制中心。** `supports/entitlements.plist` 里有 `com.apple.springboard.disallowControlCenter` 和
+`disallowNotificationCenter`（从 TrollSpeed 带来的），前台 App 带着它们时 SpringBoard 不响应这两个手势。0.6.9 删掉了。
+
+**紧凑态 / 悬挂歌词上的“边缘线”。** 截图（IMG_1149、IMG_1150）里那条线是系统画的：放歌、音乐 App 在后台时，系统岛显示自己的音乐活动
+（紧凑态，实测约 178 × 36.67，和开孔同高），并沿着这个轮廓画一圈线（外侧约 1.7 pt 的灰色描边，内侧一条深色带）。
+这圈线画在悬浮窗上面（最高层级 2147483000 也盖不住；它具体属于哪一层没有查清），只能避开。用户把原生岛的活动划掉后它就消失。
+0.6.9 的做法见“贴合原生岛”一节：原生岛有活动时，紧凑态和悬挂歌词改成和原生岛同心的外形，这圈线落在胶囊边缘一圈里，不再穿过内容。
+歌词态、通知态的胶囊比原生岛大得多，这圈线会落在胶囊内部靠上的位置，这一版没有处理。
+
+**贴合原生岛**（`fitSystemIsland`，默认开；`-[IKController fitsSystemIslandForState:]`）。条件：覆盖模式、状态是紧凑态或悬挂歌词、
+`SBSSystemApertureLayoutMonitor` 报上来的系统岛是一整块、左右对称、没有展开、比开孔宽 16 以上。满足时：
+- 胶囊 = 原生岛四周各外扩 `IKFitMargin`（4.5）；悬挂歌词的下沿 = 原生岛下沿 + 22。实测尺寸下紧凑态约 187 × 45.7。
+- `IKIslandView.fitInset` = 4.5：圆角取 (cutoutBand + fitInset) / 2，和原生岛的圆头同心；封面（≤ 27，按两侧宽度缩）和音柱各放在开孔一侧那一小块的正中，
+  对着原生岛那一行的中线；悬挂歌词的字放在原生岛下沿 + 3 之下，左右用满胶囊；放歌同时录屏时只显示红点、不显示音柱。
+- 开着流光描边时不画进度环（环让到描边里面以后正好压在那圈线上）；没开流光时进度环照旧贴边。
+- 原生岛的活动消失（被划掉、音乐 App 回到前台）或分成两块时，回到设置里调好的外形，带动画。
+没验证的：那圈线相对原生岛轮廓的确切位置是从两张截图上量的；贴合后它是否正好落在描边内侧、看起来是否干净，要看真机。
+
+**录屏时不挡系统岛。** 覆盖模式下只有录屏（没放歌）时，`IKStateRecord` 不再盖在系统岛上，改成挂在它正下方 6 pt 的小胶囊（108 × 28，红点 + 时长，
+按独立胶囊排版，`coversCutout` 在这个状态下为 NO），系统自己的录屏指示露在外面，可以直接点。0.6.8 的“点一下让开”和触摸穿透（`setTouchPassthrough:`）删掉了。
+放歌同时录屏时胶囊仍盖着系统岛：点小红点（半径 22 以内，`-[IKIslandView recordDotHit:]`）或长按 → 让开 6 秒，日志 `record yield reason=dot|longPress`。
+没有做“在岛上直接结束录屏”的按钮：停止系统录屏没有公开接口。
+
+**默认播放样式跟着实际样式走。** 在岛上点按 / 长按切换样式后，悬浮进程把新样式写回配置文件的 `defaultMusicView`
+（`+[IKPrefs writeValue:forKey:]`：原子写之后把属主和权限改回原样，否则 root 写出来的文件设置 App 就写不了了），
+并发 `com.islandkit.prefs/hud-changed`；设置 App 的 `Store.reloadHUDKeys()` 只把这个键读回来，回到前台时也读一次。
+
+**从子页面返回时“灵动岛”三个字在动。** 首页不再用导航栏的大标题（返回时它会从返回按钮的位置飞回来），标题画在页面内容里，导航栏在首页隐藏。
+
+## 播放器原生同步（0.6.8）
+
+用户 #172 第 5 条：不要联网匹配，改成在 QQ 音乐里原生同步。0.6.8 的做法分三层，前两层只用公开接口：
+
+1. **即时上报**（插件，默认生效）。`players/IKPlayerLyrics.m` 的 `IKHookNowPlayingInfo` 给 `-[MPNowPlayingInfoCenter setNowPlayingInfo:]` 包一层：
+   播放器每更新一次“正在播放”信息，插件在同一时刻拿到同一份字典，写 `recording.plist` 并发通知，不再等 0.5 秒一次的轮询（轮询保留作兜底）。
+   调用约定对不上（不是 `-(void)x:(id)`）就不包。
+2. **车载歌词在哪个字段**（`IKRecordingTracker`，插件和悬浮窗共用）。两个字段同时变化时：
+   - 还没认定字段时，值里含有歌名的那个字段（QQ 音乐打开车载歌词后歌手一栏会变成“歌名 - 歌手”）不当歌词；
+   - 一个字段的新值正好是另一个字段上一次的值（两个字段错开一句滚动）时，取走在前面的字段。
+   这两条是按“慢一句”的现象推出来的，真机上是否就是这个原因要看下面的轨迹。
+3. **从播放器内部读取整首歌词**（实验，默认关，`hostLyrics`）。`players/IKHostModel.m`：
+   - 只在主程序和应用包内的镜像里找类名含 `lyric` 的类，包接收整段歌词文本的 `-(void)x:(id)` 方法（0.7.0 起的规则见上面“0.7.0”一节；0.6.8 包的是名字里带 lyric / sentence 的所有方法，最多 64 个）；
+   - 0.7.0 起在播放器线程上只判断参数是不是字符串 / 数据，解析在插件自己的队列里做（0.6.8 还会按形状读参数对象的属性）；
+   - 采用前要和这首歌对上：时长（秒或毫秒哪种换算后落在时长里），有车载歌词时还要求候选里有当前这一句；
+   - 采用后写进 `lyrics.plist`（`source=hostModel`，`sourceKey` 是“类名.属性名”），悬浮窗按“播放器时间轴”处理；
+   - 崩溃保护：装钩子前先在 `host-model.plist` 写下 `probing`，活过 30 秒或正常退到后台才改成 `armed`。下次启动发现还是 `probing` 就写 `disabled` 并不再探测，直到用户重新打开开关（`hostLyricsEpoch` 加一）或换了插件版本。
+   - 开关怎么到插件：悬浮进程把 `{hostModel, epoch}` 写进播放器容器的 `Library/IslandKit/options.plist`（`IKSyncPlayerOptions`，目录不存在或是符号链接时不写），插件每 5 秒读一次。
+
+诊断：插件另写 `native-sync.plist`：即时上报是否接入和次数、内部歌词的状态、包住了哪些方法（类名.方法名）、最近 40 次显示字段变化的轨迹。
+轨迹只有相对时间、进度、速率和三个字段各自的编号（同一段文字同一个编号），没有文字。“导出播放诊断”里是 `… 原生同步 插件=… 即时上报=…` 开头的几行；
+读不到启动记录时多一行 `插件检查：`，写明容器里有没有 `Library/IslandKit`、里面有哪些文件、应用包里有没有 IslandKit 的 dylib。设置页“歌词 → 歌词来源”直接显示每个播放器的插件状态。
+
+没有验证的：真机上 QQ 音乐内部有没有符合上面形状的方法和对象不知道，第 3 层可能什么也找不到（这时“送检”“候选”为 0，状态仍是已启用，功能上等于没开）。
+
+测试：`sh devkit/test-players.sh`（`devkit/test-host-model.m`：形状识别、单位换算、崩溃保护、包方法、整体流程、轨迹、字段选择；`devkit/test-music-center.m` 的 `testNativeSync`：开关下发、诊断、设置页状态）。
+
+## 联网逐句歌词（0.6.7，0.6.8 起默认关）
 
 流媒体歌曲只通过车载歌词把“当前这一句”写进系统播放信息，没有时间轴，显示会慢一句（用户 #161：“歌词没有对应 App 正常同步”）。0.6.7 让悬浮进程自己去取整首带时间的歌词：
 
@@ -77,7 +189,7 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
   结果写成和手动导入同结构的 plist，存 `IKDataDir/NetTimelines/`（带 `source=net`、`provider`、`fetchedAt`，最多 400 首）。
   候选顺序：手动导入 > 播放器整首时间轴 > 联网 > 旧路径；播放器只给“当前一句”时让位给联网整首时间轴。换歌、换播放器后回来的结果按令牌丢弃。
   失败在本次运行内负缓存：300 秒后放行一次。
-- 开关：`netLyrics`（默认开），设置页“歌词 → 联网匹配逐句歌词”。歌词页的数据来源命中时显示“联网时间轴（QQ 音乐/网易云）”。
+- 开关：`netLyrics`（0.6.8 起默认关；升级上来的配置在第一次打开设置 App 时关一次，见 `Store.init`），设置页“歌词 → 联网匹配逐句歌词”。歌词页的数据来源命中时显示“联网时间轴（QQ 音乐/网易云）”。
 - 日志只记 `net lyrics app=… provider=… result=hit|miss|error|cached lines=… dt=…`，导出的诊断里也有这一行，不含歌名、歌手、歌词。
 - 测试：`sh devkit/test-net-lyrics.sh`（夹具在 `devkit/fixtures/net-lyrics/`，网络层用替身）；`sh devkit/test-net-lyrics.sh live` 真实联网冒烟。
 
@@ -245,10 +357,13 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
    - 收到通知：图标只弹一次，和胶囊弹出同时发生。
    - 流光描边、呼吸背光两个开关和六个预设；胶囊变形时描边和背光跟着走。
    - 应用通知：任意应用的自定义图标、会话头像；相册选图；微信“自动获取发送者头像”开关。
+   - 原生同步：注入 0.6.8 的插件后，“歌词 → 歌词来源”显示“插件 0.6.8 已接入即时上报”；歌词不再慢一句。
+     打开“从播放器内部读取整首歌词（实验）”并重新打开播放器：播放器不闪退；读到时数据来源显示“播放器时间轴”。
+     读不到或仍然慢一句时导出播放诊断，把“原生同步”那几行（包住的方法、显示字段变化）发回来。
 7. 0.6.7：
    - 安装前先关掉并卸载旧的 `ch.xxtou.hudapp`，新版的“关于”显示 0.6.7 (19)。
    - 听歌时来消息：胶囊先收一下再弹出通知，整个过程系统岛的专辑图、波形和描边不露出来。
-   - 默认播放样式选“悬挂歌词”：矮胶囊、方形专辑图、开孔下一行居中小字。
+   - 默认播放样式选“悬挂歌词”：矮胶囊、专辑封面（开着封面转动时是会转的圆形唱片）、开孔下一行居中小字。
    - 开始录屏时岛上提示“开始录屏”，没放歌时显示红点和时长，停止后提示时长；`island.log` 里有 `screenCaptured=1`。
 6. 0.6.6：
    - 点按胶囊在歌词态和紧凑态之间切换时，边缘的进度环跟着胶囊一起变，不再先消失。
@@ -287,9 +402,9 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
 `enabled` `notif` `lyric` `spin` `pauseStops` `progressRing`（布尔），`lyricLines`（1/2），
 `lyricAlignment`（0 靠左 / 1 居中，按整个胶囊的中线 / 2 靠右 / 3 自定义，默认 0），
 `lyricOffsetX`（−120…120）`lyricOffsetY`（−12…12）（只在自定义时生效，单位 pt），`defaultMusicView`（0 歌词态 / 1 紧凑态 / 2 悬挂歌词，默认 0），`recordIndicator`（布尔，录屏提示，默认开），
-`glowBorder` `glowBacklight`（布尔，默认关），`glowPreset`（0–5），`glowSeconds`（2–12，默认 5），
-`wechatAutoAvatar`（布尔，微信自动获取发送者头像，默认开），`netLyrics`（布尔，联网匹配歌词，0.6.8 起默认关），
-`lyricEffect`（0 无 / 1 填色 / 2 淡入），`lyricFontSize`，`spinSeconds` `notifDuration`（秒），
+`fitSystemIsland`（布尔，贴合原生岛，默认开），`glowBorder` `glowBacklight`（布尔，默认关），`glowPreset`（0–5），`glowSeconds`（2–12，默认 5），
+`wechatAutoAvatar`（布尔，微信自动获取发送者头像，默认开），`netLyrics`（布尔，联网匹配歌词，0.6.8 起默认关），`hostLyrics`（布尔，从播放器内部读取整首歌词，默认关）`hostLyricsEpoch`（整数，每次打开加一），
+`lyricEffect`（0 无 / 1 逐字填色 / 2 淡入），`lyricFontSize`，`lyricShift`（−2…2 秒，歌词时间微调，默认 0），`spinSeconds` `notifDuration`（秒），
 `notifApps`（bundle ID 数组），`accent` `lyricColor` `titleColor` `ringColor` `notifTitleColor` `notifMessageColor`（十六进制颜色），
 `lyricColorMode` `titleColorMode` `ringColorMode`（0 强调色 / 1 封面 / 2 自定义 / 3 白色，3 只用于歌名），
 `placement`（0 岛下方 / 1 覆盖岛），`transitionStyle`（0–4），`windowLevelBoost`（0 自动 / 1 更高 / 2 最高，立即生效；覆盖模式的自动档使用最高层级），
