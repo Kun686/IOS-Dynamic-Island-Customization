@@ -17,6 +17,14 @@
 #define IKNotifLogPath @"/var/mobile/Library/IslandKit/notif.log"
 #endif
 
+static NSString *const IKIntentsProxyScheme = @"intents-remote-image-proxy";
+
+static NSString *IKNotificationVersion(void) {
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    return [NSString stringWithFormat:@"version=%@ build=%@",
+            info[@"CFBundleShortVersionString"] ?: @"-", info[@"CFBundleVersion"] ?: @"-"];
+}
+
 static void IKNotifLog(NSString *fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -120,6 +128,8 @@ static NSString *IKValueShape(id value) {
         if (candidate.scheme.length) url = candidate;
     }
     if (url) {
+        if ([url.scheme.lowercaseString isEqual:IKIntentsProxyScheme])
+            return [NSString stringWithFormat:@"url.scheme=%@", IKIntentsProxyScheme];
         NSString *path = url.path ?: @"";
         BOOL readable = url.isFileURL && [[NSFileManager defaultManager] isReadableFileAtPath:path];
         return [NSString stringWithFormat:@"url.scheme=%@ path=%@ ext=%@ readable=%d",
@@ -419,16 +429,30 @@ static NSString *IKImageErrorChain(NSError *error) {
     return [levels componentsJoinedByString:@" -> "];
 }
 
-static NSString *IKProxyQueryKeys(NSURL *url) {
-    if (![url.scheme.lowercaseString isEqual:@"intents-remote-image-proxy"]) return @"[]";
+static NSString *IKProxyQueryDetails(NSURL *url) {
+    if (![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return @"queryKeys=[]";
     NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    NSURLQueryItem *service = nil, *proxy = nil;
+    BOOL repeatedService = NO;
     NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     for (NSURLQueryItem *item in components.queryItems) {
         NSString *key = IKErrorSymbol(item.name);
-        if (key) [keys addObject:key];
-        if (keys.count == 12) break;
+        if (key && keys.count < 12) [keys addObject:key];
+        if ([key isEqualToString:@"storageServiceIdentifier"]) {
+            if (service) repeatedService = YES;
+            else service = item;
+        } else if (!proxy && [key isEqualToString:@"proxyIdentifier"]) {
+            proxy = item;
+        }
     }
-    return [NSString stringWithFormat:@"[%@]", [[[keys allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]];
+    // 只输出反向域名形式的服务名。重复的服务项无法确定取值，代理项始终只量长度。
+    NSString *identifier = repeatedService ? nil : IKErrorSymbol(service.value);
+    if (identifier && [identifier rangeOfString:@"\\A[A-Za-z]{2,63}(?:\\.[A-Za-z][A-Za-z0-9_-]{0,62}){2,}\\z"
+                                         options:NSRegularExpressionSearch].location == NSNotFound)
+        identifier = nil;
+    NSString *keyList = [[[keys allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","];
+    return [NSString stringWithFormat:@"queryKeys=[%@] storageServiceIdentifier=%@ storageServiceIdentifier.len=%@ proxyIdentifier.len=%@",
+            keyList, identifier ?: @"-", service ? (id)@(service.value.length) : @"-", proxy ? (id)@(proxy.value.length) : @"-"];
 }
 
 static BOOL IKImageDirectoryStatus(NSString *path, BOOL *writable) {
@@ -470,7 +494,7 @@ static void IKStartIntentsImageSelfCheck(void) {
 static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
     UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
     if (local) { reply(local, @"local"); return; }
-    if (!suppliedImage && ![url.scheme.lowercaseString isEqual:@"intents-remote-image-proxy"]) return;
+    if (!suppliedImage && ![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return;
     id proxy = suppliedImage;
     @try {
         if (!proxy) proxy = [INImage imageWithURL:url];
@@ -633,7 +657,7 @@ static NSURL *IKRemoteImageURLFromValue(id value, NSInteger depth) {
     if (!value || depth > 3) return nil;
     if ([value isKindOfClass:[NSURL class]]) {
         NSString *scheme = [[(NSURL *)value scheme] lowercaseString];
-        if ([scheme isEqualToString:@"intents-remote-image-proxy"] || [scheme isEqualToString:@"file"]
+        if ([scheme isEqualToString:IKIntentsProxyScheme] || [scheme isEqualToString:@"file"]
             || [scheme isEqualToString:@"data"]) return value;
         return nil;
     }
@@ -766,8 +790,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             ((void (*)(id, SEL, unsigned long long))objc_msgSend)(obs, setFeed, 0xFFFFULL);
         }
         self.observer = obs;
-        IKNotifLog(@"已启动：observer=%@ uid=%u setDelegate=%d setObserverFeed=%d", NSStringFromClass([obs class]),
-                   getuid(), [obs respondsToSelector:setDelegate], [obs respondsToSelector:setFeed]);
+        IKNotifLog(@"已启动：observer=%@ uid=%u setDelegate=%d setObserverFeed=%d %@", NSStringFromClass([obs class]),
+                   getuid(), [obs respondsToSelector:setDelegate], [obs respondsToSelector:setFeed], IKNotificationVersion());
     } @catch (NSException *e) {
         IKNotifLog(@"启动异常：%@", e);
     }
@@ -783,7 +807,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 }
 
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed {
-    [self handleBulletin:bulletin feed:feed fresh:NO];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self handleBulletinRevision:bulletin callback:@"addForFeed" feed:@(feed)];
+    });
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
@@ -833,7 +859,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         NSString *bundleID = IKString(bulletin, @"sectionID");
         if (!bundleID.length) return;
         if (!fresh) {
-            [self handleBulletinRevision:bulletin callback:@"addForFeed" feed:@(feed)];
+            [self handleBulletinRevision:bulletin callback:@"addQuiet" feed:@(feed)];
             return;
         }
 
@@ -1033,8 +1059,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 };
             }
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ queryKeys=%@", bundleID, original != nil,
-                           originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryKeys(remoteURL));
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@", bundleID, original != nil,
+                           originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL), IKNotificationVersion());
                 IKResolveSenderImage(original, remoteURL, senderKey, showSender);
             }
         }

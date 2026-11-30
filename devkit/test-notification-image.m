@@ -112,8 +112,25 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[chain componentsSeparatedByString:@" -> "] count] == 3 && ![chain containsString:@"FixtureFourthLevel"] &&
           ![chain containsString:@"/private/"] && ![chain containsString:@"fixture description"],
           "limit the error chain to three levels and omit values and paths");
-    NSURL *proxy = [NSURL URLWithString:@"intents-remote-image-proxy://fixture/sensitive?key=private&kind=secret&key=repeat&bad%2Fname=x"];
-    check([IKProxyQueryKeys(proxy) isEqual:@"[key,kind]"], "log only deduplicated query keys, without the proxy path or values");
+    NSURL *proxy = [NSURL URLWithString:@"intents-remote-image-proxy://fixture/sensitive?key=private&key=repeat&bad%2Fname=x"
+        @"&proxyIdentifier=hidden-image-key&storageServiceIdentifier=com.fixture%2Eimages"];
+    NSString *proxyDetails = IKProxyQueryDetails(proxy);
+    check([proxyDetails isEqual:@"queryKeys=[key,proxyIdentifier,storageServiceIdentifier] "
+               @"storageServiceIdentifier=com.fixture.images storageServiceIdentifier.len=18 proxyIdentifier.len=16"],
+          "log the service name and proxy length without the URL, proxy value or other query values");
+    check([IKValueShape(proxy) isEqual:@"url.scheme=intents-remote-image-proxy"],
+          "the notification structure log also omits the proxy path and query");
+    NSURL *nonService = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=%2Fprivate%2Ffixture"];
+    check([IKProxyQueryDetails(nonService) isEqual:@"queryKeys=[storageServiceIdentifier] "
+               @"storageServiceIdentifier=- storageServiceIdentifier.len=16 proxyIdentifier.len=-"],
+          "log only the length of a value that does not look like a service name");
+    NSURL *repeated = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=com.fixture.images"
+        @"&storageServiceIdentifier=com.other.images&proxyIdentifier"];
+    check([IKProxyQueryDetails(repeated) isEqual:@"queryKeys=[proxyIdentifier,storageServiceIdentifier] "
+               @"storageServiceIdentifier=- storageServiceIdentifier.len=18 proxyIdentifier.len=0"],
+          "omit ambiguous service names and distinguish an empty identifier from an absent one");
+    check([IKProxyQueryDetails([NSURL URLWithString:@"https://fixture/?storageServiceIdentifier=com.fixture.images"])
+          isEqual:@"queryKeys=[]"], "only diagnose the system image proxy scheme");
     BOOL writable = NO;
     check(IKImageDirectoryStatus(directory.path, &writable) && writable, "recognize the writable fixture directory");
     NSString *missingDirectory = [directory.path stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -157,6 +174,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     INInteraction *interaction = [[INInteraction alloc] initWithIntent:intent response:nil];
     NSDictionary *payload = @{@"interaction":interaction};
     FixtureBulletin *withAvatar = bulletin(nil, payload);
+    withAvatar.communicationContext = @{@"contentURL":proxy};
     NSString *source = nil;
     check(!intent.sender.image && IKSenderIntentImage(withAvatar, &source) && [source isEqual:@"intentParameter"],
           "find the sender image stored on the intent parameter with no person image");
@@ -183,6 +201,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(!presentedAsSender && acceptedUpdates == 1 && [log containsString:@"payload=intentParameter"] &&
           [[log componentsSeparatedByString:@"payload=intentParameter"] count] == 3,
           "the switch skips the request and the diagnostic records only the source");
+    check([log containsString:[NSString stringWithFormat:@"%@ %@", proxyDetails, IKNotificationVersion()]] &&
+          ![log containsString:@"hidden-image-key"] && ![log containsString:@"fixture/sensitive"],
+          "the production request log records service details and version with the proxy value and URL omitted");
 
     [IKPrefs shared].wechatAutoAvatar = YES;
     FixtureBulletin *placeholder = bulletin(nil, nil);
@@ -271,8 +292,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
     check([log containsString:@"callback=addForFeed app=com.fixture.messages feed=2 sameBulletin=1 showing=1 eligible=1"] &&
           [log containsString:@"callback=addDuplicate app=com.tencent.xin feed=2 sameBulletin=1 showing=1 eligible=1"] &&
+          [log containsString:@"callback=addQuiet app=com.tencent.xin feed=3 sameBulletin=0 showing=0 eligible=0"] &&
           ![log containsString:otherFeed.bulletinID],
-          "distinguish the two add paths without writing bulletin identifiers");
+          "distinguish all three add paths without writing bulletin identifiers");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }
