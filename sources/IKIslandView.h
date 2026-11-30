@@ -125,6 +125,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic, readonly) NSInteger lane;      // 第几行（0 起）；还在排队时是 -1
 @property (nonatomic, readonly) BOOL pending;        // 三行都占着，排队等空行
 @property (nonatomic, readonly, getter=isLive) BOOL live;   // 在排队或者在飞：晚到的头像还能换上去
+@property (nonatomic) NSUInteger token;              // 控制器给这条消息的编号，舞台不用它
 - (void)setIcon:(UIImage *)icon round:(BOOL)round;
 @end
 
@@ -140,4 +141,8 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
               titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration;
 - (void)removeAllItems;
 @property (nonatomic, readonly) NSUInteger droppedCount;   // 因为队满被丢掉的条数（累计）
+// 排队的横幅真正起飞时调用（直接起飞的不调用，flyIcon 的返回值已经说明了）
+@property (nonatomic, copy) void (^queuedItemLaunched)(IKFlyByItem *item);
+// 一条横幅不再显示时调用，每条只调一次：飞完、队满被丢、被 removeAllItems 清掉
+@property (nonatomic, copy) void (^itemEnded)(IKFlyByItem *item);
 @end

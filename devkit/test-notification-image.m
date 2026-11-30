@@ -475,6 +475,39 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(flyImages.count == 0 && presentedImage == shownOnB, "nothing is applied once the earlier banner has left");
     [flyingTokens removeAllObjects];
 
+    // 0.7.13：十条横幅同时有效（三行在飞，排队的陆续起飞，又来新的），第一条的补图记录不能被挤掉（审查 #289）
+    NSMutableArray<FixtureBulletin *> *batch = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *batchTokens = [NSMutableArray array];
+    for (int i = 0; i < 10; i++) {
+        FixtureBulletin *one = bulletin(nil, nil);
+        one.sectionID = @"com.fixture.fly";
+        NSUInteger shown = presentations;
+        [notifications observer:nil addBulletin:one forFeed:1 playLightsAndSirens:YES withReply:nil];
+        waitFor(^BOOL{ return presentations == shown + 1; }, "present one of ten banners");
+        [flyingTokens addObject:@(activeNotificationToken)];
+        [batch addObject:one];
+        [batchTokens addObject:@(activeNotificationToken)];
+    }
+    FixtureBulletin *lateFirst = bulletin(nil, nil);
+    lateFirst.sectionID = batch[0].sectionID;
+    lateFirst.bulletinID = batch[0].bulletinID;
+    lateFirst.communicationContext = @{@"sender":@{@"imageData":bytes}};
+    [notifications observer:nil modifyBulletin:lateFirst];
+    waitFor(^BOOL{ return flyImages[batchTokens[0]] != nil; }, "with ten banners live, the first one still receives its late image");
+    check(flyImages.count == 1 && [[notifications valueForKey:@"earlierPresentations"] count] == 9, "every live banner keeps its record");
+    // 第一条飞完：控制器发通知，记录当场解除，不必等下一条通知来
+    [flyingTokens removeObject:batchTokens[0]];
+    [NSNotificationCenter.defaultCenter postNotificationName:IKNotificationPresentationDidEndNotification object:nil userInfo:@{@"token":batchTokens[0]}];
+    check([[notifications valueForKey:@"earlierPresentations"] count] == 8, "a banner that left releases its record right away");
+    // 舞台被清空（转屏、关开关）：全部解除，包括最近那一条的补图回调
+    check([notifications valueForKey:@"updateDeliveredImage"] != nil, "the latest banner has an update handler while it is live");
+    [flyingTokens removeAllObjects];
+    activeNotificationToken = 0;
+    for (NSNumber *token in batchTokens)
+        [NSNotificationCenter.defaultCenter postNotificationName:IKNotificationPresentationDidEndNotification object:nil userInfo:@{@"token":token}];
+    check([[notifications valueForKey:@"earlierPresentations"] count] == 0 && ![notifications valueForKey:@"updateDeliveredImage"],
+          "clearing the stage releases every record, including the latest one");
+
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

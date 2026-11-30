@@ -520,6 +520,42 @@ int main(void) { @autoreleasepool {
     [stage removeAllItems];
     check(stage.subviews.count == 0 && !first.superview && ![first.layer animationForKey:@"ik.fly"] && !queued[5].isLive &&
           [[stage valueForKey:@"waiting"] count] == 0, "removing clears flying and waiting banners");
+
+    // ---- 审查 #289：清空后旧的定时任务作废；新来的先让排队的占空行；排队的起飞、每条的结束都有回调 ----
+    NSMutableArray<IKFlyByItem *> *endedItems = [NSMutableArray array], *launchedFromQueue = [NSMutableArray array];
+    stage.itemEnded = ^(IKFlyByItem *item) { [endedItems addObject:item]; };
+    stage.queuedItemLaunched = ^(IKFlyByItem *item) { [launchedFromQueue addObject:item]; };
+    NSMutableArray<IKFlyByItem *> *batchOne = [NSMutableArray array];
+    for (int i = 0; i < 5; i++)
+        [batchOne addObject:[stage flyIcon:nil round:NO title:@"批次一" message:longText titleColor:nil messageColor:nil duration:12]];
+    check(batchOne[3].pending && batchOne[4].pending && [[stage valueForKey:@"pumpScheduled"] boolValue],
+          "two banners wait and a wake-up is scheduled for them");
+    NSUInteger generation = [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue];
+    [stage removeAllItems];
+    check(![[stage valueForKey:@"pumpScheduled"] boolValue] && [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue] == generation + 1 &&
+          endedItems.count == 5, "clearing cancels the stale wake-up and reports each banner as ended once");
+    [endedItems removeAllObjects];
+    NSMutableArray<IKFlyByItem *> *batchTwo = [NSMutableArray array];
+    for (int i = 0; i < 5; i++)
+        [batchTwo addObject:[stage flyIcon:nil round:NO title:@"批次二" message:@"短" titleColor:nil messageColor:nil duration:5]];
+    check(batchTwo[3].pending && [[stage valueForKey:@"pumpScheduled"] boolValue] && launchedFromQueue.count == 0,
+          "the new batch gets its own wake-up instead of waiting behind the cancelled one");
+    // 三行都已经空出来了（把在飞的三条标成尾巴早已进场），这时又来一条
+    for (int i = 0; i < 3; i++) [batchTwo[i] setValue:@0 forKey:@"clearsLaneAt"];
+    IKFlyByItem *newcomer = [stage flyIcon:nil round:NO title:@"新来的" message:@"短" titleColor:nil messageColor:nil duration:5];
+    check(!batchTwo[3].pending && batchTwo[3].lane == 0 && !batchTwo[4].pending && batchTwo[4].lane == 1 && !newcomer.pending && newcomer.lane == 2,
+          "banners already waiting take the free lanes first and the newcomer takes what is left");
+    check(launchedFromQueue.count == 2 && launchedFromQueue[0] == batchTwo[3] && launchedFromQueue[1] == batchTwo[4],
+          "only banners that had waited report a take-off from the queue");
+    NSMutableArray<IKFlyByItem *> *overflow = [NSMutableArray array];
+    for (int i = 0; i < 7; i++)
+        [overflow addObject:[stage flyIcon:nil round:NO title:@"溢出" message:@"短" titleColor:nil messageColor:nil duration:5]];
+    check(endedItems.count == 1 && endedItems[0] == overflow[0] && !overflow[0].isLive && overflow[6].pending,
+          "a banner dropped from a full queue is reported as ended");
+    [stage removeAllItems];
+    check(endedItems.count == 1 + 6 + 6, "clearing reports the six flying and six waiting banners");
+    stage.itemEnded = nil;
+    stage.queuedItemLaunched = nil;
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

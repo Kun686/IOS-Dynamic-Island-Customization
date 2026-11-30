@@ -1796,6 +1796,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 @property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *waiting;   // 排队等空行的，先到先飞
 @property (nonatomic) CGFloat speed;             // 在飞的和排队的共用的速度（pt/秒）
 @property (nonatomic) BOOL pumpScheduled;
+@property (nonatomic) NSUInteger pumpGeneration;   // 清空一次加一：之前排好的定时任务看到编号变了就作废
 @property (nonatomic) NSUInteger droppedCount;
 @end
 
@@ -1872,9 +1873,12 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     __weak IKFlyByItem *weakItem = item;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.2) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         IKFlyByItem *done = weakItem;
-        if (!done) return;
+        typeof(self) stage = weak;
+        // 中途被 removeAllItems 清掉的已经报过结束了
+        if (!done || !stage || ![stage.items containsObject:done]) return;
         [done removeFromSuperview];
-        [weak.items removeObject:done];
+        [stage.items removeObject:done];
+        if (stage.itemEnded) stage.itemEnded(done);
     });
 }
 
@@ -1886,6 +1890,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
         IKFlyByItem *next = self.waiting.firstObject;
         [self.waiting removeObjectAtIndex:0];
         [self launch:next lane:lane at:now];
+        if (self.queuedItemLaunched) self.queuedItemLaunched(next);
     }
     if (self.waiting.count) [self schedulePumpAt:now];
 }
@@ -1895,10 +1900,14 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     CFTimeInterval soonest = HUGE_VAL;
     for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
     self.pumpScheduled = YES;
+    NSUInteger generation = self.pumpGeneration;
     __weak typeof(self) weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        weak.pumpScheduled = NO;
-        [weak pumpAt:CACurrentMediaTime()];
+        typeof(self) stage = weak;
+        // 这期间舞台被清空过：这个任务是给上一批算的时间，作废（清空时已经把 pumpScheduled 复位，新一批会自己再排）
+        if (!stage || stage.pumpGeneration != generation) return;
+        stage.pumpScheduled = NO;
+        [stage pumpAt:CACurrentMediaTime()];
     });
 }
 
@@ -1920,6 +1929,9 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     // 舞台上没有别的横幅时才换速度：正在飞的和排队的始终同速
     if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);
     CFTimeInterval now = CACurrentMediaTime();
+    // 先让已经在排队的占掉现在空着的行，再决定新来的这条是直接飞还是排队：
+    // 否则有空行时新消息还得跟着排，队满时甚至会丢掉本来可以起飞的那条（审查 #289）
+    [self pumpAt:now];
     NSInteger lane = self.waiting.count ? -1 : [self freeLaneAt:now];
     if (lane >= 0) {
         [self launch:item lane:lane at:now];
@@ -1928,9 +1940,11 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
         [self.waiting addObject:item];
         if (self.waiting.count > IKFlyQueueLimit) {
             // 队满：丢掉排得最久的那条，新消息优先
-            self.waiting.firstObject.pending = NO;
+            IKFlyByItem *dropped = self.waiting.firstObject;
+            dropped.pending = NO;
             [self.waiting removeObjectAtIndex:0];
             self.droppedCount++;
+            if (self.itemEnded) self.itemEnded(dropped);
         }
         [self schedulePumpAt:now];
     }
@@ -1938,6 +1952,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 }
 
 - (void)removeAllItems {
+    NSArray<IKFlyByItem *> *ended = [self.items arrayByAddingObjectsFromArray:self.waiting];
     for (IKFlyByItem *item in self.items) {
         [item.layer removeAllAnimations];
         [item removeFromSuperview];
@@ -1945,6 +1960,10 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     [self.items removeAllObjects];
     for (IKFlyByItem *item in self.waiting) item.pending = NO;
     [self.waiting removeAllObjects];
+    // 之前排好的“等空行”定时任务是按被清掉的那一批算的：作废，免得新一批的排队被它挡住
+    self.pumpGeneration++;
+    self.pumpScheduled = NO;
+    if (self.itemEnded) for (IKFlyByItem *item in ended) self.itemEnded(item);
 }
 
 @end

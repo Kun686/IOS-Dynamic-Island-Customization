@@ -388,6 +388,17 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
         self.flyStage = [IKFlyByStage new];
         self.flyItems = [NSMapTable strongToWeakObjectsMapTable];
         [self.container addSubview:self.flyStage];
+        __weak typeof(self) weak = self;
+        // 排队的横幅真正起飞时补一行日志：只有 lane=queued 的话，导出里看不出它后来有没有出现
+        self.flyStage.queuedItemLaunched = ^(IKFlyByItem *item) {
+            [IKPrefs log:[NSString stringWithFormat:@"notif fly orientation=%ld lane=%ld from=queue", (long)weak.orientation, (long)item.lane]];
+        };
+        self.flyStage.itemEnded = ^(IKFlyByItem *item) {
+            if (!item.token) return;
+            [weak.flyItems removeObjectForKey:@(item.token)];
+            [NSNotificationCenter.defaultCenter postNotificationName:IKNotificationPresentationDidEndNotification
+                                                              object:weak userInfo:@{@"token":@(item.token)}];
+        };
     }
     [self.flyStage layoutInContainer:self.container orientation:self.orientation];
     IKPrefs *p = [IKPrefs shared];
@@ -396,6 +407,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     NSUInteger token = IKFlyTokenBase + (++self.flyCount);
+    item.token = token;
     if (item) [self.flyItems setObject:item forKey:@(token)];
     // 没建出来（舞台还没有宽度）、排队、直接起飞，日志里分开写
     if (!item) [IKPrefs log:@"notif fly skipped reason=emptyStage"];

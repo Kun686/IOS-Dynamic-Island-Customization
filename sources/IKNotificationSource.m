@@ -877,8 +877,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @property (nonatomic, strong) NSMutableOrderedSet<NSArray<NSString *> *> *seen; // 应用、通知 ID
 @property (nonatomic, copy) NSString *presentedSection, *presentedBulletinID;
 @property (nonatomic) NSUInteger presentedToken;
-// 横屏时几条横幅可以同时在飞：除了最近一条（上面三项），之前展示、现在还在显示的也各记一份
-// @{section, bulletinID, token, update}，补送的图片按应用和通知 ID 找回它自己那一条。不在显示了就清掉，最多 8 条
+// 横屏时几条横幅可以同时在飞或排队：除了最近一条（上面三项），之前展示、现在还在显示的也各记一份
+// @{section, bulletinID, token, update}，补送的图片按应用和通知 ID 找回它自己那一条。
+// 留不留只看那条横幅还在不在（飞完、被丢、被清空时控制器会发通知）；不按条数淘汰还有效的
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *earlierPresentations;
 @property (nonatomic) double nextUnrelatedRevisionLog;
 @property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups);
@@ -898,8 +899,22 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     if (self) {
         _seen = [NSMutableOrderedSet orderedSet];
         _dumpedSections = [NSMutableSet set];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentationDidEnd:)
+                                                   name:IKNotificationPresentationDidEndNotification object:nil];
     }
     return self;
+}
+
+// 一条横屏横幅不再显示了：解除它的补图关联（闭包里带着这条通知的取图状态，不必留到下一条通知来）
+- (void)presentationDidEnd:(NSNotification *)note {
+    dispatch_block_t release = ^{
+        NSUInteger token = [note.userInfo[@"token"] unsignedIntegerValue];
+        [self pruneEarlierPresentations];
+        if (token && token == self.presentedToken && ![IKController.shared isCurrentNotificationToken:token])
+            self.updateDeliveredImage = nil;
+    };
+    if (NSThread.isMainThread) release();
+    else dispatch_async(dispatch_get_main_queue(), release);
 }
 
 - (void)start {
@@ -988,12 +1003,10 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     if (!self.earlierPresentations) self.earlierPresentations = [NSMutableArray array];
     [self.earlierPresentations addObject:@{@"section":self.presentedSection, @"bulletinID":self.presentedBulletinID,
                                           @"token":@(self.presentedToken), @"update":(id)self.updateDeliveredImage ?: (id)NSNull.null}];
-    while (self.earlierPresentations.count > 8) [self.earlierPresentations removeObjectAtIndex:0];
-    // 横幅最多飞十几秒：到时候再清一次，不必等下一条通知来
-    __weak typeof(self) weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weak pruneEarlierPresentations];
-    });
+    // 上面已经清掉了不在显示的。同时有效的横幅数由舞台限制（三行在飞的加上最多 6 条排队的，窄横幅时二十来条），
+    // 这里不按条数淘汰还有效的：0.7.12 的上限是 8，第 10 条到达时会把还在飞的第一条挤掉（审查 #289）。
+    // 64 只是防止万一失控的保险
+    while (self.earlierPresentations.count > 64) [self.earlierPresentations removeObjectAtIndex:0];
 }
 
 - (NSDictionary *)earlierPresentationForSection:(NSString *)section bulletinID:(NSString *)identifier {

@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 
 extern NSString *const IKSystemIslandDidChangeNotification;
+// 一条横屏横幅不再显示（飞完、队满被丢、被清空）时发出，userInfo 里 token 是它的编号。通知源据此解除这条通知的补图关联
+#define IKNotificationPresentationDidEndNotification @"IKNotificationPresentationDidEnd"
 
 // 系统岛此刻的实际位置，来自 SpringBoard 的 SBSSystemApertureLayoutMonitor。
 // 覆盖模式用它决定胶囊至少要多宽；系统岛展开（长按、来电等）时胶囊让开。
