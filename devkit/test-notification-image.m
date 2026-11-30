@@ -171,13 +171,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return acceptedUpdates == 1; }, "the SDK sender image is applied to the displayed notification");
     check(presentedImage.size.width == 240 && presentedAsSender, "the notification shows the sender pixels as an avatar");
 
-    [notifications handleBulletin:withAvatar feed:1 fresh:YES];
+    [notifications handleBulletin:bulletin(nil, payload) feed:1 fresh:YES];
     [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
     waitFor(^BOOL{ return rejectedUpdates == 1; }, "a sender image callback for a replaced notification is rejected");
     check(presentedImage.size.width == 160 && !presentedAsSender, "a late avatar leaves the newer notification image intact");
 
     [IKPrefs shared].wechatAutoAvatar = NO;
-    [notifications handleBulletin:withAvatar feed:1 fresh:YES];
+    [notifications handleBulletin:bulletin(nil, payload) feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == 5; }, "a notification is still presented with auto-avatar disabled");
     NSString *log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
     check(!presentedAsSender && acceptedUpdates == 1 && [log containsString:@"payload=intentParameter"] &&
@@ -236,6 +236,43 @@ int main(int argc, char **argv) { @autoreleasepool {
           "record a matching bulletin after it leaves the island without updating the image");
     check([[log componentsSeparatedByString:@"app=com.fixture.mail feed=-"] count] == 2,
           "limit unrelated revisions while preserving updates from the current app");
+
+    FixtureBulletin *firstFeed = bulletin(nil, nil);
+    firstFeed.sectionID = @"com.fixture.messages";
+    [notifications handleBulletin:firstFeed feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == 8; }, "present the first feed once");
+    FixtureBulletin *otherFeed = bulletin(nil, nil);
+    otherFeed.sectionID = firstFeed.sectionID;
+    otherFeed.bulletinID = firstFeed.bulletinID;
+    otherFeed.communicationContext = @{@"sender":@{@"imageData":bytes}};
+    [notifications observer:nil addBulletin:otherFeed forFeed:2];
+    waitFor(^BOOL{ return presentedAsSender; }, "use sender pixels from an add callback for the visible notification");
+    check(presentations == 8 && presentedImage.size.width == 160,
+          "a supplemental add updates the image without replaying the banner");
+
+    FixtureBulletin *firstAlert = bulletin(content, nil);
+    FixtureBulletin *secondAlert = bulletin(nil, payload);
+    secondAlert.bulletinID = firstAlert.bulletinID;
+    [notifications observer:nil addBulletin:firstAlert forFeed:1 playLightsAndSirens:YES withReply:nil];
+    [notifications observer:nil addBulletin:secondAlert forFeed:2 playLightsAndSirens:YES withReply:nil];
+    waitFor(^BOOL{ return presentedAsSender && presentedImage.size.width == 240; },
+            "use the original intent image when another alerting feed supplies it");
+    check(presentations == 9, "two alerting feeds for the same message present it once");
+
+    FixtureBulletin *newer = bulletin(nil, nil);
+    [notifications handleBulletin:newer feed:1 fresh:YES];
+    [notifications observer:nil addBulletin:otherFeed forFeed:2];
+    [notifications observer:nil addBulletin:secondAlert forFeed:3 playLightsAndSirens:NO withReply:nil];
+    __block BOOL feedsDone = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ feedsDone = YES; });
+    waitFor(^BOOL{ return feedsDone; }, "process supplemental feeds after the original notifications leave");
+    check(presentations == 10 && !presentedAsSender, "supplemental feeds cannot replay history or replace a newer image");
+
+    log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check([log containsString:@"callback=addForFeed app=com.fixture.messages feed=2 sameBulletin=1 showing=1 eligible=1"] &&
+          [log containsString:@"callback=addDuplicate app=com.tencent.xin feed=2 sameBulletin=1 showing=1 eligible=1"] &&
+          ![log containsString:otherFeed.bulletinID],
+          "distinguish the two add paths without writing bulletin identifiers");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

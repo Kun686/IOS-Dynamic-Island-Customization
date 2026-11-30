@@ -707,7 +707,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @interface IKNotificationSource ()
 @property (nonatomic, strong) NSMutableSet<NSString *> *dumpedSections; // 每个应用只记一次结构
 @property (nonatomic, strong) id observer;
-@property (nonatomic, strong) NSMutableOrderedSet<NSString *> *seen; // 同一条通知会从多个 feed 各来一次
+@property (nonatomic, strong) NSMutableOrderedSet<NSArray<NSString *> *> *seen; // 应用、通知 ID
 @property (nonatomic, copy) NSString *presentedSection, *presentedBulletinID;
 @property (nonatomic) NSUInteger presentedToken;
 @property (nonatomic) double nextUnrelatedRevisionLog;
@@ -723,11 +723,18 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     return s;
 }
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _seen = [NSMutableOrderedSet orderedSet];
+        _dumpedSections = [NSMutableSet set];
+    }
+    return self;
+}
+
 - (void)start {
     IKStartIntentsImageSelfCheck();
     if (self.observer) return;
-    self.seen = [NSMutableOrderedSet orderedSet];
-    self.dumpedSections = [NSMutableSet set];
 
     dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_NOW);
     Class cls = NSClassFromString(@"BBObserver");
@@ -776,43 +783,45 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 }
 
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed {
-    // 这个回调多用于补发已有通知，只记录不显示
-    IKNotifLog(@"补发：%@ feed=%llu", IKString(bulletin, @"sectionID"), feed);
+    [self handleBulletin:bulletin feed:feed fresh:NO];
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
-    [self handleBulletinRevision:bulletin callback:@"modify" feed:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self handleBulletinRevision:bulletin callback:@"modify" feed:nil];
+    });
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin forFeed:(unsigned long long)feed {
-    [self handleBulletinRevision:bulletin callback:@"modifyForFeed" feed:@(feed)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self handleBulletinRevision:bulletin callback:@"modifyForFeed" feed:@(feed)];
+    });
 }
 
+// 在展示通知的主队列上，用同一组标识处理其他 feed 和修改回调。
 - (void)handleBulletinRevision:(id)bulletin callback:(NSString *)callback feed:(NSNumber *)feed {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSString *app = IKString(bulletin, @"sectionID");
-        NSString *identifier = IKString(bulletin, @"bulletinID");
-        BOOL sameApp = [app isEqualToString:self.presentedSection];
-        BOOL sameBulletin = sameApp && identifier.length && [identifier isEqualToString:self.presentedBulletinID];
-        BOOL appOnIsland = sameApp && [IKController.shared isCurrentNotificationToken:self.presentedToken];
-        BOOL showing = sameBulletin && appOnIsland;
-        if (!sameBulletin && !appOnIsland) {
-            double now = NSProcessInfo.processInfo.systemUptime;
-            if (now < self.nextUnrelatedRevisionLog) return;
-            self.nextUnrelatedRevisionLog = now + 10;
-        }
-        id senderImage = IKDeliveredSenderImageValue(bulletin);
-        NSString *intentSource = nil;
-        INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
-        NSArray *attachments = IKNotificationAttachmentGroups(IKValue(bulletin, @"content"),
-            IKValue(bulletin, @"primaryAttachment"), IKValue(bulletin, @"additionalAttachments"));
-        BOOL eligible = showing && self.updateDeliveredImage != nil;
-        // 只记字段是否到达，不写通知 ID、文字、文件路径或代理地址。
-        IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ sameBulletin=%d showing=%d eligible=%d sender=%d intent=%@ attachments=%d",
-                   callback, app ?: @"-", feed ?: @"-", sameBulletin, showing, eligible,
-                   senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
-        if (eligible) self.updateDeliveredImage(senderImage, intentImage, attachments);
-    });
+    NSString *app = IKString(bulletin, @"sectionID");
+    NSString *identifier = IKString(bulletin, @"bulletinID");
+    BOOL sameApp = [app isEqualToString:self.presentedSection];
+    BOOL sameBulletin = sameApp && identifier.length && [identifier isEqualToString:self.presentedBulletinID];
+    BOOL appOnIsland = sameApp && [IKController.shared isCurrentNotificationToken:self.presentedToken];
+    BOOL showing = sameBulletin && appOnIsland;
+    if (!sameBulletin && !appOnIsland) {
+        double now = NSProcessInfo.processInfo.systemUptime;
+        if (now < self.nextUnrelatedRevisionLog) return;
+        self.nextUnrelatedRevisionLog = now + 10;
+    }
+    id senderImage = IKDeliveredSenderImageValue(bulletin);
+    NSString *intentSource = nil;
+    INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
+    NSArray *attachments = IKNotificationAttachmentGroups(IKValue(bulletin, @"content"),
+        IKValue(bulletin, @"primaryAttachment"), IKValue(bulletin, @"additionalAttachments"));
+    BOOL eligible = showing && self.updateDeliveredImage != nil;
+    // 只记字段是否到达，不写通知 ID、文字、文件路径或代理地址。
+    IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ sameBulletin=%d showing=%d eligible=%d sender=%d intent=%@ attachments=%d",
+               callback, app ?: @"-", feed ?: @"-", sameBulletin, showing, eligible,
+               senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
+    if (eligible) self.updateDeliveredImage(senderImage, intentImage, attachments);
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
 - (void)observer:(id)observer noteServerConnectionStateChanged:(BOOL)connected {
@@ -820,23 +829,30 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 }
 
 - (void)handleBulletin:(id)bulletin feed:(unsigned long long)feed fresh:(BOOL)fresh {
-    NSString *bundleID = IKString(bulletin, @"sectionID");
-    NSString *bulletinID = IKString(bulletin, @"bulletinID");
-    NSString *title = IKString(bulletin, @"title");
-    NSString *subtitle = IKString(bulletin, @"subtitle");
-    NSString *message = IKString(bulletin, @"message");
-    // 日志里不写通知正文，只记来源和长度
-    IKNotifLog(@"收到：%@ feed=%llu fresh=%d title.len=%lu message.len=%lu", bundleID, feed, fresh,
-               (unsigned long)title.length, (unsigned long)message.length);
-
-    if (!fresh || bundleID.length == 0) return;
-    if (bulletinID.length) {
-        if ([self.seen containsObject:bulletinID]) return;
-        [self.seen addObject:bulletinID];
-        if (self.seen.count > 200) [self.seen removeObjectAtIndex:0];
-    }
-
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *bundleID = IKString(bulletin, @"sectionID");
+        if (!bundleID.length) return;
+        if (!fresh) {
+            [self handleBulletinRevision:bulletin callback:@"addForFeed" feed:@(feed)];
+            return;
+        }
+
+        NSString *bulletinID = IKString(bulletin, @"bulletinID");
+        NSString *title = IKString(bulletin, @"title");
+        NSString *subtitle = IKString(bulletin, @"subtitle");
+        NSString *message = IKString(bulletin, @"message");
+        IKNotifLog(@"收到：%@ feed=%llu fresh=1 title.len=%lu message.len=%lu", bundleID, feed,
+                   (unsigned long)title.length, (unsigned long)message.length);
+        if (bulletinID.length) {
+            NSArray<NSString *> *key = @[bundleID, bulletinID];
+            if ([self.seen containsObject:key]) {
+                [self handleBulletinRevision:bulletin callback:@"addDuplicate" feed:@(feed)];
+                return;
+            }
+            [self.seen addObject:key];
+            if (self.seen.count > 200) [self.seen removeObjectAtIndex:0];
+        }
+
         IKController *ctl = [IKController shared];
         if (![ctl shouldTakeBundle:bundleID]) return;
 
