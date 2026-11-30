@@ -122,7 +122,9 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 
 // 一条飞过屏幕的消息：半透明的胶囊，左边头像或应用图标，右边“标题  正文”一行
 @interface IKFlyByItem : UIView
-@property (nonatomic, readonly) NSInteger lane;   // 第几行（0 起）
+@property (nonatomic, readonly) NSInteger lane;      // 第几行（0 起）；还在排队时是 -1
+@property (nonatomic, readonly) BOOL pending;        // 三行都占着，排队等空行
+@property (nonatomic, readonly, getter=isLive) BOOL live;   // 在排队或者在飞：晚到的头像还能换上去
 - (void)setIcon:(UIImage *)icon round:(BOOL)round;
 @end
 
@@ -131,8 +133,11 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @interface IKFlyByStage : UIView
 // 按屏幕方向摆好舞台。container 没有跟着屏幕转（宽 < 高）时舞台自己转 90°，里面的坐标按横屏算
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
-// 放出一条，duration 秒飞过整个屏幕。前一条的尾巴还没进场时排到下一行，最多三行
+// 放出一条。所有横幅用同一个速度（最宽的那种横幅 duration 秒飞过整个屏幕），所以同一行里后面的追不上前面的。
+// 前一条的尾巴还没完全进场时排到下一行，最多三行；三行都占着就排队等空行，队里最多 6 条，再多就丢掉排得最久的。
+// 舞台没有宽度（还没摆好）时返回 nil
 - (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
               titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration;
 - (void)removeAllItems;
+@property (nonatomic, readonly) NSUInteger droppedCount;   // 因为队满被丢掉的条数（累计）
 @end

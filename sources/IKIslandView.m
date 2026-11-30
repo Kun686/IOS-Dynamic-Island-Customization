@@ -1717,13 +1717,16 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 #pragma mark - 横屏时飞过屏幕的消息
 
 static const CGFloat IKFlyHeight = 38, IKFlyIconSide = 28, IKFlyLaneGap = 8, IKFlyTop = 12;
+static const CGFloat IKFlyFollowGap = 36;        // 同一行里前后两条之间留的空
 static const NSInteger IKFlyLanes = 3;
+static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排这么多条
 
 @interface IKFlyByItem ()
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *messageLabel;
 @property (nonatomic) NSInteger lane;
+@property (nonatomic) BOOL pending;
 @property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
 @end
 
@@ -1754,6 +1757,8 @@ static const NSInteger IKFlyLanes = 3;
     }
     return self;
 }
+
+- (BOOL)isLive { return self.pending || self.superview != nil; }
 
 - (void)setIcon:(UIImage *)icon round:(BOOL)round {
     self.iconView.image = icon;
@@ -1787,7 +1792,11 @@ static const NSInteger IKFlyLanes = 3;
 
 @interface IKFlyByStage ()
 @property (nonatomic, strong) CAGradientLayer *edgeMask;
-@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *items;
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *items;     // 在飞的
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *waiting;   // 排队等空行的，先到先飞
+@property (nonatomic) CGFloat speed;             // 在飞的和排队的共用的速度（pt/秒）
+@property (nonatomic) BOOL pumpScheduled;
+@property (nonatomic) NSUInteger droppedCount;
 @end
 
 @implementation IKFlyByStage
@@ -1798,6 +1807,7 @@ static const NSInteger IKFlyLanes = 3;
         self.userInteractionEnabled = NO;
         self.backgroundColor = [UIColor clearColor];
         _items = [NSMutableArray array];
+        _waiting = [NSMutableArray array];
         // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
         _edgeMask = [CAGradientLayer layer];
         _edgeMask.startPoint = CGPointMake(0, 0.5);
@@ -1826,40 +1836,30 @@ static const NSInteger IKFlyLanes = 3;
     [CATransaction commit];
 }
 
-// 找一行空着的：这一行最后放出去的那条尾巴已经进场。都占着时用最早空出来的那一行
-- (NSInteger)laneAt:(CFTimeInterval)now {
-    NSInteger best = 0;
-    CFTimeInterval bestFree = HUGE_VAL;
-    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) {
-        CFTimeInterval freeAt = 0;
-        for (IKFlyByItem *item in self.items) if (item.lane == lane) freeAt = MAX(freeAt, item.clearsLaneAt);
-        if (freeAt <= now) return lane;
-        if (freeAt < bestFree) { bestFree = freeAt; best = lane; }
-    }
-    return best;
+// 每一行什么时候空出来：这一行最后放出去的那条，尾巴完全进场并留出间隔
+- (CFTimeInterval)freeTimeOfLane:(NSInteger)lane {
+    CFTimeInterval freeAt = 0;
+    for (IKFlyByItem *item in self.items) if (item.lane == lane) freeAt = MAX(freeAt, item.clearsLaneAt);
+    return freeAt;
 }
 
-- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
-              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration {
-    CGFloat W = self.bounds.size.width;
-    if (W <= 0) return nil;
-    IKFlyByItem *item = [IKFlyByItem new];
-    item.titleLabel.text = title ?: @"";
-    item.titleLabel.textColor = titleColor ?: [UIColor whiteColor];
-    // 正文只取第一行，换行压成空格
-    NSString *line = [[message ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
-    item.messageLabel.text = line;
-    item.messageLabel.textColor = messageColor ?: [UIColor colorWithWhite:1 alpha:0.8];
-    [item setIcon:icon round:round];
-    CGSize size = [item layoutForMaxWidth:MIN(W * 0.62, 460)];
-    duration = MAX(2, duration);
-    CFTimeInterval now = CACurrentMediaTime();
-    item.lane = [self laneAt:now];
-    CGFloat from = W + size.width / 2, to = -size.width / 2;
-    item.clearsLaneAt = now + (size.width + 36) / ((from - to) / duration);
-    item.bounds = (CGRect){CGPointZero, size};
+// 现在空着的一行；都占着返回 -1
+- (NSInteger)freeLaneAt:(CFTimeInterval)now {
+    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) if ([self freeTimeOfLane:lane] <= now) return lane;
+    return -1;
+}
+
+// 把一条放进某一行开始飞。速度是共用的，飞过的时间按这一条自己的宽度算：
+// 0.7.11 每条都用同样的时间，宽的横幅就飞得快，会在同一行里追上前面窄的（审查 #284）
+- (void)launch:(IKFlyByItem *)item lane:(NSInteger)lane at:(CFTimeInterval)now {
+    CGFloat W = self.bounds.size.width, w = item.bounds.size.width;
+    CGFloat from = W + w / 2, to = -w / 2;
+    NSTimeInterval duration = (from - to) / self.speed;
+    item.pending = NO;
+    item.lane = lane;
+    item.clearsLaneAt = now + (w + IKFlyFollowGap) / self.speed;
     // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
-    item.center = CGPointMake(to, IKFlyTop + item.lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
+    item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
     [self addSubview:item];
     [self.items addObject:item];
     CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
@@ -1876,6 +1876,64 @@ static const NSInteger IKFlyLanes = 3;
         [done removeFromSuperview];
         [weak.items removeObject:done];
     });
+}
+
+// 有空行就让排队的按先后顺序起飞；还有剩下的，等下一行空出来再来
+- (void)pumpAt:(CFTimeInterval)now {
+    while (self.waiting.count) {
+        NSInteger lane = [self freeLaneAt:now];
+        if (lane < 0) break;
+        IKFlyByItem *next = self.waiting.firstObject;
+        [self.waiting removeObjectAtIndex:0];
+        [self launch:next lane:lane at:now];
+    }
+    if (self.waiting.count) [self schedulePumpAt:now];
+}
+
+- (void)schedulePumpAt:(CFTimeInterval)now {
+    if (self.pumpScheduled) return;
+    CFTimeInterval soonest = HUGE_VAL;
+    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
+    self.pumpScheduled = YES;
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        weak.pumpScheduled = NO;
+        [weak pumpAt:CACurrentMediaTime()];
+    });
+}
+
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration {
+    CGFloat W = self.bounds.size.width;
+    if (W <= 0) return nil;
+    IKFlyByItem *item = [IKFlyByItem new];
+    item.titleLabel.text = title ?: @"";
+    item.titleLabel.textColor = titleColor ?: [UIColor whiteColor];
+    // 正文只取第一行，换行压成空格
+    NSString *line = [[message ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    item.messageLabel.text = line;
+    item.messageLabel.textColor = messageColor ?: [UIColor colorWithWhite:1 alpha:0.8];
+    [item setIcon:icon round:round];
+    CGFloat widest = MIN(W * 0.62, 460);
+    item.bounds = (CGRect){CGPointZero, [item layoutForMaxWidth:widest]};
+    item.lane = -1;
+    // 舞台上没有别的横幅时才换速度：正在飞的和排队的始终同速
+    if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);
+    CFTimeInterval now = CACurrentMediaTime();
+    NSInteger lane = self.waiting.count ? -1 : [self freeLaneAt:now];
+    if (lane >= 0) {
+        [self launch:item lane:lane at:now];
+    } else {
+        item.pending = YES;
+        [self.waiting addObject:item];
+        if (self.waiting.count > IKFlyQueueLimit) {
+            // 队满：丢掉排得最久的那条，新消息优先
+            self.waiting.firstObject.pending = NO;
+            [self.waiting removeObjectAtIndex:0];
+            self.droppedCount++;
+        }
+        [self schedulePumpAt:now];
+    }
     return item;
 }
 
@@ -1885,6 +1943,8 @@ static const NSInteger IKFlyLanes = 3;
         [item removeFromSuperview];
     }
     [self.items removeAllObjects];
+    for (IKFlyByItem *item in self.waiting) item.pending = NO;
+    [self.waiting removeAllObjects];
 }
 
 @end

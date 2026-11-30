@@ -877,6 +877,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 @property (nonatomic, strong) NSMutableOrderedSet<NSArray<NSString *> *> *seen; // 应用、通知 ID
 @property (nonatomic, copy) NSString *presentedSection, *presentedBulletinID;
 @property (nonatomic) NSUInteger presentedToken;
+// 横屏时几条横幅可以同时在飞：除了最近一条（上面三项），之前展示、现在还在显示的也各记一份
+// @{section, bulletinID, token, update}，补送的图片按应用和通知 ID 找回它自己那一条。不在显示了就清掉，最多 8 条
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *earlierPresentations;
 @property (nonatomic) double nextUnrelatedRevisionLog;
 @property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups);
 @end
@@ -970,6 +973,37 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     });
 }
 
+- (void)pruneEarlierPresentations {
+    NSIndexSet *gone = [self.earlierPresentations indexesOfObjectsPassingTest:^BOOL(NSDictionary *entry, NSUInteger index, BOOL *stop) {
+        return ![IKController.shared isCurrentNotificationToken:[entry[@"token"] unsignedIntegerValue]];
+    }];
+    if (gone.count) [self.earlierPresentations removeObjectsAtIndexes:gone];
+}
+
+// 新的一条要占用“最近一条”的位置了：上一条如果还在显示（横屏时还在飞），挪到 earlierPresentations 里
+- (void)keepPresentedAsEarlier {
+    [self pruneEarlierPresentations];
+    if (!self.presentedSection.length || !self.presentedBulletinID.length) return;
+    if (![IKController.shared isCurrentNotificationToken:self.presentedToken]) return;
+    if (!self.earlierPresentations) self.earlierPresentations = [NSMutableArray array];
+    [self.earlierPresentations addObject:@{@"section":self.presentedSection, @"bulletinID":self.presentedBulletinID,
+                                          @"token":@(self.presentedToken), @"update":(id)self.updateDeliveredImage ?: (id)NSNull.null}];
+    while (self.earlierPresentations.count > 8) [self.earlierPresentations removeObjectAtIndex:0];
+    // 横幅最多飞十几秒：到时候再清一次，不必等下一条通知来
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weak pruneEarlierPresentations];
+    });
+}
+
+- (NSDictionary *)earlierPresentationForSection:(NSString *)section bulletinID:(NSString *)identifier {
+    [self pruneEarlierPresentations];
+    if (!section.length || !identifier.length) return nil;
+    for (NSDictionary *entry in self.earlierPresentations)
+        if ([entry[@"section"] isEqual:section] && [entry[@"bulletinID"] isEqual:identifier]) return entry;
+    return nil;
+}
+
 // 在展示通知的主队列上，用同一组标识处理其他 feed 和修改回调。
 - (void)handleBulletinRevision:(id)bulletin callback:(NSString *)callback feed:(NSNumber *)feed {
     NSString *app = IKString(bulletin, @"sectionID");
@@ -978,6 +1012,16 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     BOOL sameBulletin = sameApp && identifier.length && [identifier isEqualToString:self.presentedBulletinID];
     BOOL appOnIsland = sameApp && [IKController.shared isCurrentNotificationToken:self.presentedToken];
     BOOL showing = sameBulletin && appOnIsland;
+    void (^update)(id, INImage *, NSArray *) = self.updateDeliveredImage;
+    if (!showing) {
+        // 不是最近那一条：看看是不是先到、还在飞的某一条横幅（审查 #284：它补送的图片以前会被丢掉）
+        NSDictionary *earlier = [self earlierPresentationForSection:app bulletinID:identifier];
+        if (earlier) {
+            sameBulletin = YES;
+            showing = YES;
+            update = earlier[@"update"] == NSNull.null ? nil : earlier[@"update"];
+        }
+    }
     if (!sameBulletin && !appOnIsland) {
         double now = NSProcessInfo.processInfo.systemUptime;
         if (now < self.nextUnrelatedRevisionLog) return;
@@ -988,12 +1032,12 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
     NSArray *attachments = IKNotificationAttachmentGroups(IKValue(bulletin, @"content"),
         IKValue(bulletin, @"primaryAttachment"), IKValue(bulletin, @"additionalAttachments"));
-    BOOL eligible = showing && self.updateDeliveredImage != nil;
+    BOOL eligible = showing && update != nil;
     // 只记字段是否到达，不写通知 ID、文字、文件路径或代理地址。
     IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ sameBulletin=%d showing=%d eligible=%d sender=%d intent=%@ attachments=%d",
                callback, app ?: @"-", feed ?: @"-", sameBulletin, showing, eligible,
                senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
-    if (eligible) self.updateDeliveredImage(senderImage, intentImage, attachments);
+    if (eligible) update(senderImage, intentImage, attachments);
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
 - (void)observer:(id)observer noteServerConnectionStateChanged:(BOOL)connected {
@@ -1147,6 +1191,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender];
 
+        [self keepPresentedAsEarlier];
         self.presentedSection = bundleID;
         self.presentedBulletinID = bulletinID;
         self.presentedToken = notificationToken;

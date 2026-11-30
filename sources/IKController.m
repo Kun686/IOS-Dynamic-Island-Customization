@@ -379,7 +379,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 
 - (IKFlyByItem *)flyItemForToken:(NSUInteger)token {
     IKFlyByItem *item = token >= IKFlyTokenBase ? [self.flyItems objectForKey:@(token)] : nil;
-    return item.superview ? item : nil;
+    return item.live ? item : nil;   // 在排队等空行的也算：晚到的头像先换上，起飞时就是对的
 }
 
 - (NSUInteger)flyNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName title:(NSString *)title
@@ -397,7 +397,11 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     NSUInteger token = IKFlyTokenBase + (++self.flyCount);
     if (item) [self.flyItems setObject:item forKey:@(token)];
-    [IKPrefs log:[NSString stringWithFormat:@"notif fly orientation=%ld lane=%ld", (long)self.orientation, (long)item.lane]];
+    // 没建出来（舞台还没有宽度）、排队、直接起飞，日志里分开写
+    if (!item) [IKPrefs log:@"notif fly skipped reason=emptyStage"];
+    else if (item.pending) [IKPrefs log:[NSString stringWithFormat:@"notif fly orientation=%ld lane=queued dropped=%lu",
+                                         (long)self.orientation, (unsigned long)MIN(self.flyStage.droppedCount, 999)]];
+    else [IKPrefs log:[NSString stringWithFormat:@"notif fly orientation=%ld lane=%ld", (long)self.orientation, (long)item.lane]];
     return token;
 }
 
@@ -1102,6 +1106,11 @@ static NSInteger IKStateKind(IKState state) {
 }
 
 - (void)update {
+    // 关掉了“横屏时消息飞过屏幕”、通知总开关或运行开关，或者已经不是横屏：还在飞的和排队的一起收掉
+    if (self.flyStage) {
+        IKPrefs *flyPrefs = [IKPrefs shared];
+        if (![self fliesInLandscape] || !flyPrefs.enabled || !flyPrefs.notifEnabled) [self.flyStage removeAllItems];
+    }
     if (!self.island) return;
     [self updateIsland];
     [self recordPlaybackView];

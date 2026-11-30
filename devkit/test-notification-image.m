@@ -11,6 +11,9 @@ static NSString *logFile;
 #import "../sources/IKNotificationSource.m"
 
 static NSUInteger checks, presentations, activeNotificationToken, acceptedUpdates, rejectedUpdates;
+// 横屏时还在飞的横幅：它们的编号一直有效，直到飞完；补上的图片记在 flyImages 里
+static NSMutableSet<NSNumber *> *flyingTokens;
+static NSMutableDictionary<NSNumber *, UIImage *> *flyImages;
 static UIImage *presentedImage;
 static BOOL presentedAsSender;
 
@@ -31,7 +34,9 @@ static BOOL presentedAsSender;
     return controller;
 }
 - (BOOL)shouldTakeBundle:(NSString *)bundleID { return YES; }
-- (BOOL)isCurrentNotificationToken:(NSUInteger)token { return token != 0 && token == activeNotificationToken; }
+- (BOOL)isCurrentNotificationToken:(NSUInteger)token {
+    return token != 0 && (token == activeNotificationToken || [flyingTokens containsObject:@(token)]);
+}
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)isSender {
@@ -41,6 +46,10 @@ static BOOL presentedAsSender;
     return activeNotificationToken;
 }
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
+    if (token != activeNotificationToken && [flyingTokens containsObject:@(token)]) {
+        flyImages[@(token)] = image;
+        return YES;
+    }
     if (![self isCurrentNotificationToken:token]) {
         rejectedUpdates++;
         return NO;
@@ -428,6 +437,43 @@ int main(int argc, char **argv) { @autoreleasepool {
         return [currentLog containsString:@"serviceResolve=skipped reason=missingServiceIdentifier serviceSource=- defaultCode=6002"];
     }, "log a missing service identifier without borrowing a different notification image URL");
     check(missingService.serviceCalls == 0, "avoid calling the service for an unidentified image");
+
+    // 0.7.12：横屏时两条横幅同时在飞，先到的那条之后才补送头像，也要落到它自己身上（审查 #284）
+    flyingTokens = [NSMutableSet set];
+    flyImages = [NSMutableDictionary dictionary];
+    FixtureBulletin *flyA = bulletin(nil, nil), *flyB = bulletin(nil, nil);
+    flyA.sectionID = flyB.sectionID = @"com.fixture.fly";
+    NSUInteger shownBefore = presentations;
+    [notifications observer:nil addBulletin:flyA forFeed:1 playLightsAndSirens:YES withReply:nil];
+    waitFor(^BOOL{ return presentations == shownBefore + 1; }, "present the first flying banner");
+    NSUInteger tokenA = activeNotificationToken;
+    [flyingTokens addObject:@(tokenA)];
+    [notifications observer:nil addBulletin:flyB forFeed:1 playLightsAndSirens:YES withReply:nil];
+    waitFor(^BOOL{ return presentations == shownBefore + 2; }, "present a second banner while the first is still flying");
+    NSUInteger tokenB = activeNotificationToken;
+    [flyingTokens addObject:@(tokenB)];
+    FixtureBulletin *lateA = bulletin(nil, nil);
+    lateA.sectionID = flyA.sectionID;
+    lateA.bulletinID = flyA.bulletinID;
+    lateA.communicationContext = @{@"sender":@{@"imageData":bytes}};
+    UIImage *shownOnB = presentedImage;
+    [notifications observer:nil modifyBulletin:lateA];
+    waitFor(^BOOL{ return flyImages[@(tokenA)] != nil; }, "a late sender image reaches the earlier banner that is still flying");
+    check(flyImages.count == 1 && presentedImage == shownOnB, "the later banner keeps its own icon");
+    log = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check([log containsString:@"callback=modify app=com.fixture.fly feed=- sameBulletin=1 showing=1 eligible=1 sender=1"],
+          "the revision is matched to the earlier banner by app and notification");
+    // 先到的那条飞完以后，再来的补图不再生效
+    [flyingTokens removeObject:@(tokenA)];
+    [flyImages removeAllObjects];
+    FixtureBulletin *tooLate = bulletin(nil, nil);
+    tooLate.sectionID = flyA.sectionID;
+    tooLate.bulletinID = flyA.bulletinID;
+    tooLate.communicationContext = @{@"sender":@{@"imageData":bytes}};
+    [notifications observer:nil modifyBulletin:tooLate];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+    check(flyImages.count == 0 && presentedImage == shownOnB, "nothing is applied once the earlier banner has left");
+    [flyingTokens removeAllObjects];
 
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;

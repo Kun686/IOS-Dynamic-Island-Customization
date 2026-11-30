@@ -261,8 +261,14 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             at(1.0, "message 2 while the first is still entering") {
                 ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小红", message: "收到，我大概七点到，你们先点菜不用等我，路上有点堵", avatar: nil)
             }
+            // 再连发四条：三行都占着时后面的排队，空出一行飞一条，不重叠
+            at(1.4, "four more at once") {
+                for (i, text) in ["第三条", "第四条：三行都占着，要排队", "第五条", "第六条"].enumerated() {
+                    ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "群聊 \(i + 3)", message: text, avatar: nil)
+                }
+            }
             at(3.2, "probe mid-flight") {}
-            at(9.5, "probe after both left") {}
+            at(9.5, "probe after the first ones left") {}
             return
         }
         if env["IK_TL"] == "recordtap" {

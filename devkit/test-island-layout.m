@@ -13,6 +13,11 @@ static void check(BOOL ok, const char *name) {
 }
 static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol; }
 
+// 测试里直接推进“现在”，让排队的横幅起飞
+@interface IKFlyByStage (Testing)
+- (void)pumpAt:(CFTimeInterval)now;
+@end
+
 // 文字（track）中心在岛坐标里的横坐标
 static CGFloat textCenter(UIView *row, UIView *track) {
     return CGRectGetMinX(row.frame) + CGRectGetMidX(track.frame);
@@ -470,16 +475,21 @@ int main(void) { @autoreleasepool {
           "the stage ignores touches and fades towards both sides");
     IKFlyByItem *first = [stage flyIcon:nil round:YES title:@"小明" message:@"今晚一起吃饭吗？" titleColor:nil messageColor:nil duration:7];
     CABasicAnimation *flying = (CABasicAnimation *)[first.layer animationForKey:@"ik.fly"];
-    CGFloat fw = first.bounds.size.width;
-    check(first.superview == stage && first.lane == 0 && near(first.bounds.size.height, 38, 0.01) && fw > 80 && fw <= 932 * 0.62 + 0.01 &&
-          !first.userInteractionEnabled, "one message is a short pill in the first lane");
+    // 最宽的那种横幅 7 秒飞过整个屏幕，所有横幅都用这个速度
+    CGFloat fw = first.bounds.size.width, widest = MIN(932 * 0.62, 460), speed = (932 + widest) / 7;
+    check(first.superview == stage && first.lane == 0 && first.isLive && !first.pending && near(first.bounds.size.height, 38, 0.01) &&
+          fw > 80 && fw < widest && !first.userInteractionEnabled, "one message is a short pill in the first lane");
     check([flying isKindOfClass:CABasicAnimation.class] && near([flying.fromValue doubleValue], 932 + fw / 2, 0.01) &&
-          near([flying.toValue doubleValue], -fw / 2, 0.01) && near(flying.duration, 7, 0.001) && near(first.center.x, -fw / 2, 0.01),
+          near([flying.toValue doubleValue], -fw / 2, 0.01) && near(first.center.x, -fw / 2, 0.01),
           "it flies from beyond the right edge to beyond the left edge");
     NSString *longText = [@"" stringByPaddingToLength:200 withString:@"很长的一条消息" startingAtIndex:0];
     IKFlyByItem *second = [stage flyIcon:nil round:NO title:@"小红" message:[longText stringByAppendingString:@"\n第二行"] titleColor:nil messageColor:nil duration:7];
-    check(second.lane == 1 && near(second.center.y - first.center.y, 46, 0.01) && near(second.bounds.size.width, MIN(932 * 0.62, 460), 0.5),
+    CABasicAnimation *flyingWide = (CABasicAnimation *)[second.layer animationForKey:@"ik.fly"];
+    check(second.lane == 1 && near(second.center.y - first.center.y, 46, 0.01) && near(second.bounds.size.width, widest, 0.5),
           "a message arriving while the first is still entering takes the next lane, and long text is capped");
+    check(near((932 + fw) / flying.duration, speed, 0.01) && near((932 + second.bounds.size.width) / flyingWide.duration, speed, 0.01) &&
+          flying.duration < flyingWide.duration && near(flyingWide.duration, 7, 0.01),
+          "every banner moves at the same speed, so a wide one cannot catch a narrow one ahead of it");
     UIView *firstIcon = [first valueForKey:@"iconView"], *secondIcon = [second valueForKey:@"iconView"];
     UILabel *secondMessage = [second valueForKey:@"messageLabel"];
     check(near(firstIcon.layer.cornerRadius, 14, 0.01) && near(secondIcon.layer.cornerRadius, 7, 0.01), "sender avatars are round, app icons are rounded squares");
@@ -487,8 +497,29 @@ int main(void) { @autoreleasepool {
           "long text stays inside the pill on one line");
     [second setIcon:[UIImage new] round:YES];
     check(near(secondIcon.layer.cornerRadius, 14, 0.01), "a late avatar replaces the icon in flight");
+    // 三行都占着：第四条排队，不挤进别人的行；排队的最多 6 条，再多就丢掉排得最久的
+    IKFlyByItem *third = [stage flyIcon:nil round:NO title:@"三" message:@"第三条" titleColor:nil messageColor:nil duration:7];
+    IKFlyByItem *fourth = [stage flyIcon:nil round:NO title:@"四" message:@"第四条" titleColor:nil messageColor:nil duration:7];
+    check(third.lane == 2 && fourth.pending && fourth.lane == -1 && !fourth.superview && fourth.isLive && ![fourth.layer animationForKey:@"ik.fly"],
+          "with all three lanes busy the next banner waits instead of overlapping one");
+    [fourth setIcon:[UIImage new] round:YES];
+    check(near(((UIView *)[fourth valueForKey:@"iconView"]).layer.cornerRadius, 14, 0.01), "a waiting banner still takes a late avatar");
+    NSMutableArray<IKFlyByItem *> *queued = [NSMutableArray array];
+    for (int i = 0; i < 6; i++)
+        [queued addObject:[stage flyIcon:nil round:NO title:@"排队" message:[NSString stringWithFormat:@"第 %d 条", i + 5] titleColor:nil messageColor:nil duration:3]];
+    NSArray *waiting = [stage valueForKey:@"waiting"];
+    check(waiting.count == 6 && !fourth.isLive && stage.droppedCount == 1 && waiting.firstObject == queued[0] && queued[5].pending,
+          "the queue is bounded: the one that waited longest is dropped");
+    [stage pumpAt:CACurrentMediaTime() + 60];
+    waiting = [stage valueForKey:@"waiting"];
+    CABasicAnimation *flyingQueued = (CABasicAnimation *)[queued[0].layer animationForKey:@"ik.fly"];
+    check(waiting.count == 3 && queued[0].lane == 0 && queued[1].lane == 1 && queued[2].lane == 2 && !queued[0].pending && queued[3].pending &&
+          queued[0].superview == stage, "when lanes free up the waiting banners take off in order, one per lane");
+    check(near((932 + queued[0].bounds.size.width) / flyingQueued.duration, speed, 0.01),
+          "banners that waited keep the shared speed even if the requested duration changed meanwhile");
     [stage removeAllItems];
-    check(stage.subviews.count == 0 && !first.superview && ![first.layer animationForKey:@"ik.fly"], "removing clears the stage");
+    check(stage.subviews.count == 0 && !first.superview && ![first.layer animationForKey:@"ik.fly"] && !queued[5].isLive &&
+          [[stage valueForKey:@"waiting"] count] == 0, "removing clears flying and waiting banners");
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }
