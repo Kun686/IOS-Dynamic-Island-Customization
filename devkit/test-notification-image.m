@@ -57,6 +57,7 @@ static BOOL presentedAsSender;
 @property(nonatomic, copy) NSDictionary *context;
 @property(nonatomic, copy) NSDictionary *communicationContext;
 @property(nonatomic, strong) id content;
+@property(nonatomic, strong) id primaryAttachment;
 @end
 @implementation FixtureBulletin
 @end
@@ -68,6 +69,30 @@ static BOOL presentedAsSender;
 @end
 @implementation FixtureAttachment
 - (NSURL *)URL { return self.fixtureURL; }
+@end
+
+@interface FixtureAttachmentMetadata : NSObject
+@property(nonatomic, copy) NSURL *URL;
+@end
+@implementation FixtureAttachmentMetadata
+@end
+
+@interface FixtureProxyImage : INImage
+@property(nonatomic, copy) NSString *fixtureService;
+@property(nonatomic, strong) UIImage *fixtureImage;
+@property(nonatomic) NSUInteger serviceCalls;
+@end
+@implementation FixtureProxyImage
+- (NSString *)_storageServiceIdentifier { return self.fixtureService; }
+- (void)fetchUIImageWithCompletion:(void (^)(UIImage *))completion { completion(nil); }
+- (id)_proxiedImageWithError:(NSError **)error {
+    *error = [NSError errorWithDomain:INIntentErrorDomain code:INIntentErrorImageStorageFailed userInfo:nil];
+    return nil;
+}
+- (id)retrieveProxiedImageSynchronouslyUsingService:(id)service error:(NSError **)error {
+    self.serviceCalls++;
+    return [IKValue(service, @"serviceIdentifier") isEqual:self.fixtureService] ? self.fixtureImage : nil;
+}
 @end
 
 static void check(BOOL ok, const char *name) {
@@ -295,6 +320,45 @@ int main(int argc, char **argv) { @autoreleasepool {
           [log containsString:@"callback=addQuiet app=com.tencent.xin feed=3 sameBulletin=0 showing=0 eligible=0"] &&
           ![log containsString:otherFeed.bulletinID],
           "distinguish all three add paths without writing bulletin identifiers");
+
+    FixtureAttachmentMetadata *metadata = [FixtureAttachmentMetadata new];
+    metadata.URL = picture;
+    FixtureBulletin *share = bulletin(nil, nil);
+    share.sectionID = @"com.fixture.messages";
+    share.primaryAttachment = metadata;
+    NSUInteger updatesBeforeShare = acceptedUpdates;
+    [notifications handleBulletin:share feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == 11; }, "present the delivered video cover");
+    check(!presentedAsSender && acceptedUpdates == updatesBeforeShare,
+          "a file delivered as attachment metadata stays a cover without being reapplied as a sender");
+    check(presentedImage.size.width == 160 && presentedImage.size.height == 80,
+          "bound the thumbnail decoded from a notification attachment URL");
+
+    FixtureProxyImage *knownService = class_createInstance(FixtureProxyImage.class, 0);
+    knownService.fixtureService = @"com.apple.Intents.INImageServiceConnection";
+    knownService.fixtureImage = inlineImage;
+    if ([NSClassFromString(@"INImageServiceConnection") respondsToSelector:NSSelectorFromString(@"sharedConnection")]) {
+        __block UIImage *resolved = nil;
+        __block NSString *route = nil;
+        IKResolveNotificationImage(knownService, nil, nil, ^(UIImage *image, NSString *stage) {
+            resolved = image;
+            route = stage;
+        });
+        waitFor(^BOOL{ return resolved != nil; }, "retrieve the delivered proxy using the service after a storage failure");
+        check(resolved == inlineImage && [route isEqual:@"serviceData"] && knownService.serviceCalls == 1,
+              "use the verified Intents service once and identify the resulting image source");
+    }
+    FixtureProxyImage *unknownService = class_createInstance(FixtureProxyImage.class, 0);
+    unknownService.fixtureService = @"com.fixture.otherImageService";
+    IKResolveNotificationImage(unknownService, nil, nil, ^(UIImage *image, NSString *stage) {
+        check(NO, "an unsupported service cannot produce an image");
+    });
+    waitFor(^BOOL{
+        NSString *currentLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        return [currentLog containsString:@"resolve=error domain=IntentsErrorDomain code=6002"];
+    }, "retain the default failure for an unknown service");
+    check(unknownService.serviceCalls == 0, "do not open a service named by an unrecognized identifier");
+
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

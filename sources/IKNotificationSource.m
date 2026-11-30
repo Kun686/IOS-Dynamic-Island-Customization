@@ -5,6 +5,7 @@
 #import "IKController.h"
 #import <ImageIO/ImageIO.h>
 #import <Intents/INIntent.h>
+#import <Intents/INIntentErrors.h>
 #import <IntentsUI/INImage+IntentsUI.h>
 #import <UserNotifications/UNNotificationAttachment.h>
 #import <UserNotifications/UNNotificationContent.h>
@@ -18,6 +19,7 @@
 #endif
 
 static NSString *const IKIntentsProxyScheme = @"intents-remote-image-proxy";
+static NSString *const IKIntentsImageServiceIdentifier = @"com.apple.Intents.INImageServiceConnection";
 
 static NSString *IKNotificationVersion(void) {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
@@ -491,7 +493,39 @@ static void IKStartIntentsImageSelfCheck(void) {
     });
 }
 
-static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
+static id IKReadProxyFromIntentsImageService(id proxy, NSString **status) {
+    *status = @"unavailable";
+    @try {
+        SEL retrieve = NSSelectorFromString(@"retrieveProxiedImageSynchronouslyUsingService:error:");
+        NSMethodSignature *signature = [proxy methodSignatureForSelector:retrieve];
+        if (signature.numberOfArguments != 4 || signature.methodReturnType[0] != '@' ||
+            strcmp([signature getArgumentTypeAtIndex:2], "@") != 0 ||
+            !IKIsAvatarErrorOutArgument([signature getArgumentTypeAtIndex:3])) return nil;
+
+        Class serviceClass = NSClassFromString(@"INImageServiceConnection");
+        SEL shared = NSSelectorFromString(@"sharedConnection");
+        NSMethodSignature *factory = [serviceClass methodSignatureForSelector:shared];
+        if (factory.numberOfArguments != 2 || factory.methodReturnType[0] != '@') return nil;
+        id service = ((id (*)(id, SEL))objc_msgSend)(serviceClass, shared);
+        if (![IKValue(service, @"serviceIdentifier") isEqual:IKIntentsImageServiceIdentifier]) return nil;
+
+        NSError *error = nil;
+        id image = ((id (*)(id, SEL, id, NSError *__autoreleasing *))objc_msgSend)(proxy, retrieve, service, &error);
+        if (error) {
+            *status = [@"error " stringByAppendingString:IKImageErrorChain(error)];
+        } else if (image && image != proxy) {
+            *status = @"returnedImage";
+            return image;
+        } else {
+            *status = (image == proxy) ? @"sameProxy" : @"empty";
+        }
+    } @catch (__unused NSException *exception) {
+        *status = @"exception";
+    }
+    return nil;
+}
+
+static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
     UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
     if (local) { reply(local, @"local"); return; }
     if (!suppliedImage && ![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return;
@@ -522,18 +556,21 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
         SEL resolve = NSSelectorFromString(@"_proxiedImageWithError:");
         if (!IKCanResolveProxy(proxy, resolve)) { proxyDone = YES; IKNotifLog(@"头像阶段 resolve=unavailable"); return; }
         // The main queue owns the two real outstanding service calls. A UI timeout cannot release one.
-        typedef void (^ResultHandler)(id, UIImage *, NSError *, BOOL);
+        typedef void (^ResultHandler)(id, UIImage *, NSError *, BOOL, BOOL);
         static NSMutableDictionary<id<NSCopying>,ResultHandler> *pending;
         if (!pending) pending = [NSMutableDictionary dictionary];
         id<NSCopying> key = senderKey && url ? (id)@[senderKey,url] : (id)NSUUID.UUID;
-        ResultHandler replyToLatest = ^(id result, UIImage *concrete, NSError *error, BOOL sameProxy) {
+        ResultHandler replyToLatest = ^(id result, UIImage *concrete, NSError *error, BOOL sameProxy, BOOL usedService) {
             if (delivered) return;
             if (error || !result || sameProxy) {
                 proxyDone = YES;
                 if (error) IKNotifLog(@"头像阶段 resolve=error %@", IKImageErrorChain(error));
                 else IKNotifLog(@"头像阶段 resolve=%@", sameProxy ? @"sameProxy" : @"empty");
-            } else if (concrete) finish(concrete, @"resolvedData");
-            else IKFetchIntentsImage(result, ^(UIImage *decoded) { finish(decoded, @"resolvedFetch"); });
+            } else if (concrete) {
+                finish(concrete, usedService ? @"serviceData" : @"resolvedData");
+            } else {
+                IKFetchIntentsImage(result, ^(UIImage *decoded) { finish(decoded, usedService ? @"serviceFetch" : @"resolvedFetch"); });
+            }
         };
         IKAvatarAdmission admission = IKAwaitAvatar(pending,key,replyToLatest);
         if (admission == IKAvatarJoined) { IKNotifLog(@"头像阶段 resolve=joined"); return; }
@@ -545,6 +582,18 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
             NSError *error = nil;
             id result = IKReadProxyImage(proxy, resolve, &error);
+            NSString *serviceStatus = nil;
+            BOOL usedService = NO;
+            if (!result && [error.domain isEqual:INIntentErrorDomain] && error.code == INIntentErrorImageStorageFailed &&
+                [IKValue(proxy, @"_storageServiceIdentifier") isEqual:IKIntentsImageServiceIdentifier]) {
+                // Same system service named by the delivered proxy, within the same worker slot.
+                id serviceImage = IKReadProxyFromIntentsImageService(proxy, &serviceStatus);
+                if (serviceImage) {
+                    result = serviceImage;
+                    error = nil;
+                    usedService = YES;
+                }
+            }
             UIImage *concrete = nil;
             if (result && result != proxy) {
                 concrete = IKImageFromValueEnhanced(result);
@@ -557,9 +606,11 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
             }
             BOOL sameProxy = result == proxy;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (serviceStatus) IKNotifLog(@"头像阶段 serviceResolve=%@ defaultCode=%ld", serviceStatus,
+                                              (long)INIntentErrorImageStorageFailed);
                 ResultHandler handler = pending[key];
                 [pending removeObjectForKey:key];
-                if (handler) handler(result,concrete,error,sameProxy);
+                if (handler) handler(result,concrete,error,sameProxy,usedService);
             });
         });
     });
@@ -575,14 +626,15 @@ static void IKResolveSenderImage(id suppliedImage, NSURL *url, NSArray *senderKe
 // actual format and decodes a small thumbnail; notification text, web URLs and file names are not fetched here.
 static UIImage *IKDeliveredAttachmentImage(id attachment) {
     if ([attachment isKindOfClass:UIImage.class]) return attachment;
+    NSURL *url = nil;
+    if ([attachment isKindOfClass:UNNotificationAttachment.class]) url = [(UNNotificationAttachment *)attachment URL];
+    else if ([attachment isKindOfClass:NSURL.class]) url = attachment;
     const unsigned long long byteLimit = 16 * 1024 * 1024;
     CGImageSourceRef source = NULL;
     if ([attachment isKindOfClass:NSData.class] && [attachment length] <= byteLimit) {
         source = CGImageSourceCreateWithData((__bridge CFDataRef)attachment, NULL);
-    } else if ([attachment isKindOfClass:UNNotificationAttachment.class]) {
-        NSURL *url = [(UNNotificationAttachment *)attachment URL];
+    } else if (url.isFileURL) {
         NSNumber *regular = nil, *size = nil;
-        if (!url.isFileURL) return nil;
         // The notification attachment supplies the file URL and, where present, its scope.
         BOOL scoped = [url startAccessingSecurityScopedResource];
         @try {
@@ -634,7 +686,7 @@ static UIImage *IKNotificationAttachmentImage(NSArray *groups) {
             id item = items[i];
             UIImage *image = IKDeliveredAttachmentImage(item);
             if (image) return image;
-            for (NSString *key in @[@"image", @"imageData", @"thumbnail", @"data"]) {
+            for (NSString *key in @[@"image", @"imageData", @"thumbnail", @"data", @"URL"]) {
                 image = IKDeliveredAttachmentImage(IKPayloadField(item, key));
                 if (image) return image;
             }
@@ -1018,16 +1070,20 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 senderApplied = [ctl updateNotificationImage:resolved isSender:YES token:notificationToken];
                 IKNotifLog(@"头像阶段 source=%@ display=%@", source, senderApplied ? @"applied" : @"superseded");
             };
+            __block BOOL mayShowAttachment = appIcon || [avatarFrom isEqual:@"senderCache"];
+            void (^showAttachment)(UIImage *, NSString *) = ^(UIImage *image, NSString *source) {
+                if (!image || senderApplied || !mayShowAttachment || !automaticEnabled()) return;
+                mayShowAttachment = NO;
+                BOOL applied = [ctl updateNotificationImage:image isSender:NO token:notificationToken];
+                IKNotifLog(@"头像阶段 source=%@ display=%@", source, applied ? @"applied" : @"superseded");
+            };
             id contentURL = IKValue(context, @"contentURL");
             NSURL *remoteURL = IKRemoteImageURLFromValue(contentURL, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(context, 0);
             if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(bulletin, 0);
-            if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(attachment, 0);
-            if (!remoteURL) remoteURL = IKRemoteImageURLFromValue(attachments, 0);
             NSString *originalSource = nil;
             INImage *original = IKSenderIntentImage(bulletin, &originalSource);
             if (bulletinID.length) {
-                __block BOOL mayShowAttachment = appIcon;
                 __block BOOL fetchingRevision = NO;
                 __block INImage *lastOriginal = original;
                 self.updateDeliveredImage = ^(id senderImage, INImage *revised, NSArray *attachmentGroups) {
@@ -1040,12 +1096,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     }
 
                     if (mayShowAttachment) {
-                        UIImage *photo = IKNotificationAttachmentImage(attachmentGroups);
-                        if (photo) {
-                            BOOL applied = [ctl updateNotificationImage:photo isSender:NO token:notificationToken];
-                            mayShowAttachment = NO;
-                            IKNotifLog(@"头像阶段 source=updatedAttachment display=%@", applied ? @"applied" : @"superseded");
-                        }
+                        showAttachment(IKNotificationAttachmentImage(attachmentGroups), @"updatedAttachment");
                     }
                     if (!revised || [revised isEqual:lastOriginal] || fetchingRevision) return;
                     lastOriginal = revised;
@@ -1058,10 +1109,17 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     });
                 };
             }
+            BOOL attachmentRequest = NO;
+            if (!remoteURL && !original && mayShowAttachment) {
+                remoteURL = IKRemoteImageURLFromValue(attachment, 0) ?: IKRemoteImageURLFromValue(attachments, 0);
+                attachmentRequest = remoteURL != nil;
+            }
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@", bundleID, original != nil,
-                           originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL), IKNotificationVersion());
-                IKResolveSenderImage(original, remoteURL, senderKey, showSender);
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@", bundleID, original != nil,
+                           originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
+                           IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender");
+                IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey,
+                                           attachmentRequest ? showAttachment : showSender);
             }
         }
     });

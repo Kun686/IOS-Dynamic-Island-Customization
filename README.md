@@ -38,7 +38,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.8.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-0.7.8/`。0.7.8 主包兼容 0.7.7 播放器适配器。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
+主包为 `packages/灵动岛美化_0.7.9.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-0.7.9/`。0.7.9 主包兼容 0.7.7 播放器适配器。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
 
 把 `packages/` 里生成的 `.tipa` 传到手机，用巨魔安装。
 0.6.7 起包标识改成了 `com.YiChen.LDDMH`，巨魔会把它当成一个新 App 安装，**不会覆盖** 旧的“灵动岛”（`ch.xxtou.hudapp`）。装新版之前，请先在旧版首页关掉运行开关，再在巨魔里卸载旧版；两个都开着会出现两个岛，而且会抢同一个进程记录文件。设置（`com.islandkit.prefs.plist`）和数据目录不变，会沿用。
@@ -63,7 +63,7 @@ IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 - 0.7.6 起，播放器即时上报和联网结果只保留在当前会话的内存。升级主包会清理旧的自动联网缓存，升级并重开播放器会清理适配器自己的旧播放快照。手动绑定的旧数据仍可使用。
 - 联网匹配默认关。打开后通过 HTTPS 向 `c.y.qq.com`、`music.163.com` 发送歌名和歌手，歌手字段被车载歌词占用时只发歌名。请求无 cookie、账号或设备信息，对方可见请求 IP。关闭开关后停止查询和使用结果。
 - 匹配宁可落空也不配错版本：现场版、伴奏、翻唱和纯音乐不配；时长差超过 3 秒不配。网易云没有版权的歌（例如周杰伦）会去 QQ 音乐查。配错时手动选歌词文件。
-- 通知直接提供发送者图片或图片附件时，岛会显示这张图。11 月 30 日的 0.7.7 真机日志中，本地图片自检通过，微信的四次代理取图均返回 `IntentsErrorDomain 6002`。0.7.8 的请求日志记录主包版本、反向域名形式的图片服务标识和代理标识长度。取图失败时使用已有的头像或应用图标。
+- 通知直接提供发送者图片或封面附件时，岛分别按圆形头像和圆角方形图片显示。0.7.8 真机日志中的微信、抖音代理均来自 `com.apple.Intents.INImageServiceConnection`，默认解析返回 `IntentsErrorDomain 6002`。0.7.9 在这个条件下尝试一次该服务的显式取图入口，`serviceResolve` 记录服务结果。取图失败时使用已有的头像、附件或应用图标。
 - 歌词异常时，保持播放并立即点“歌词 → 导出播放诊断”。报告包含插件监听状态、悬浮窗实际读取结果和对应错误码。布局快照给出胶囊、歌词行和原生岛的屏幕位置。记录当时的样式和表现时可以用截图对照。
 
 更多实现细节见 [ISLANDKIT.md](ISLANDKIT.md)。

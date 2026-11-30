@@ -2,13 +2,16 @@
 #import <objc/message.h>
 #include <string.h>
 
+static inline BOOL IKIsAvatarErrorOutArgument(const char *type) {
+    while (*type && strchr("rnNoORV", *type)) type++;
+    return strncmp(type, "^@", 2) == 0;
+}
+
 // The selector and owner are visible in the iOS 16 device log. Reject incompatible OS signatures.
 static inline BOOL IKCanResolveProxy(id proxy, SEL selector) {
     NSMethodSignature *sig = [proxy methodSignatureForSelector:selector];
     if (!sig || sig.numberOfArguments != 3 || sig.methodReturnType[0] != '@') return NO;
-    const char *type = [sig getArgumentTypeAtIndex:2];
-    while (*type && strchr("rnNoORV", *type)) type++;
-    return strncmp(type, "^@", 2) == 0;
+    return IKIsAvatarErrorOutArgument([sig getArgumentTypeAtIndex:2]);
 }
 
 static inline id IKReadProxyImage(id proxy, SEL selector, NSError *__autoreleasing *error) {
