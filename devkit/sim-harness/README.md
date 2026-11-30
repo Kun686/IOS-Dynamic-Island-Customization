@@ -45,7 +45,11 @@ python3 drive.py $UDID /tmp/ik recordtap '{"IK_SCENARIO":"hud","IK_placement":1,
 # 贴合原生岛：原生岛有活动时紧凑态（IK_musicStyle=1）/ 悬挂歌词（=2）的 frame 是原生岛四周外扩 4.5，活动消失后恢复
 python3 drive.py $UDID /tmp/ik fit '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"fit","IK_musicStyle":1}' 2.7 4.7 6.8
 # 0.7.11 横屏：岛不显示，两条消息各占一行从屏幕上方飞过，两端渐隐（模拟器窗口不转，截图里是沿右侧边飞）
-python3 drive.py $UDID /tmp/ik fly '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"fly"}' 1.6 3.3 5.5 9.8
+# 0.7.14 起日志里有 fly ended=N distinct=N flying=… waiting=… stale=…：ended 是控制器发出的结束事件次数，
+# stale 是作废的定时任务到期后直接退出的次数。应依次为：ended=0（六条在路上）、6（六条自己飞完）、
+# 11（第二批五条被转屏清掉）、11 flying=3 waiting=1（第三批）、11 waiting=1 stale=1（第二批留下的定时任务到期，没动第三批）、
+# 11 flying=4 waiting=0（第四条按自己的时间起飞）、15 flying=0（全部结束，每条正好一次）
+python3 drive.py $UDID /tmp/ik fly '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"fly"}' 1.6 3.3 5.5 9.8 13.3 15.0 22.9
 # 文字位置：日志里 firstRowCenterOffset 是第一行文字中心相对胶囊中线的偏移（居中应为 0，自定义应约等于 lyricOffsetX）
 python3 drive.py $UDID /tmp/ik align '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"align","IK_lyricAlignment":1}' 2.2
 # 设置页

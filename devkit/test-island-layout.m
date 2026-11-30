@@ -556,6 +556,77 @@ int main(void) { @autoreleasepool {
     check(endedItems.count == 1 + 6 + 6, "clearing reports the six flying and six waiting banners");
     stage.itemEnded = nil;
     stage.queuedItemLaunched = nil;
+
+    // ---- 审查 #292：不改状态、不手动发事件，让定时任务真的到期 ----
+    IKFlyByStage *live = [IKFlyByStage new];
+    [portraitContainer addSubview:live];
+    [live layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    __block NSUInteger endedCount = 0, queueLaunches = 0;
+    live.itemEnded = ^(IKFlyByItem *item) { endedCount++; };
+    live.queuedItemLaunched = ^(IKFlyByItem *item) { queueLaunches++; };
+    // 第一批用最快的速度（约 0.7 秒后有空行），三条在飞、一条排队，随即清空；它留下的定时任务还在路上
+    for (int i = 0; i < 4; i++) [live flyIcon:nil round:NO title:@"第一批" message:longText titleColor:nil messageColor:nil duration:2];
+    [live removeAllItems];
+    check(endedCount == 4, "clearing reports the first batch as ended");
+    // 第二批很慢（空行要等 4 秒多）：第一批的任务到期时这里没有空行，也不该被它动到
+    NSMutableArray<IKFlyByItem *> *slow = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [slow addObject:[live flyIcon:nil round:NO title:@"第二批" message:longText titleColor:nil messageColor:nil duration:12]];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.2, false);
+    check([[live valueForKey:@"stalePumpsIgnored"] unsignedIntegerValue] == 1 && slow[3].pending && queueLaunches == 0 &&
+          [[live valueForKey:@"pumpScheduled"] boolValue], "the cancelled wake-up comes due and exits without touching the new batch");
+    [live removeAllItems];
+    endedCount = 0;
+    // 一条短横幅自己飞完：从舞台上拿掉，只报一次结束
+    IKFlyByItem *quick = [live flyIcon:nil round:NO title:@"快" message:@"短" titleColor:nil messageColor:nil duration:2];
+    CABasicAnimation *quickFly = (CABasicAnimation *)[quick.layer animationForKey:@"ik.fly"];
+    check(quickFly.beginTime > 0 && fabs([quick.layer convertTime:CACurrentMediaTime() fromLayer:nil] - quickFly.beginTime) < 0.1,
+          "the flight is anchored to the same instant the lane timing uses");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, quickFly.duration + 0.6, false);
+    check(endedCount == 1 && !quick.superview && !quick.isLive && [[live valueForKey:@"items"] count] == 0,
+          "a banner that flies to the end is removed and reported as ended exactly once");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.3, false);
+    check(endedCount == 1, "no second end event follows");
+    // 排队的那条等到空行后自己起飞（等的是真的定时任务）
+    NSMutableArray<IKFlyByItem *> *timed = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [timed addObject:[live flyIcon:nil round:NO title:@"到点" message:longText titleColor:nil messageColor:nil duration:2]];
+    check(timed[3].pending && queueLaunches == 0, "the fourth waits for a lane");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.1, false);
+    // 这个舞台不在窗口里，跑过一轮事件循环后图层上的动画对象就取不到了；起飞的时刻从放行时刻反推
+    // （放行时刻 = 起飞时刻 + 自己的宽度加间隔 ÷ 速度）
+    CGFloat timedSpeed = [[live valueForKey:@"speed"] doubleValue];
+    CFTimeInterval tookOffAt = [[timed[3] valueForKey:@"clearsLaneAt"] doubleValue] - (timed[3].bounds.size.width + 36) / timedSpeed;
+    check(queueLaunches == 1 && !timed[3].pending && timed[3].lane == 0 && timed[3].superview == live &&
+          [[live valueForKey:@"waiting"] count] == 0 && ![[live valueForKey:@"pumpScheduled"] boolValue],
+          "when its lane frees up the waiting banner takes off on its own");
+    // 它起飞的时刻不早于前一条的尾巴进场并留出间隔的时刻，也不是提前算好的将来时刻
+    check(tookOffAt >= [[timed[0] valueForKey:@"clearsLaneAt"] doubleValue] - 0.001 && tookOffAt <= CACurrentMediaTime(),
+          "it does not start before the banner ahead has cleared the lane");
+    // 第二批留下的那个定时任务（按 4 秒多算的）也在这期间到期了：同样只是退出
+    check([[live valueForKey:@"stalePumpsIgnored"] unsignedIntegerValue] == 2, "the second cancelled wake-up also just exits");
+    [live removeAllItems];
+    // 一批里起飞的几条：动画的起点就是算放行时间用的那个时刻；回调等整批都起飞了才来
+    NSMutableArray<IKFlyByItem *> *batch = [NSMutableArray array];
+    for (int i = 0; i < 6; i++) [batch addObject:[live flyIcon:nil round:NO title:@"一批" message:longText titleColor:nil messageColor:nil duration:7]];
+    __block NSUInteger airborneAtFirstCallback = NSNotFound;
+    live.queuedItemLaunched = ^(IKFlyByItem *item) {
+        if (airborneAtFirstCallback == NSNotFound) airborneAtFirstCallback = !batch[3].pending + !batch[4].pending + !batch[5].pending;
+    };
+    CFTimeInterval pumpTime = CACurrentMediaTime() + 30;
+    CGFloat batchSpeed = [[live valueForKey:@"speed"] doubleValue];
+    [live pumpAt:pumpTime];
+    BOOL anchored = YES;
+    for (int i = 3; i < 6; i++) {
+        CABasicAnimation *batchFly = (CABasicAnimation *)[batch[i].layer animationForKey:@"ik.fly"];
+        CFTimeInterval clears = [[batch[i] valueForKey:@"clearsLaneAt"] doubleValue];
+        anchored = anchored && batchFly && fabs(batchFly.beginTime - [batch[i].layer convertTime:pumpTime fromLayer:nil]) < 1e-6 &&
+                   fabs(clears - pumpTime - (batch[i].bounds.size.width + 36) / batchSpeed) < 1e-6;
+    }
+    check(anchored && batch[3].lane == 0 && batch[4].lane == 1 && batch[5].lane == 2,
+          "every banner of a batch starts its flight at the instant its lane timing is counted from");
+    check(airborneAtFirstCallback == 3, "take-off callbacks run after the whole batch is airborne, not between take-offs");
+    [live removeAllItems];
+    live.itemEnded = nil;
+    live.queuedItemLaunched = nil;
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

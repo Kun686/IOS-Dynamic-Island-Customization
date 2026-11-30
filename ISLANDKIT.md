@@ -86,6 +86,10 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
     新消息进来时先让已经在排队的占掉空行，再决定它自己直接飞还是排队（0.7.13）。
   - `removeAllItems` 清空时把之前排好的“等空行”定时任务作废（`pumpGeneration` 加一、`pumpScheduled` 复位）：
     0.7.12 里旧任务不作废，转屏后新一批的排队要等到按上一批算的时间才动，期间队满还会丢消息（审查 #289）。
+  - 起飞的时刻只有一个（0.7.14）：`launch:lane:at:` 用传进来的 `now` 算这一行的放行时间，也把动画的 `beginTime` 钉在同一个 `now` 上。
+    以前动画从提交那一刻才开始，`now` 取得早、之后主线程又被拖住时，横幅实际进场比放行时间算的晚，同一行的下一条可能贴上它的尾巴（审查 #292）。
+    一批排队的一起起飞时，`queuedItemLaunched`（控制器在里面写日志）等这一批都起飞了再逐条回调，不夹在起飞中间。
+  - 作废的定时任务到期时只把 `stalePumpsIgnored` 加一就退出，供测试核对它确实没有动新一批。
   - 两个回调：`queuedItemLaunched`（排队的真正起飞）、`itemEnded`（飞完、队满被丢、被清空，每条一次）。
   - 方向再变、关掉“横屏时消息飞过屏幕”、通知总开关或运行开关时，在飞的和排队的一起收掉（`-[IKController update]`）。
 - 通知源里“最近展示的一条”只有一份（`presentedSection / presentedBulletinID / presentedToken / updateDeliveredImage`）。横屏时几条横幅同时在飞，

@@ -252,6 +252,18 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         if env["IK_TL"] == "fly" {
             // 0.7.11 横屏：岛不显示，消息从屏幕上方飞过。模拟器窗口不转，舞台自己转 90°，截图里是沿着右侧边自上而下飞
             let ctl = IKController.shared()!
+            // 每条横幅结束（飞完、被清掉、从队里丢掉）时控制器发一次结束事件：这里只数，不参与
+            var endedTokens: [UInt] = []
+            NotificationCenter.default.addObserver(forName: Notification.Name(IKNotificationPresentationDidEndNotification), object: nil, queue: nil) { note in
+                if let token = (note.userInfo?["token"] as? NSNumber)?.uintValue { endedTokens.append(token) }
+            }
+            let report: (String) -> Void = { [weak self] what in
+                let stage = ctl.value(forKey: "flyStage") as? NSObject
+                let flying = (stage?.value(forKey: "items") as? [Any])?.count ?? 0
+                let waiting = (stage?.value(forKey: "waiting") as? [Any])?.count ?? 0
+                let stale = (stage?.value(forKey: "stalePumpsIgnored") as? NSNumber)?.intValue ?? 0
+                self?.log("fly ended=\(endedTokens.count) distinct=\(Set(endedTokens).count) flying=\(flying) waiting=\(waiting) stale=\(stale) (\(what))")
+            }
             at(0.3, "rotate to landscape") {
                 ctl.orientation = .landscapeRight
                 ctl.suspended = true
@@ -267,8 +279,35 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                     ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "群聊 \(i + 3)", message: text, avatar: nil)
                 }
             }
-            at(3.2, "probe mid-flight") {}
-            at(9.5, "probe after the first ones left") {}
+            at(3.2, "probe mid-flight") { report("all six still on the way") }
+            // 六条都自己飞完了：结束事件应当正好六次、六个不同的编号
+            at(10.6, "probe after the first six left") { report("six flew to the end") }
+            // 再来五条短的（三条在飞、两条排队，留下一个约 1.2 秒后到期的定时任务），随即转回竖屏：五条当场结束
+            at(11.0, "five more at once") {
+                for i in 0..<5 {
+                    ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "第二批 \(i + 1)", message: "转屏前的消息", avatar: nil)
+                }
+            }
+            at(11.3, "rotate to portrait") {
+                ctl.orientation = .portrait
+                ctl.suspended = false
+                ctl.refresh()
+                report("five cleared by the rotation")
+            }
+            // 转回横屏马上又来四条长的（空行要等约 2.5 秒）：第二批留下的定时任务先到期，它不该动这一批
+            at(11.5, "landscape again, four long ones at once") {
+                ctl.orientation = .landscapeRight
+                ctl.suspended = true
+                ctl.refresh()
+                for i in 0..<4 {
+                    ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "第三批 \(i + 1)",
+                                         message: "转回横屏后收到的一条很长的消息，长到横幅要用最宽的那一种，所以同一行要等两秒多才能再放一条", avatar: nil)
+                }
+                report("three flying, one waiting")
+            }
+            at(13.1, "probe after the cancelled wake-up came due") { report("stale=1 and the fourth still waits") }
+            at(14.8, "probe after the fourth took off") { report("the fourth took off at its own time") }
+            at(22.6, "probe after everything left") { report("fifteen in total, each ended once") }
             return
         }
         if env["IK_TL"] == "recordtap" {

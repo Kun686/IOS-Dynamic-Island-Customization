@@ -22,7 +22,7 @@
 - 已安装巨魔（TrollStore）
 - 界面需要 iOS 16 及以上
 
-旧版有 iPhone 14 Pro Max / iOS 16.6.1 的测试记录。0.7.13 (35) 的本机测试、包校验和待验真机项目见[本轮验收记录](devkit/验收-0.7.13.md)。
+旧版有 iPhone 14 Pro Max / iOS 16.6.1 的测试记录。0.7.14 (36) 的本机测试、包校验和待验真机项目见[本轮验收记录](devkit/验收-0.7.14.md)。
 
 ## 安装
 
@@ -39,7 +39,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.13.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-<版本号>/`。0.7.11 到 0.7.13 没有改播放器适配器，主包兼容 0.7.7 的适配器。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
+主包为 `packages/灵动岛美化_0.7.14.tipa`，包标识 `com.YiChen.LDDMH`。`players/build.sh` 把 QQ 音乐、网易云音乐和独立诊断库输出到 `packages/IslandKit-<版本号>/`。0.7.11 到 0.7.14 没有改播放器适配器，主包兼容 0.7.7 的适配器。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
 
 把 `packages/` 里生成的 `.tipa` 传到手机，用巨魔安装。
 0.6.7 起包标识改成了 `com.YiChen.LDDMH`，巨魔会把它当成一个新 App 安装，**不会覆盖** 旧的“灵动岛”（`ch.xxtou.hudapp`）。装新版之前，请先在旧版首页关掉运行开关，再在巨魔里卸载旧版；两个都开着会出现两个岛，而且会抢同一个进程记录文件。设置（`com.islandkit.prefs.plist`）和数据目录不变，会沿用。

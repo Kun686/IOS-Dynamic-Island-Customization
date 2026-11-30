@@ -1797,6 +1797,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 @property (nonatomic) CGFloat speed;             // 在飞的和排队的共用的速度（pt/秒）
 @property (nonatomic) BOOL pumpScheduled;
 @property (nonatomic) NSUInteger pumpGeneration;   // 清空一次加一：之前排好的定时任务看到编号变了就作废
+@property (nonatomic) NSUInteger stalePumpsIgnored; // 作废的定时任务到期后直接退出的次数
 @property (nonatomic) NSUInteger droppedCount;
 @end
 
@@ -1868,6 +1869,10 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     fly.toValue = @(to);
     fly.duration = duration;
     fly.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    // 动画的起点钉在 now 上，和上面算“这一行什么时候放行”用的是同一个时刻。
+    // 不钉的话动画从提交那一刻才开始：now 取得早、之后主线程又被别的事（比如写日志）拖住时，
+    // 横幅实际比放行时间算的晚进场，同一行的下一条可能贴上它的尾巴（审查 #292）
+    fly.beginTime = [item.layer convertTime:now fromLayer:nil];
     [item.layer addAnimation:fly forKey:@"ik.fly"];
     __weak typeof(self) weak = self;
     __weak IKFlyByItem *weakItem = item;
@@ -1884,15 +1889,19 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 
 // 有空行就让排队的按先后顺序起飞；还有剩下的，等下一行空出来再来
 - (void)pumpAt:(CFTimeInterval)now {
+    NSMutableArray<IKFlyByItem *> *launched = nil;
     while (self.waiting.count) {
         NSInteger lane = [self freeLaneAt:now];
         if (lane < 0) break;
         IKFlyByItem *next = self.waiting.firstObject;
         [self.waiting removeObjectAtIndex:0];
         [self launch:next lane:lane at:now];
-        if (self.queuedItemLaunched) self.queuedItemLaunched(next);
+        if (!launched) launched = [NSMutableArray array];
+        [launched addObject:next];
     }
     if (self.waiting.count) [self schedulePumpAt:now];
+    // 回调（控制器在里面写日志）放到这一批都起飞之后，不夹在逐条起飞中间
+    if (self.queuedItemLaunched) for (IKFlyByItem *item in launched) self.queuedItemLaunched(item);
 }
 
 - (void)schedulePumpAt:(CFTimeInterval)now {
@@ -1905,7 +1914,8 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) stage = weak;
         // 这期间舞台被清空过：这个任务是给上一批算的时间，作废（清空时已经把 pumpScheduled 复位，新一批会自己再排）
-        if (!stage || stage.pumpGeneration != generation) return;
+        if (!stage) return;
+        if (stage.pumpGeneration != generation) { stage.stalePumpsIgnored++; return; }
         stage.pumpScheduled = NO;
         [stage pumpAt:CACurrentMediaTime()];
     });
