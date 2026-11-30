@@ -297,6 +297,29 @@ NSDictionary *IKInstallHostLyricHooks(NSString *imagePrefix, void (^offer)(id te
     return @{@"classes":@(classes), @"hooks":@(hooks), @"names":names};
 }
 
+const double IKLaunchGuardRest = 6 * 3600;
+
+NSDictionary *IKLaunchGuardNext(NSDictionary *record, NSString *build, double wall) {
+    build = build ?: @"";
+    NSInteger streak = 0;
+    if ([record isKindOfClass:NSDictionary.class] && [record[@"build"] isEqual:build]) {
+        NSString *state = [record[@"state"] isKindOfClass:NSString.class] ? record[@"state"] : @"";
+        NSInteger old = [record[@"streak"] isKindOfClass:NSNumber.class] ? MAX(0, [record[@"streak"] integerValue]) : 0;
+        if ([state isEqual:@"starting"]) {
+            streak = old + 1;   // 上一次开始工作后没活过观察期
+        } else if ([state isEqual:@"loaded"]) {
+            streak = old;       // 上一次没到前台就结束了（后台被系统回收之类），不算，也不清零
+        } else if ([state isEqual:@"safe"]) {
+            double since = [record[@"since"] isKindOfClass:NSNumber.class] ? [record[@"since"] doubleValue] : 0;
+            if (wall >= since && wall - since < IKLaunchGuardRest)
+                return @{@"build":build, @"state":@"safe", @"streak":@(old), @"since":@(since), @"wall":@(wall)};
+            streak = 1;         // 歇够了再试一次；这一次又很快没了就马上回到 safe
+        }
+        if (streak >= 2) return @{@"build":build, @"state":@"safe", @"streak":@(streak), @"since":@(wall), @"wall":@(wall)};
+    }
+    return @{@"build":build, @"state":@"loaded", @"streak":@(streak), @"wall":@(wall)};
+}
+
 NSString *IKHostModelDecision(NSDictionary *options, NSDictionary *guard, NSString *build) {
     if (![options isKindOfClass:NSDictionary.class] || ![options[@"hostModel"] isEqual:@YES]) return @"off";
     if (![guard isKindOfClass:NSDictionary.class]) return @"probe";

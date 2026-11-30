@@ -31,6 +31,7 @@ struct Settings {
     var defaultMusicView = 0   // 0 歌词态 / 1 紧凑态 / 2 悬挂歌词
     var recordIndicator = true // 录屏时在岛上提示
     var landscapeFly = true    // 横屏时消息从屏幕上方渐变透明飞过
+    var landscapeFlyStyle = 1  // 飞过时的动画：0 简洁 / 1 彗星 / 2 纸飞机 / 3 跳跳 / 4 每条随机
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
     var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
@@ -66,6 +67,7 @@ struct Settings {
         if let style = d["defaultMusicView"] as? Int, (0...2).contains(style) { defaultMusicView = style }
         recordIndicator = d["recordIndicator"] as? Bool ?? recordIndicator
         landscapeFly = d["landscapeFly"] as? Bool ?? landscapeFly
+        landscapeFlyStyle = d["landscapeFlyStyle"] as? Int ?? landscapeFlyStyle
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
@@ -116,7 +118,7 @@ struct Settings {
             "coverExtraWidth": coverExtraWidth, "coverExtraHeight": coverExtraHeight,
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
-            "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight,
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,

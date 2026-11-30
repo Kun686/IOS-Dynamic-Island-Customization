@@ -48,8 +48,11 @@ python3 drive.py $UDID /tmp/ik fit '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL
 # 日志里的 fly ended=N distinct=N flying=… waiting=… stale=… 每行末尾是 ok 或 MISMATCH：ended 是控制器发出的结束事件次数，
 # stale 是作废的定时任务到期后直接退出的次数。时间线自己核对：六条飞完 ended=6、转屏清掉五条 ended=11、第三批 flying=3 waiting=1、
 # 第二批留下的定时任务到期 stale=1 且第四条仍在排队、第四条起飞 flying=4、最后 ended=15 distinct=15 且舞台和队列都空。
-# 全部对上打 verdict=PASS，drive.py 打印 verdict: PASS；对不上或没跑到最后，drive.py 以状态 1 退出
+# 全部对上打 verdict=PASS，drive.py 打印 verdict: PASS；对不上、没跑到最后、App 没起来或日志是空的，drive.py 以状态 1 退出。
+# 这条时间线的时刻按“简洁”样式算，没有指定 IK_landscapeFlyStyle 时固定用简洁
 python3 drive.py $UDID /tmp/ik fly '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"fly"}' 1.6 3.3 5.5 9.8 13.3 15.0 22.9
+# 0.7.16 飞过时的动画：三行各一种（彗星 / 纸飞机 / 跳跳），9.5 秒时再用“每条随机”连发三条
+python3 drive.py $UDID /tmp/ik flystyles '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"flystyles"}' 3.0 3.4 4.4 11.6
 # 文字位置：日志里 firstRowCenterOffset 是第一行文字中心相对胶囊中线的偏移（居中应为 0，自定义应约等于 lyricOffsetX）
 python3 drive.py $UDID /tmp/ik align '{"IK_SCENARIO":"hud","IK_placement":1,"IK_TL":"align","IK_lyricAlignment":1}' 2.2
 # 设置页

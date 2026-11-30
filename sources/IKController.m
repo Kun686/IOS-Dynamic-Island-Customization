@@ -404,8 +404,18 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     IKPrefs *p = [IKPrefs shared];
     // 飞过整个屏幕用的时间：比岛上的停留时长多 2 秒（要从一头走到另一头），5 到 12 秒
     NSTimeInterval duration = MAX(5, MIN(12, p.notifDuration + 2));
+    // 飞过时的动画：设置里选的那一种；选“随机”时每条消息抽一种，不和上一条重样
+    NSInteger style = p.landscapeFlyStyle;
+    if (style == 4) {
+        static NSInteger last = 0;
+        style = last ? 1 + (last + arc4random_uniform(2)) % 3 : 1 + arc4random_uniform(3);
+        last = style;
+    }
+    self.flyStage.style = (IKFlyStyle)style;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
+    // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色
+    item.tint = [self dominantColorOfImage:icon];
     NSUInteger token = IKFlyTokenBase + (++self.flyCount);
     item.token = token;
     if (item) [self.flyItems setObject:item forKey:@(token)];
@@ -462,6 +472,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
         IKFlyByItem *item = [self flyItemForToken:token];
         if (!image || !item) return NO;
         [item setIcon:image round:isSender];
+        item.tint = [self dominantColorOfImage:image];
         return YES;
     }
     if (!image || ![self isCurrentNotificationToken:token]) return NO;

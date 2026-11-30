@@ -22,7 +22,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             for key in ["placement", "transitionStyle", "lyricLines", "lyricEffect", "titleColorMode", "lyricColorMode",
                         "coverExtraWidth", "coverExtraHeight", "coverOffsetY", "coverCompactSide", "calibrateUntil",
                         "lyricAlignment", "lyricOffsetX", "lyricOffsetY", "musicStyle",
-                        "glowBorder", "glowBacklight", "glowPreset", "glowSeconds", "spinEnabled", "lyricShift"] {
+                        "glowBorder", "glowBacklight", "glowPreset", "glowSeconds", "spinEnabled", "lyricShift", "landscapeFlyStyle"] {
                 if let v = env["IK_" + key], let d = Double(v) { o[key] = d }
             }
             if let c = env["IK_titleColor"] { o["titleColor"] = UIColor(Color(hex: c)) }
@@ -249,7 +249,44 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             }
             return
         }
+        if env["IK_TL"] == "flystyles" {
+            // 0.7.16 飞过时的动画：三行各放一种（彗星 / 纸飞机 / 跳跳），一张截图里对比；随后再用“每条随机”连发三条
+            let ctl = IKController.shared()!
+            let p = IKPrefs.shared()!
+            at(0.3, "rotate to landscape") {
+                ctl.orientation = .landscapeRight
+                ctl.suspended = true
+                ctl.refresh()
+            }
+            let icon: (UIColor) -> UIImage = { color in
+                UIGraphicsImageRenderer(size: CGSize(width: 56, height: 56)).image { ctx in
+                    color.setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: 56, height: 56))
+                }
+            }
+            at(0.6, "comet") {
+                p.landscapeFlyStyle = 1
+                ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "彗星", message: "身后拖着光尾和星屑", avatar: icon(.systemGreen))
+            }
+            at(0.9, "paper plane") {
+                p.landscapeFlyStyle = 2
+                ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "纸飞机", message: "牵着横幅飞", avatar: icon(.systemBlue))
+            }
+            at(1.2, "bounce") {
+                p.landscapeFlyStyle = 3
+                ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "跳跳", message: "一路小跳着过去", avatar: icon(.systemOrange))
+            }
+            at(9.5, "three at once, random styles") {
+                p.landscapeFlyStyle = 4
+                for i in 0..<3 {
+                    ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "随机 \(i + 1)", message: "每条抽一种", avatar: icon(.systemPink))
+                }
+            }
+            return
+        }
         if env["IK_TL"] == "fly" {
+            // 这条时间线核对的是排队和结束事件的次数，时刻按“简洁”样式算好的：没有指定样式时固定用简洁
+            if env["IK_landscapeFlyStyle"] == nil { IKPrefs.shared()!.landscapeFlyStyle = 0 }
             // 0.7.11 横屏：岛不显示，消息从屏幕上方飞过。模拟器窗口不转，舞台自己转 90°，截图里是沿着右侧边自上而下飞
             let ctl = IKController.shared()!
             // 每条横幅结束（飞完、被清掉、从队里丢掉）时控制器发一次结束事件：这里只数，不参与

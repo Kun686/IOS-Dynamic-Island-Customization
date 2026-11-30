@@ -673,6 +673,97 @@ int main(void) { @autoreleasepool {
     [live removeAllItems];
     live.itemEnded = nil;
     live.queuedItemLaunched = nil;
+
+    // ---- 用户 #305：飞过时的动画（彗星 / 纸飞机 / 跳跳）----
+    IKFlyByStage *fun = [IKFlyByStage new];
+    [portraitContainer addSubview:fun];
+    [fun layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(fun.style == IKFlyStylePlain, "a stage starts with the plain style");
+    CGFloat funSpeed = (932 + widest) / 7;
+    UIColor *orange = [UIColor colorWithRed:1 green:0.5 blue:0 alpha:1], *green = [UIColor colorWithRed:0 green:0.8 blue:0.2 alpha:1];
+    // 彗星：光尾和星屑在身后，飞到光尾也出了屏幕才算完，同一行多等一条光尾的长度
+    fun.style = IKFlyStyleComet;
+    CFTimeInterval cometStart = CACurrentMediaTime();
+    IKFlyByItem *comet = [fun flyIcon:nil round:NO title:@"彗星" message:@"带光尾" titleColor:orange messageColor:nil duration:7];
+    CABasicAnimation *cometFly = (CABasicAnimation *)[comet.layer animationForKey:@"ik.fly"];
+    CGFloat cw = comet.bounds.size.width, cometTrail = [[comet valueForKey:@"trail"] doubleValue];
+    CAGradientLayer *tail = [comet valueForKey:@"tailLayer"];
+    CAEmitterLayer *sparks = [comet valueForKey:@"sparkLayer"];
+    check(comet.style == IKFlyStyleComet && [[comet valueForKey:@"lead"] doubleValue] == 0 && cometTrail >= 84 && tail.superlayer == comet.layer &&
+          sparks.superlayer == comet.layer && CGRectGetMaxX(tail.frame) > cw + 80 && CGRectGetMinX(tail.frame) < cw &&
+          sparks.emitterPosition.x >= cw && sparks.emitterCells.count == 1 && sparks.emitterCells.firstObject.contents,
+          "a comet banner carries a tail and sparks behind it");
+    check(near([cometFly.fromValue doubleValue], 932 + cw / 2, 0.01) && near([cometFly.toValue doubleValue], -cw / 2 - cometTrail, 0.01) &&
+          near((932 + cw + cometTrail) / cometFly.duration, funSpeed, 0.01), "it keeps the shared speed and flies until its tail has left the screen");
+    check(near([[comet valueForKey:@"clearsLaneAt"] doubleValue] - cometStart, (cw + cometTrail + 36) / funSpeed, 0.05),
+          "its lane is held until the tail is in as well, plus the gap");
+    check(CGColorEqualToColor((__bridge CGColorRef)tail.colors.firstObject, [orange colorWithAlphaComponent:0.85].CGColor) &&
+          CGColorEqualToColor(comet.layer.shadowColor, orange.CGColor) && comet.layer.shadowOpacity > 0.3, "without a tint the glow takes the title colour");
+    comet.tint = green;
+    check(CGColorEqualToColor((__bridge CGColorRef)tail.colors.firstObject, [green colorWithAlphaComponent:0.85].CGColor) &&
+          CGColorEqualToColor(comet.layer.shadowColor, green.CGColor) && sparks.emitterCells.firstObject.color, "a tint recolours the glow, the tail and the sparks");
+    CALayer *cometIcon = ((UIView *)[comet valueForKey:@"iconView"]).layer;
+    CAKeyframeAnimation *cometPop = (CAKeyframeAnimation *)[cometIcon animationForKey:@"ik.pop"];
+    check([tail animationForKey:@"ik.flutter"] && cometPop && cometPop.beginTime > cometFly.beginTime && cometPop.beginTime < cometFly.beginTime + cometFly.duration,
+          "the tail flutters and the icon pops once it has come into view");
+    // 纸飞机：飞机和线在前面，所以起点更靠右；横幅和飞机各自起伏，幅度小于行距
+    fun.style = IKFlyStylePlane;
+    IKFlyByItem *towed = [fun flyIcon:nil round:NO title:@"纸飞机" message:@"牵着横幅" titleColor:nil messageColor:nil duration:7];
+    CABasicAnimation *towedFly = (CABasicAnimation *)[towed.layer animationForKey:@"ik.fly"];
+    CGFloat tw = towed.bounds.size.width, towedLead = [[towed valueForKey:@"lead"] doubleValue];
+    CALayer *paper = [towed valueForKey:@"planeLayer"];
+    CAShapeLayer *rope = [towed valueForKey:@"ropeLayer"];
+    check(towed.style == IKFlyStylePlane && towed.lane == 1 && towedLead >= 46 && [[towed valueForKey:@"trail"] doubleValue] == 0 &&
+          paper.superlayer == towed.layer && CGRectGetMaxX(paper.frame) <= -19 && CGRectGetMinX(paper.frame) >= -towedLead && paper.sublayers.count == 2 &&
+          rope.superlayer == towed.layer && CGRectGetMinX(CGPathGetBoundingBox(rope.path)) < CGRectGetMaxX(paper.frame) && CGRectGetMaxX(CGPathGetBoundingBox(rope.path)) >= 0,
+          "a paper plane flies ahead of the banner and a line ties them together");
+    check(near([towedFly.fromValue doubleValue], 932 + tw / 2 + towedLead, 0.01) && near([towedFly.toValue doubleValue], -tw / 2, 0.01) &&
+          near((932 + tw + towedLead) / towedFly.duration, funSpeed, 0.01), "the plane starts beyond the right edge too, at the shared speed");
+    CABasicAnimation *bob = (CABasicAnimation *)[towed.layer animationForKey:@"ik.bob"], *planeBob = (CABasicAnimation *)[paper animationForKey:@"ik.bob"];
+    check(bob.autoreverses && bob.repeatCount > 1e6 && fabs([bob.fromValue doubleValue]) <= 2 && fabs([bob.toValue doubleValue]) <= 2 &&
+          planeBob && [paper animationForKey:@"ik.tilt"] && [rope animationForKey:@"ik.rope"] && near(bob.beginTime, towedFly.beginTime, 1e-6),
+          "banner and plane bob gently, well inside the gap between lanes, and the line follows the plane");
+    // 跳跳：跳的高度小于行距；节拍对着同一个时钟
+    fun.style = IKFlyStyleBounce;
+    IKFlyByItem *hopper = [fun flyIcon:nil round:NO title:@"跳跳" message:@"一路小跳" titleColor:nil messageColor:nil duration:7];
+    CAKeyframeAnimation *hop = (CAKeyframeAnimation *)[hopper.layer animationForKey:@"ik.hop.transform.translation.y"];
+    CAKeyframeAnimation *squash = (CAKeyframeAnimation *)[hopper.layer animationForKey:@"ik.hop.transform.scale.y"];
+    double highest = 0, flattest = 1;
+    for (NSNumber *value in hop.values) highest = MIN(highest, value.doubleValue);
+    for (NSNumber *value in squash.values) flattest = MIN(flattest, value.doubleValue);
+    CALayer *hopperIcon = ((UIView *)[hopper valueForKey:@"iconView"]).layer;
+    check(hopper.style == IKFlyStyleBounce && hopper.lane == 2 && [[hopper valueForKey:@"lead"] doubleValue] == 0 && [[hopper valueForKey:@"trail"] doubleValue] == 0 &&
+          hop.repeatCount > 1e6 && highest < -3 && highest > -8 && flattest < 0.95 && flattest > 0.8 &&
+          [hopper.layer animationForKey:@"ik.hop.transform.scale.x"] && [hopperIcon animationForKey:@"ik.wiggle"],
+          "a bouncing banner hops less than the gap between lanes, squashes when it lands and its icon wiggles");
+    CABasicAnimation *hopperFly = (CABasicAnimation *)[hopper.layer animationForKey:@"ik.fly"];
+    check(near([hopperFly.fromValue doubleValue], 932 + hopper.bounds.size.width / 2, 0.01) && [hopperFly.timingFunction isEqual:cometFly.timingFunction] &&
+          near((932 + hopper.bounds.size.width) / hopperFly.duration, funSpeed, 0.01), "the hop rides on the same straight flight");
+    // 第四条排队；样式换回简洁后新来的没有任何装饰，在场的三条不受影响
+    fun.style = IKFlyStylePlain;
+    IKFlyByItem *plainLater = [fun flyIcon:nil round:NO title:@"简洁" message:@"排队" titleColor:nil messageColor:nil duration:7];
+    check(plainLater.pending && plainLater.style == IKFlyStylePlain && plainLater.layer.sublayers.count == 3 && comet.style == IKFlyStyleComet &&
+          towed.style == IKFlyStylePlane, "the style applies to banners that arrive afterwards only");
+    // 彗星那一行放行的那一刻让排队的起飞：它的前端刚到右边缘，彗星的光尾末端离它正好一个间隔
+    CFTimeInterval cometClears = [[comet valueForKey:@"clearsLaneAt"] doubleValue];
+    [fun pumpAt:cometClears];
+    CABasicAnimation *laterFly = (CABasicAnimation *)[plainLater.layer animationForKey:@"ik.fly"];
+    double cometTailEnd = [cometFly.fromValue doubleValue] - funSpeed * (cometClears - cometStart) + cw / 2 + cometTrail;
+    double laterFront = [laterFly.fromValue doubleValue] - plainLater.bounds.size.width / 2;
+    check(plainLater.lane == 0 && ![plainLater.layer animationForKey:@"ik.bob"] && ![((UIView *)[plainLater valueForKey:@"iconView"]).layer animationForKey:@"ik.pop"] &&
+          near(laterFront, 932, 0.01) && near(laterFront - cometTailEnd, 36, 2.5), "the next banner in a comet's lane keeps the gap behind the tail");
+    [fun removeAllItems];
+    // 两条不同时刻起飞的跳跳，起跳的时刻差整数个节拍
+    fun.style = IKFlyStyleBounce;
+    NSMutableArray<IKFlyByItem *> *chorus = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [chorus addObject:[fun flyIcon:nil round:NO title:@"合" message:@"跳" titleColor:nil messageColor:nil duration:7]];
+    for (int i = 0; i < 3; i++) [chorus[i] setValue:@0 forKey:@"clearsLaneAt"];
+    [fun pumpAt:CACurrentMediaTime() + 0.37];
+    double beatA = ((CAAnimation *)[chorus[0].layer animationForKey:@"ik.hop.transform.translation.y"]).beginTime;
+    double beatB = ((CAAnimation *)[chorus[3].layer animationForKey:@"ik.hop.transform.translation.y"]).beginTime;
+    double beats = (beatB - beatA) / hop.duration;
+    check(!chorus[3].pending && fabs(beats - round(beats)) < 1e-6, "banners that took off at different moments hop on the same beat");
+    [fun removeAllItems];
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

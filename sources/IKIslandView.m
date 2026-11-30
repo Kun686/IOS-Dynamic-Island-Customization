@@ -1720,6 +1720,42 @@ static const CGFloat IKFlyHeight = 38, IKFlyIconSide = 28, IKFlyLaneGap = 8, IKF
 static const CGFloat IKFlyFollowGap = 36;        // 同一行里前后两条之间留的空
 static const NSInteger IKFlyLanes = 3;
 static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排这么多条
+// 动画样式用的尺寸
+static const CGFloat IKFlyTailLength = 84;       // 彗星光尾伸出横幅右端的长度
+static const CGFloat IKFlyRopeLength = 20, IKFlyPlaneWidth = 26, IKFlyPlaneHeight = 20;   // 纸飞机和牵着横幅的线
+static const CGFloat IKFlyHopHeight = 6;         // 跳起来的高度：小于行距（8），上下两行不会碰到
+static const NSTimeInterval IKFlyHopCycle = 1.4; // 跳一下再滑一段，一个来回的时间
+
+// 往白色靠一点（星屑要比光尾亮）
+static UIColor *IKFlyLighten(UIColor *color, CGFloat amount) {
+    CGFloat r = 1, g = 1, b = 1, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 1; [color getWhite:&w alpha:&a]; r = g = b = w; }
+    return [UIColor colorWithRed:r + (1 - r) * amount green:g + (1 - g) * amount blue:b + (1 - b) * amount alpha:1];
+}
+
+// 星屑：一颗白色的四角星（发射器按 tint 上色）
+static CGImageRef IKFlySparkImage(void) {
+    static CGImageRef image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const size_t side = 24;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, side, side, 8, side * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!ctx) return;
+        CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+        for (int i = 0; i < 8; i++) {
+            CGFloat radius = i % 2 ? 3 : 12, angle = i * M_PI_4;
+            CGFloat x = side / 2.0 + radius * cos(angle), y = side / 2.0 + radius * sin(angle);
+            if (i) CGContextAddLineToPoint(ctx, x, y); else CGContextMoveToPoint(ctx, x, y);
+        }
+        CGContextClosePath(ctx);
+        CGContextFillPath(ctx);
+        image = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+    });
+    return image;
+}
 
 @interface IKFlyByItem ()
 @property (nonatomic, strong) UIImageView *iconView;
@@ -1729,6 +1765,12 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 @property (nonatomic) BOOL pending;
 @property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
 @property (nonatomic) CFTimeInterval endsAt;         // 这一条飞出左边屏幕外的时刻（起飞时刻 + 飞行时间）；没起飞时是 0
+@property (nonatomic) IKFlyStyle style;
+@property (nonatomic) CGFloat lead, trail;           // 装饰伸出横幅前面（左）和后面（右）的长度：纸飞机在前，光尾在后
+@property (nonatomic, strong) CAGradientLayer *tailLayer;   // 彗星
+@property (nonatomic, strong) CAEmitterLayer *sparkLayer;
+@property (nonatomic, strong) CALayer *planeLayer;          // 纸飞机
+@property (nonatomic, strong) CAShapeLayer *ropeLayer;
 @end
 
 @implementation IKFlyByItem
@@ -1762,6 +1804,194 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 // 在排队，或者在舞台上而且还没飞完。飞行时间一过就不算了，不等清理的定时任务：
 // 清理总会晚一点（留了 0.2 秒，主线程忙时更晚），这段时间里横幅已经在屏幕外，再给它补图没有意义（审查 #300）
 - (BOOL)isLive { return self.pending || (self.superview != nil && CACurrentMediaTime() < self.endsAt); }
+
+- (void)setTint:(UIColor *)tint {
+    _tint = tint;
+    [self applyTint];
+}
+
+- (void)applyTint {
+    UIColor *tint = self.tint ?: self.titleLabel.textColor ?: [UIColor whiteColor];
+    if (self.style != IKFlyStyleComet) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.shadowColor = tint.CGColor;
+    self.tailLayer.colors = @[(id)[tint colorWithAlphaComponent:0.85].CGColor, (id)[tint colorWithAlphaComponent:0.32].CGColor,
+                              (id)[tint colorWithAlphaComponent:0].CGColor];
+    self.sparkLayer.emitterCells.firstObject.color = IKFlyLighten(tint, 0.7).CGColor;
+    [CATransaction commit];
+}
+
+// 牵着横幅的线：从纸飞机的尾巴到横幅左端，中间垂一点。lift 是纸飞机相对横幅的起伏
+- (CGPathRef)ropePathWithLift:(CGFloat)lift {
+    CGFloat mid = IKFlyHeight / 2, tail = -(IKFlyRopeLength + 7);
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(tail, mid + lift)];
+    [path addQuadCurveToPoint:CGPointMake(1, mid) controlPoint:CGPointMake(tail / 2, mid + lift / 2 + 4)];
+    return path.CGPath;
+}
+
+// 按样式搭好装饰（大小定了之后调用一次）。装饰是横幅图层的子图层，可以伸到横幅外面
+- (void)buildDecorations {
+    CGFloat w = self.bounds.size.width, h = IKFlyHeight;
+    if (self.style == IKFlyStyleComet) {
+        // 光尾：贴着横幅右端的圆头往后收成一个尖，颜色从实到透明；圆头那一块挖掉，看起来是从横幅后面出来的
+        CGFloat r = h / 2, tailHeight = h - 6, length = r + IKFlyTailLength;
+        CAGradientLayer *tail = [CAGradientLayer layer];
+        tail.anchorPoint = CGPointMake(0, 0.5);
+        tail.bounds = CGRectMake(0, 0, length, tailHeight);
+        tail.position = CGPointMake(w - r, h / 2);
+        tail.startPoint = CGPointMake(0, 0.5);
+        tail.endPoint = CGPointMake(1, 0.5);
+        tail.locations = @[@0, @0.4, @1];
+        UIBezierPath *shape = [UIBezierPath bezierPath];
+        [shape moveToPoint:CGPointZero];
+        [shape addLineToPoint:CGPointMake(r, 0)];
+        [shape addQuadCurveToPoint:CGPointMake(length, tailHeight / 2) controlPoint:CGPointMake(r + IKFlyTailLength * 0.45, tailHeight * 0.14)];
+        [shape addQuadCurveToPoint:CGPointMake(r, tailHeight) controlPoint:CGPointMake(r + IKFlyTailLength * 0.45, tailHeight * 0.86)];
+        [shape addLineToPoint:CGPointMake(0, tailHeight)];
+        [shape closePath];
+        [shape appendPath:[UIBezierPath bezierPathWithArcCenter:CGPointMake(0, tailHeight / 2) radius:r - 0.5 startAngle:0 endAngle:2 * M_PI clockwise:YES]];
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.frame = tail.bounds;
+        mask.path = shape.CGPath;
+        mask.fillRule = kCAFillRuleEvenOdd;
+        tail.mask = mask;
+        [self.layer addSublayer:tail];
+        self.tailLayer = tail;
+        // 星屑：从尾巴根上往后撒，慢慢变小变淡。相对横幅往后飘，在屏幕上就是被横幅甩在身后
+        CAEmitterLayer *sparks = [CAEmitterLayer layer];
+        sparks.emitterShape = kCAEmitterLayerRectangle;
+        sparks.emitterPosition = CGPointMake(w + 4, h / 2);
+        sparks.emitterSize = CGSizeMake(4, h - 16);
+        CAEmitterCell *cell = [CAEmitterCell emitterCell];
+        cell.contents = (__bridge id)IKFlySparkImage();
+        cell.birthRate = 12;
+        cell.lifetime = 0.9;
+        cell.lifetimeRange = 0.3;
+        cell.velocity = 52;
+        cell.velocityRange = 22;
+        cell.emissionLongitude = 0;          // 往右（横幅往左飞，右边是身后）
+        cell.emissionRange = M_PI / 7;
+        cell.scale = 0.44;
+        cell.scaleRange = 0.18;
+        cell.scaleSpeed = -0.22;
+        cell.alphaSpeed = -1.0;
+        cell.spin = 1.5;
+        cell.spinRange = 3;
+        sparks.emitterCells = @[cell];
+        [self.layer addSublayer:sparks];
+        self.sparkLayer = sparks;
+        // 横幅自己发一圈光
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:r].CGPath;
+        self.layer.shadowOffset = CGSizeZero;
+        self.layer.shadowRadius = 8;
+        self.layer.shadowOpacity = 0.6;
+        self.trail = IKFlyTailLength + 14;   // 星屑还会再飘出去一点
+    } else if (self.style == IKFlyStylePlane) {
+        // 纸飞机：机头朝左（飞的方向），上下两片机翼一亮一暗，看得出折痕
+        CALayer *plane = [CALayer layer];
+        plane.bounds = CGRectMake(0, 0, IKFlyPlaneWidth, IKFlyPlaneHeight);
+        plane.position = CGPointMake(-(IKFlyRopeLength + IKFlyPlaneWidth / 2), h / 2);
+        CGFloat nose = IKFlyPlaneHeight / 2, notch = IKFlyPlaneWidth - 7;
+        for (int half = 0; half < 2; half++) {
+            UIBezierPath *wing = [UIBezierPath bezierPath];
+            [wing moveToPoint:CGPointMake(0, nose)];
+            [wing addLineToPoint:CGPointMake(IKFlyPlaneWidth, half ? IKFlyPlaneHeight : 0)];
+            [wing addLineToPoint:CGPointMake(notch, nose)];
+            [wing closePath];
+            CAShapeLayer *layer = [CAShapeLayer layer];
+            layer.frame = plane.bounds;
+            layer.path = wing.CGPath;
+            layer.fillColor = [UIColor colorWithWhite:1 alpha:half ? 0.66 : 0.96].CGColor;
+            [plane addSublayer:layer];
+        }
+        CAShapeLayer *rope = [CAShapeLayer layer];
+        rope.path = [self ropePathWithLift:0];
+        rope.fillColor = nil;
+        rope.strokeColor = [UIColor colorWithWhite:1 alpha:0.6].CGColor;
+        rope.lineWidth = 1;
+        rope.lineCap = kCALineCapRound;
+        [self.layer addSublayer:rope];
+        [self.layer addSublayer:plane];
+        self.ropeLayer = rope;
+        self.planeLayer = plane;
+        self.lead = IKFlyRopeLength + IKFlyPlaneWidth + 6;
+    }
+    [self applyTint];
+}
+
+static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInterval half, CFTimeInterval begin) {
+    CABasicAnimation *swing = [CABasicAnimation animationWithKeyPath:keyPath];
+    swing.fromValue = from;
+    swing.toValue = to;
+    swing.duration = half;
+    swing.autoreverses = YES;
+    swing.repeatCount = HUGE_VALF;
+    swing.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    swing.beginTime = begin;
+    return swing;
+}
+
+// 起飞时调用。now 是起飞的时刻（和飞行、放行计时用的是同一个），from 是横幅中心的起点，speed 是飞的速度
+- (void)startStyleAnimationsAt:(CFTimeInterval)now from:(CGFloat)from speed:(CGFloat)speed stageWidth:(CGFloat)stageWidth {
+    if (self.style == IKFlyStylePlain) return;
+    CFTimeInterval begin = [self.layer convertTime:now fromLayer:nil];
+    // 图标“亮相”：图标刚过右边的渐隐区、看得清的时候弹一下
+    CGFloat iconStart = from - self.bounds.size.width / 2 + CGRectGetMidX(self.iconView.frame);
+    NSTimeInterval untilSeen = speed > 0 ? MAX(0, (iconStart - stageWidth * 0.8) / speed) : 0;
+    CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    pop.values = @[@1, @1.28, @0.92, @1.06, @1];
+    pop.keyTimes = @[@0, @0.3, @0.6, @0.8, @1];
+    pop.duration = 0.55;
+    pop.beginTime = [self.iconView.layer convertTime:now fromLayer:nil] + untilSeen;
+    [self.iconView.layer addAnimation:pop forKey:@"ik.pop"];
+    if (self.style == IKFlyStyleComet) {
+        // 光尾像火苗一样一伸一缩
+        [self.tailLayer addAnimation:IKFlySwing(@"transform.scale.x", @0.8, @1.05, 0.42, 0) forKey:@"ik.flutter"];
+        [self.tailLayer addAnimation:IKFlySwing(@"opacity", @0.7, @1, 0.42, 0) forKey:@"ik.glow"];
+    } else if (self.style == IKFlyStylePlane) {
+        // 横幅轻轻起伏；纸飞机起伏得快一点、大一点，机头跟着一抬一低，线跟着它动
+        [self.layer addAnimation:IKFlySwing(@"transform.translation.y", @(-2), @2, 0.9, begin) forKey:@"ik.bob"];
+        CFTimeInterval planeBegin = [self.planeLayer convertTime:now fromLayer:nil];
+        [self.planeLayer addAnimation:IKFlySwing(@"transform.translation.y", @(-3.5), @3.5, 0.6, planeBegin) forKey:@"ik.bob"];
+        [self.planeLayer addAnimation:IKFlySwing(@"transform.rotation.z", @0.13, @(-0.13), 0.6, planeBegin - 0.3) forKey:@"ik.tilt"];
+        [self.ropeLayer addAnimation:IKFlySwing(@"path", (__bridge id)[self ropePathWithLift:-3.5], (__bridge id)[self ropePathWithLift:3.5], 0.6, planeBegin)
+                              forKey:@"ik.rope"];
+    } else if (self.style == IKFlyStyleBounce) {
+        // 跳一下（起跳拉长、落地压扁、回弹），然后滑一段。节拍对着同一个时钟：同时在场的几条一起跳，上下两行不会一上一下碰到
+        CFTimeInterval beat = floor(now / IKFlyHopCycle) * IKFlyHopCycle;
+        CFTimeInterval hopBegin = [self.layer convertTime:beat fromLayer:nil];
+        NSArray *times = @[@0, @0.16, @0.32, @0.40, @0.50, @1];
+        NSDictionary<NSString *, NSArray *> *tracks = @{
+            @"transform.translation.y": @[@0, @(-IKFlyHopHeight), @0, @0, @0, @0],
+            @"transform.scale.x": @[@1, @0.97, @1.05, @0.985, @1, @1],
+            @"transform.scale.y": @[@1, @1.03, @0.88, @1.03, @1, @1],
+        };
+        for (NSString *keyPath in tracks) {
+            CAKeyframeAnimation *hop = [CAKeyframeAnimation animationWithKeyPath:keyPath];
+            hop.values = tracks[keyPath];
+            hop.keyTimes = times;
+            hop.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]];
+            hop.duration = IKFlyHopCycle;
+            hop.repeatCount = HUGE_VALF;
+            hop.beginTime = hopBegin;
+            [self.layer addAnimation:hop forKey:[@"ik.hop." stringByAppendingString:keyPath]];
+        }
+        // 落地时图标晃两下
+        CAKeyframeAnimation *wiggle = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+        wiggle.values = @[@0, @0, @(-0.26), @0.2, @(-0.1), @0, @0];
+        wiggle.keyTimes = @[@0, @0.32, @0.40, @0.48, @0.56, @0.64, @1];
+        wiggle.duration = IKFlyHopCycle;
+        wiggle.repeatCount = HUGE_VALF;
+        wiggle.beginTime = [self.iconView.layer convertTime:beat fromLayer:nil];
+        [self.iconView.layer addAnimation:wiggle forKey:@"ik.wiggle"];
+    }
+}
 
 - (void)setIcon:(UIImage *)icon round:(BOOL)round {
     self.iconView.image = icon;
@@ -1858,11 +2088,13 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 // 0.7.11 每条都用同样的时间，宽的横幅就飞得快，会在同一行里追上前面窄的（审查 #284）
 - (void)launch:(IKFlyByItem *)item lane:(NSInteger)lane at:(CFTimeInterval)now {
     CGFloat W = self.bounds.size.width, w = item.bounds.size.width;
-    CGFloat from = W + w / 2, to = -w / 2;
+    // 装饰（前面的纸飞机、后面的光尾）也要完全在屏幕外开始、完全飞出去才算结束
+    CGFloat from = W + w / 2 + item.lead, to = -w / 2 - item.trail;
     NSTimeInterval duration = (from - to) / self.speed;
     item.pending = NO;
     item.lane = lane;
-    item.clearsLaneAt = now + (w + IKFlyFollowGap) / self.speed;
+    // 同一行的下一条要等这一条连同装饰都进了场、再留出间隔
+    item.clearsLaneAt = now + (item.lead + w + item.trail + IKFlyFollowGap) / self.speed;
     item.endsAt = now + duration;
     // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
     item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
@@ -1878,6 +2110,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     // 横幅实际比放行时间算的晚进场，同一行的下一条可能贴上它的尾巴（审查 #292）
     fly.beginTime = [item.layer convertTime:now fromLayer:nil];
     [item.layer addAnimation:fly forKey:@"ik.fly"];
+    [item startStyleAnimationsAt:now from:from speed:self.speed stageWidth:W];
     __weak typeof(self) weak = self;
     __weak IKFlyByItem *weakItem = item;
     // 清理也按 now 算的那个时刻来：动画在 now + duration 结束，清理排在它之后 0.2 秒。
@@ -1954,6 +2187,8 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     CGFloat widest = MIN(W * 0.62, 460);
     item.bounds = (CGRect){CGPointZero, [item layoutForMaxWidth:widest]};
     item.lane = -1;
+    item.style = self.style;
+    [item buildDecorations];
     // 舞台上没有别的横幅时才换速度：正在飞的和排队的始终同速
     if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);
     CFTimeInterval now = CACurrentMediaTime();

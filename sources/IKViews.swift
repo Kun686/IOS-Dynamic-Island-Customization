@@ -372,10 +372,25 @@ struct NotifyView: View {
                     get: { Color(hex: store.s.notifMessageColor) },
                     set: { store.s.notifMessageColor = $0.hexString }), supportsOpacity: false)
                 Toggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
+                if store.s.landscapeFly {
+                    Picker("飞过时的动画", selection: $store.s.landscapeFlyStyle) {
+                        Text("彗星").tag(1)
+                        Text("纸飞机").tag(2)
+                        Text("跳跳").tag(3)
+                        Text("每条随机").tag(4)
+                        Text("简洁").tag(0)
+                    }
+                    .pickerStyle(.menu)
+                    IKFlyPreview(style: store.s.landscapeFlyStyle, titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
+                                 messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
+                        .frame(height: 62)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.black)
+                }
             } header: {
                 Text("显示")
             } footer: {
-                Text("颜色会即时应用到标题、应用名和通知正文。\n横屏时岛不显示。打开“横屏时消息飞过屏幕”后，来消息时一条半透明的小横幅从屏幕上方从右往左飞过，靠近两侧时渐渐透明，不接收触摸，不挡游戏和视频的操作；关掉则横屏时不提示。")
+                Text("颜色会即时应用到标题、应用名和通知正文。\n横屏时岛不显示。打开“横屏时消息飞过屏幕”后，来消息时一条半透明的小横幅从屏幕上方从右往左飞过，靠近两侧时渐渐透明，不接收触摸，不挡游戏和视频的操作；关掉则横屏时不提示。\n彗星：横幅发着光，身后拖一条光尾和几粒星屑，颜色取自图标。纸飞机：一架小纸飞机用细线牵着横幅飞。跳跳：一路小跳着过去，落地时压扁一下。上面的黑条是预览。")
             }
 
             Section {
@@ -1366,15 +1381,79 @@ struct AboutView: View {
     }
 }
 
+// “飞过时的动画”的预览：一小条黑底的舞台，每隔几秒放一条示例消息飞过去。换样式时马上重放
+struct IKFlyPreview: UIViewRepresentable {
+    var style: Int
+    var titleColor: UIColor
+    var messageColor: UIColor
+
+    final class Host: UIView {
+        let stage = IKFlyByStage()
+        var style = -1
+        var titleColor = UIColor.white
+        var messageColor = UIColor(white: 1, alpha: 0.8)
+        private var timer: Timer?
+        private var count = 0
+        private static let samples = [("小明", "今晚一起吃饭吗？"), ("妈妈", "到家了说一声"), ("群聊", "周末去爬山")]
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            clipsToBounds = true
+            addSubview(stage)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let had = stage.bounds.width
+            stage.layout(inContainer: self, orientation: .portrait)
+            if had <= 0, bounds.width > 0 { restart() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { timer?.invalidate(); timer = nil; stage.removeAllItems() } else { restart() }
+        }
+
+        func restart() {
+            timer?.invalidate()
+            stage.removeAllItems()
+            guard window != nil, bounds.width > 0 else { return }
+            fly()
+            timer = Timer.scheduledTimer(withTimeInterval: 4.2, repeats: true) { [weak self] _ in self?.fly() }
+        }
+
+        private func fly() {
+            // “每条随机”在预览里按顺序轮着放，三种都看得到
+            stage.style = IKFlyStyle(rawValue: style == 4 ? 1 + count % 3 : style) ?? .plain
+            let sample = Host.samples[count % Host.samples.count]
+            count += 1
+            let item = stage.flyIcon(UIImage(systemName: "message.fill")?.withTintColor(.systemGreen, renderingMode: .alwaysOriginal),
+                                     round: false, title: sample.0, message: sample.1,
+                                     titleColor: titleColor, messageColor: messageColor, duration: 4)
+            item?.tint = .systemGreen
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host() }
+
+    func updateUIView(_ view: Host, context: Context) {
+        let changed = view.style != style || view.titleColor != titleColor || view.messageColor != messageColor
+        view.style = style
+        view.titleColor = titleColor
+        view.messageColor = messageColor
+        if changed { view.restart() }
+    }
+}
+
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "横屏时消息飞过屏幕：岛在横屏不显示，来消息时一条半透明的小横幅从屏幕上方飞过，靠近两侧渐渐透明，不挡操作（应用通知 → 显示 里可关）",
-        "所有横幅同速，同一行里不会追尾；三行都占着时排队等空行，起飞的时刻和放行的计时对齐",
-        "先到的横幅还在飞时，它之后补送的头像或图片也能换上去；飞出屏幕后不再接收",
-        "关掉开关或转屏时，还在飞的和排队的横幅立即收掉，新一批不受上一批影响",
+        "横屏消息飞过时的动画：彗星（发光、光尾和星屑，颜色取自图标）、纸飞机（小纸飞机牵着横幅飞）、跳跳（一路小跳），也可以每条随机；应用通知 → 显示 里选，带预览",
+        "播放器插件加了启动保护：连续两次一开始工作就退出，下一次插件不再工作，播放器照常打开（要换成这一版的插件才有）",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.15", "横屏时消息飞过屏幕：所有横幅同速、三行排队；先到的横幅也能补图；关开关或转屏时收掉"),
         ("0.7.10", "从通知的代理地址识别图片服务，区分取图结果与跳过原因；保护悬浮窗免于重复尝试上次中断的图片服务调用"),
         ("0.7.9", "封面按通知附件显示，图片代理返回 6002 时尝试已识别的 Intents 图片服务"),
         ("0.7.8", "记录通知图片服务标识和代理标识长度，区分补送图片的回调来源"),

@@ -197,6 +197,7 @@ static NSArray *IKPlayerLines(NSArray *inputs, NSURL *assetURL, double duration,
 // 这次运行的记录（session.plist）和之前几次的（sessions.plist），用来看播放器是不是在播放中被结束
 @property(nonatomic, strong) NSMutableDictionary *session;
 @property(nonatomic, copy) NSArray<NSDictionary *> *pastSessions;
+@property(atomic, copy) NSDictionary *launchGuard;   // 启动保护这一次的记录（launch-guard.plist）
 @property(nonatomic) double sessionWrittenAt;
 @end
 
@@ -481,6 +482,35 @@ static double IKFootprintMB(void) {
         writeToURL:self.guardFile atomically:YES];
 }
 
+#pragma mark 启动保护
+
+- (NSURL *)launchGuardFile { return [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"launch-guard.plist"]; }
+
+// 加载时调用一次。返回 NO：前两次都是开始工作后很快就没了，这一次插件什么都不做（见 IKLaunchGuardNext）
+- (BOOL)beginLaunchGuard {
+    [NSFileManager.defaultManager createDirectoryAtURL:self.file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *next = IKLaunchGuardNext([NSDictionary dictionaryWithContentsOfURL:self.launchGuardFile], @IK_PLUGIN_BUILD,
+                                           NSDate.date.timeIntervalSince1970);
+    BOOL written = [next writeToURL:self.launchGuardFile atomically:YES];
+    self.launchGuard = written ? next : nil;   // 记不下来就不做保护，照常工作
+    return !written || ![next[@"state"] isEqual:@"safe"];
+}
+
+// starting：马上要开始工作，必须先落盘；stable：活过了观察期或正常退出，连续次数清零
+- (void)markLaunch:(NSString *)state {
+    @synchronized (self) {
+        NSDictionary *old = self.launchGuard;
+        if (!old || [old[@"state"] isEqual:state] || [old[@"state"] isEqual:@"safe"]) return;
+        if ([old[@"state"] isEqual:@"stable"]) return;   // 已经算稳定了，不往回改
+        NSMutableDictionary *next = [old mutableCopy];
+        next[@"state"] = state;
+        if ([state isEqual:@"stable"]) next[@"streak"] = @0;
+        next[@"wall"] = @(NSDate.date.timeIntervalSince1970);
+        [next writeToURL:self.launchGuardFile atomically:YES];
+        self.launchGuard = next;
+    }
+}
+
 #pragma mark 运行记录
 
 - (NSURL *)sessionFile { return [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"session.plist"]; }
@@ -751,10 +781,14 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
 
 - (void)start {
     if (self.timer) return;
+    // 启动保护：先记下“开始工作”，下面任何一步把播放器带崩，下次启动都看得到；活过 10 秒算稳定
+    [self markLaunch:@"starting"];
     // 低优先级：插件的活不和播放器的解码、界面抢
     dispatch_queue_t q = dispatch_queue_create("com.islandkit.player.lyrics",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     self.queue = q;
+    __weak typeof(self) weakGuard = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), q, ^{ [weakGuard markLaunch:@"stable"]; });
     for (NSNotificationName name in @[AVPlayerItemNewAccessLogEntryNotification, AVPlayerItemTimeJumpedNotification]) {
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
             if (![note.object isKindOfClass:AVPlayerItem.class]) return;
@@ -779,6 +813,8 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
             BOOL clean = [state isEqual:@"terminated"];
             dispatch_queue_t queue = me.queue;
             if (!queue) return;
+            // 正常退到后台、被用户关掉都不算“很快就没了”
+            if (![state isEqual:@"foreground"]) [me markLaunch:@"stable"];
             // 退出通知之后进程随时会没，等它写完再返回。插件的队列从不同步等主线程，这里不会互相卡住
             if (clean) dispatch_sync(queue, ^{ [me beatSession:nil state:state clean:YES]; });
             else dispatch_async(queue, ^{ [me beatSession:nil state:state clean:NO]; });
@@ -809,6 +845,12 @@ __attribute__((constructor)) static void IKStartLyrics(void) {
             NSNumber *regular = nil;
             if ([old getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] && regular.boolValue)
                 [NSFileManager.defaultManager removeItemAtURL:old error:nil];
+        }
+        // 启动保护放在最前面：前两次都是开始工作后很快就没了，这一次只留一条记录，其余什么都不做
+        if (![player beginLaunchGuard]) {
+            [player recordPhase:@"safe-mode" bundle:bid];
+            player = nil;
+            return;
         }
         [player recordPhase:@"loaded" bundle:bid];
         [player beginSession];

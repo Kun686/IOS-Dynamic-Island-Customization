@@ -29,6 +29,15 @@ NSDictionary *IKInstallHostLyricHooks(NSString *imagePrefix, void (^offer)(id te
 // 没收到退出通知、最后还在播放 = 播放中被结束（系统结束或崩溃）。暂停后被系统挂起、之后回收不算
 BOOL IKSessionEndedWhilePlaying(NSDictionary *session);
 
+// 整个插件的启动保护（0.7.16）。record 是上一次运行留下的记录（launch-guard.plist），wall 是现在的时间（1970 起的秒数）。
+// 记录里的 state：loaded 已加载、还没开始工作；starting 播放器到了前台，插件开始工作（接上即时上报、定时采样）；
+// stable 开始工作后活过了观察期，或者正常退到后台 / 被用户关掉；safe 这一次什么都不做。
+// 上一次停在 starting = 开始工作后很快就没了。连续两次这样，返回的记录 state 为 safe：这次启动插件什么都不做，播放器照常运行；
+// 歇够 IKLaunchGuardRest 秒、或者换了插件版本，再试一次（再试的那次又很快没了，马上回到 safe）。
+// 返回这次启动该写下的记录
+extern const double IKLaunchGuardRest;
+NSDictionary *IKLaunchGuardNext(NSDictionary *record, NSString *build, double wall);
+
 // 崩溃保护。options 是悬浮窗写进来的 @{@"hostModel": BOOL, @"epoch": 整数}，guard 是上次留下的状态记录。
 // 返回这次该怎么做：@"off" 没开；@"disabled" 上次探测期间进程没有正常结束、或装着钩子连续两次播放中被结束（guard 的 kills ≥ 2），
 // 不再探测（用户重新打开开关后 epoch 变化、或换了插件版本才重试）；

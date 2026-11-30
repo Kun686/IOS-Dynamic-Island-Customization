@@ -1178,7 +1178,8 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
         NSDictionary *phases = @{@"loaded":@"已加载，等待播放器前台及首次采样", @"idle":@"采样成功，暂未播放",
             @"sampling":@"收到播放信息", @"read-error":@"读取播放信息异常", @"sample-error":@"处理播放样本异常",
-            @"invalid-metadata":@"播放器返回了不支持的元数据类型"};
+            @"invalid-metadata":@"播放器返回了不支持的元数据类型",
+            @"safe-mode":@"插件连续两次开始工作后很快退出，已暂停工作（6 小时后或更换插件后重试）"};
         BOOL sameApp = [launch[@"bundleID"] isKindOfClass:NSString.class] && [launch[@"bundleID"] caseInsensitiveCompare:bid] == NSOrderedSame;
         NSString *phase = sameApp && [launch[@"phase"] isKindOfClass:NSString.class] ? phases[launch[@"phase"]] : nil;
         NSString *when = @"";

@@ -14,6 +14,14 @@ test_player() {
         -framework Foundation -framework AVFoundation -framework MediaPlayer -framework CoreMedia -o "$out/test-$name"
     "$out/test-$name" "$PWD/$out/$name"
 }
+# 插件的启动保护：不连本机套接字，放在最前面
+mkdir -p "$out/launch-guard"
+xcrun --sdk macosx clang -fobjc-arc -fmodules -fmodules-cache-path="$out/modules" -Isources -Iplayers \
+    '-DIK_PLAYER_FORMAT="qrc"' '-DIK_PLAYER_BUNDLE="com.tencent.QQMusic"' \
+    devkit/test-launch-guard.m players/IKPlayerLyrics.m players/IKHostModel.m players/IKPlaybackDiagnostics.m sources/IKLyricsTimeline.m sources/IKPlaybackDiagnostic.m \
+    -framework Foundation -framework AVFoundation -framework MediaPlayer -framework CoreMedia -o "$out/test-launch-guard"
+"$out/test-launch-guard" "$PWD/$out/launch-guard"
+
 test_player qq com.tencent.QQMusic qrc
 test_player netease com.netease.cloudmusic yrc
 

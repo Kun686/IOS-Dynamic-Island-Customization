@@ -121,7 +121,19 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 #pragma mark - 横屏时飞过屏幕的消息（0.7.11）
 
 // 一条飞过屏幕的消息：半透明的胶囊，左边头像或应用图标，右边“标题  正文”一行
+// 横幅飞过时的动画（用户 #305）。不管哪一种，横幅都是从右到左匀速飞，装饰和小动作加在这上面，
+// 所以“同一行不追尾、三行排队”的算法不变，只是把装饰占的长度也算进去
+typedef NS_ENUM(NSInteger, IKFlyStyle) {
+    IKFlyStylePlain = 0,   // 简洁：只是飞过去（0.7.11 到 0.7.15 的样子）
+    IKFlyStyleComet = 1,   // 彗星：横幅发着光，身后拖一条渐隐的光尾，带几粒星屑
+    IKFlyStylePlane = 2,   // 纸飞机：一架小纸飞机用细线牵着横幅飞，飞机和横幅各自轻轻起伏
+    IKFlyStyleBounce = 3,  // 跳跳：一路小跳着过去，落地时压扁一下、图标晃一晃；同时在场的几条一起跳
+};
+
 @interface IKFlyByItem : UIView
+@property (nonatomic, readonly) IKFlyStyle style;
+// 彗星的光、光尾和星屑的颜色。nil 时用标题的颜色
+@property (nonatomic, strong) UIColor *tint;
 @property (nonatomic, readonly) NSInteger lane;      // 第几行（0 起）；还在排队时是 -1
 @property (nonatomic, readonly) BOOL pending;        // 三行都占着，排队等空行
 @property (nonatomic, readonly, getter=isLive) BOOL live;   // 在排队或者在飞：晚到的头像还能换上去
@@ -132,6 +144,8 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 横屏时岛不显示，消息改成从屏幕上方飞过（用户 #278）：从右边进、左边出，匀速；
 // 舞台带一层左右渐变的遮罩，所以每一条靠近两侧边缘时是渐渐透明的。舞台不接收触摸，不挡游戏和视频的操作
 @interface IKFlyByStage : UIView
+// 之后新来的横幅用哪种动画（默认 IKFlyStylePlain）。已经在飞的和排队的不变
+@property (nonatomic) IKFlyStyle style;
 // 按屏幕方向摆好舞台。container 没有跟着屏幕转（宽 < 高）时舞台自己转 90°，里面的坐标按横屏算
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 // 放出一条。所有横幅用同一个速度（最宽的那种横幅 duration 秒飞过整个屏幕），所以同一行里后面的追不上前面的。
