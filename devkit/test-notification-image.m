@@ -79,11 +79,12 @@ static BOOL presentedAsSender;
 
 @interface FixtureProxyImage : INImage
 @property(nonatomic, copy) NSString *fixtureService;
+@property(nonatomic, copy) NSURL *fixtureProxyURL;
 @property(nonatomic, strong) UIImage *fixtureImage;
 @property(nonatomic) NSUInteger serviceCalls;
 @end
 @implementation FixtureProxyImage
-- (NSString *)_storageServiceIdentifier { return self.fixtureService; }
+- (NSURL *)_URLRepresentation { return self.fixtureProxyURL; }
 - (void)fetchUIImageWithCompletion:(void (^)(UIImage *))completion { completion(nil); }
 - (id)_proxiedImageWithError:(NSError **)error {
     *error = [NSError errorWithDomain:INIntentErrorDomain code:INIntentErrorImageStorageFailed userInfo:nil];
@@ -93,6 +94,18 @@ static BOOL presentedAsSender;
     self.serviceCalls++;
     return [IKValue(service, @"serviceIdentifier") isEqual:self.fixtureService] ? self.fixtureImage : nil;
 }
+@end
+
+@interface FixtureProxyWithUnderscoredService : FixtureProxyImage
+@end
+@implementation FixtureProxyWithUnderscoredService
+- (NSString *)_storageServiceIdentifier { return self.fixtureService; }
+@end
+
+@interface FixtureProxyWithService : FixtureProxyImage
+@end
+@implementation FixtureProxyWithService
+- (NSString *)storageServiceIdentifier { return self.fixtureService; }
 @end
 
 static void check(BOOL ok, const char *name) {
@@ -123,6 +136,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSURL *directory = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
     logFile = [directory URLByAppendingPathComponent:@"notif.log"].path;
     [NSFileManager.defaultManager removeItemAtPath:logFile error:nil];
+    NSString *serviceMarker = IKIntentsImageServiceAttemptMarker();
+    [NSFileManager.defaultManager removeItemAtPath:serviceMarker error:nil];
     NSError *deep = [NSError errorWithDomain:@"FixtureFourthLevel" code:1 userInfo:nil];
     NSError *posix = [NSError errorWithDomain:NSPOSIXErrorDomain code:13 userInfo:@{NSUnderlyingErrorKey:deep}];
     NSError *storage = [NSError errorWithDomain:NSCocoaErrorDomain code:513 userInfo:@{
@@ -141,21 +156,29 @@ int main(int argc, char **argv) { @autoreleasepool {
         @"&proxyIdentifier=hidden-image-key&storageServiceIdentifier=com.fixture%2Eimages"];
     NSString *proxyDetails = IKProxyQueryDetails(proxy);
     check([proxyDetails isEqual:@"queryKeys=[key,proxyIdentifier,storageServiceIdentifier] "
-               @"storageServiceIdentifier=com.fixture.images storageServiceIdentifier.len=18 proxyIdentifier.len=16"],
+               @"storageServiceIdentifier=com.fixture.images storageServiceIdentifier.len=18 proxyIdentifier.len=16 proxyIdentifier.shape=opaque"],
           "log the service name and proxy length without the URL, proxy value or other query values");
     check([IKValueShape(proxy) isEqual:@"url.scheme=intents-remote-image-proxy"],
           "the notification structure log also omits the proxy path and query");
     NSURL *nonService = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=%2Fprivate%2Ffixture"];
     check([IKProxyQueryDetails(nonService) isEqual:@"queryKeys=[storageServiceIdentifier] "
-               @"storageServiceIdentifier=- storageServiceIdentifier.len=16 proxyIdentifier.len=-"],
+               @"storageServiceIdentifier=- storageServiceIdentifier.len=16 proxyIdentifier.len=- proxyIdentifier.shape=-"],
           "log only the length of a value that does not look like a service name");
     NSURL *repeated = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=com.fixture.images"
         @"&storageServiceIdentifier=com.other.images&proxyIdentifier"];
     check([IKProxyQueryDetails(repeated) isEqual:@"queryKeys=[proxyIdentifier,storageServiceIdentifier] "
-               @"storageServiceIdentifier=- storageServiceIdentifier.len=18 proxyIdentifier.len=0"],
+               @"storageServiceIdentifier=- storageServiceIdentifier.len=18 proxyIdentifier.len=0 proxyIdentifier.shape=empty"],
           "omit ambiguous service names and distinguish an empty identifier from an absent one");
     check([IKProxyQueryDetails([NSURL URLWithString:@"https://fixture/?storageServiceIdentifier=com.fixture.images"])
           isEqual:@"queryKeys=[]"], "only diagnose the system image proxy scheme");
+    NSURL *fileIdentifier = [NSURL URLWithString:@"intents-remote-image-proxy:?proxyIdentifier=file%3A%2F%2F%2Fprivate%2Favatar.png"];
+    NSString *fileDetails = IKProxyQueryDetails(fileIdentifier);
+    check([fileDetails containsString:@"proxyIdentifier.shape=fileURL"] && ![fileDetails containsString:@"avatar.png"],
+          "classify file-shaped identifiers without exposing the path or testing file access");
+    check([IKProxyIdentifierShape(@"0123456789abcdef0123456789abcdef01234567") isEqual:@"hex"] &&
+          [IKProxyIdentifierShape(@"11223344-1122-1122-1122-112233445566") isEqual:@"uuid"] &&
+          [IKProxyIdentifierShape(@"/private/fixture") isEqual:@"path"],
+          "distinguish hexadecimal, UUID and path shapes");
     BOOL writable = NO;
     check(IKImageDirectoryStatus(directory.path, &writable) && writable, "recognize the writable fixture directory");
     NSString *missingDirectory = [directory.path stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -336,7 +359,13 @@ int main(int argc, char **argv) { @autoreleasepool {
 
     FixtureProxyImage *knownService = class_createInstance(FixtureProxyImage.class, 0);
     knownService.fixtureService = @"com.apple.Intents.INImageServiceConnection";
+    knownService.fixtureProxyURL = [NSURL URLWithString:@"intents-remote-image-proxy:?proxyIdentifier=fixture"
+        @"&storageServiceIdentifier=com.apple.Intents.INImageServiceConnection"];
     knownService.fixtureImage = inlineImage;
+    check(![knownService respondsToSelector:NSSelectorFromString(@"_storageServiceIdentifier")] &&
+          ![knownService respondsToSelector:NSSelectorFromString(@"storageServiceIdentifier")],
+          "the URL-only fixture has neither service identifier accessor");
+    NSArray *serviceItems = IKProxyQueryItems(knownService.fixtureProxyURL);
     if ([NSClassFromString(@"INImageServiceConnection") respondsToSelector:NSSelectorFromString(@"sharedConnection")]) {
         __block UIImage *resolved = nil;
         __block NSString *route = nil;
@@ -344,20 +373,61 @@ int main(int argc, char **argv) { @autoreleasepool {
             resolved = image;
             route = stage;
         });
-        waitFor(^BOOL{ return resolved != nil; }, "retrieve the delivered proxy using the service after a storage failure");
+        waitFor(^BOOL{ return resolved != nil; }, "use the proxy URL when the image has no service identifier accessor");
         check(resolved == inlineImage && [route isEqual:@"serviceData"] && knownService.serviceCalls == 1,
               "use the verified Intents service once and identify the resulting image source");
+        NSString *serviceLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        check([serviceLog containsString:@"serviceResolve=started serviceSource=url defaultCode=6002"] &&
+              [serviceLog containsString:@"serviceResolve=returnedImage serviceSource=url defaultCode=6002"] &&
+              ![NSFileManager.defaultManager fileExistsAtPath:serviceMarker],
+              "log the URL-based service call and clear its interruption marker on return");
+
+        for (Class klass in @[FixtureProxyWithUnderscoredService.class, FixtureProxyWithService.class]) {
+            FixtureProxyImage *accessorProxy = class_createInstance(klass, 0);
+            accessorProxy.fixtureService = knownService.fixtureService;
+            accessorProxy.fixtureImage = inlineImage;
+            NSString *status = nil;
+            NSString *accessor = klass == FixtureProxyWithUnderscoredService.class ? @"_storageServiceIdentifier" : @"storageServiceIdentifier";
+            check(IKReadProxyFromAdvertisedService(accessorProxy, nil, &status) == inlineImage &&
+                  [status isEqual:[@"returnedImage serviceSource=" stringByAppendingString:accessor]] &&
+                  accessorProxy.serviceCalls == 1, "use each accessor as a fallback when a proxy provides no service URL");
+        }
+
+        check([NSFileManager.defaultManager createDirectoryAtPath:serviceMarker withIntermediateDirectories:NO attributes:nil error:nil],
+              "simulate a service call that did not finish");
+        NSString *status = nil;
+        check(!IKReadProxyFromAdvertisedService(knownService, serviceItems, &status) &&
+              [status isEqual:@"skipped reason=unfinishedServiceAttempt serviceSource=url"] &&
+              knownService.serviceCalls == 1 && [NSFileManager.defaultManager fileExistsAtPath:serviceMarker],
+              "leave an unfinished marker in place and skip further direct service calls");
+        check([NSFileManager.defaultManager removeItemAtPath:serviceMarker error:nil], "remove the fixture marker");
     }
-    FixtureProxyImage *unknownService = class_createInstance(FixtureProxyImage.class, 0);
-    unknownService.fixtureService = @"com.fixture.otherImageService";
+    FixtureProxyWithService *unknownService = class_createInstance(FixtureProxyWithService.class, 0);
+    unknownService.fixtureService = knownService.fixtureService;
+    unknownService.fixtureProxyURL = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=com.fixture.otherImageService"];
     IKResolveNotificationImage(unknownService, nil, nil, ^(UIImage *image, NSString *stage) {
-        check(NO, "an unsupported service cannot produce an image");
+        check(NO, "an accessor cannot override an unsupported service stated by the proxy URL");
     });
     waitFor(^BOOL{
         NSString *currentLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
-        return [currentLog containsString:@"resolve=error domain=IntentsErrorDomain code=6002"];
-    }, "retain the default failure for an unknown service");
-    check(unknownService.serviceCalls == 0, "do not open a service named by an unrecognized identifier");
+        return [currentLog containsString:@"serviceResolve=skipped reason=unsupportedServiceIdentifier serviceSource=url defaultCode=6002"] &&
+               [currentLog containsString:@"resolve=error domain=IntentsErrorDomain code=6002"];
+    }, "log the reason for skipping a 6002 service fallback and retain the default error");
+    check(unknownService.serviceCalls == 0, "do not open a different service when the URL takes precedence");
+
+    NSString *skipped = nil;
+    check(!IKReadProxyFromAdvertisedService(unknownService, IKProxyQueryItems(repeated), &skipped) &&
+          [skipped isEqual:@"skipped reason=ambiguousServiceIdentifier serviceSource=url"],
+          "reject a repeated storage service key");
+    FixtureProxyImage *missingService = class_createInstance(FixtureProxyImage.class, 0);
+    IKResolveNotificationImage(missingService, knownService.fixtureProxyURL, nil, ^(UIImage *image, NSString *stage) {
+        check(NO, "a separately supplied proxy cannot take its service from a different URL");
+    });
+    waitFor(^BOOL{
+        NSString *currentLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        return [currentLog containsString:@"serviceResolve=skipped reason=missingServiceIdentifier serviceSource=- defaultCode=6002"];
+    }, "log a missing service identifier without borrowing a different notification image URL");
+    check(missingService.serviceCalls == 0, "avoid calling the service for an unidentified image");
 
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;

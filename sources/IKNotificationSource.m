@@ -12,6 +12,8 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <errno.h>
+#import <sys/stat.h>
 #import <unistd.h>
 
 #ifndef IKNotifLogPath
@@ -20,6 +22,7 @@
 
 static NSString *const IKIntentsProxyScheme = @"intents-remote-image-proxy";
 static NSString *const IKIntentsImageServiceIdentifier = @"com.apple.Intents.INImageServiceConnection";
+static NSString *const IKStorageServiceQueryKey = @"storageServiceIdentifier";
 
 static NSString *IKNotificationVersion(void) {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
@@ -431,30 +434,49 @@ static NSString *IKImageErrorChain(NSError *error) {
     return [levels componentsJoinedByString:@" -> "];
 }
 
+static NSArray<NSURLQueryItem *> *IKProxyQueryItems(id value) {
+    if (![value isKindOfClass:NSURL.class]) return nil;
+    NSURL *url = value;
+    if (![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return nil;
+    return [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems ?: @[];
+}
+
+static NSString *IKProxyIdentifierShape(NSString *identifier) {
+    if (!identifier.length) return @"empty";
+    if ([identifier hasPrefix:@"/"] || [identifier hasPrefix:@"~/"]) return @"path";
+    NSString *scheme = [NSURLComponents componentsWithString:identifier].scheme.lowercaseString;
+    if (scheme.length) return [scheme isEqual:@"file"] ? @"fileURL" : @"url";
+    if (identifier.length == 36 && [[NSUUID alloc] initWithUUIDString:identifier]) return @"uuid";
+    if ([identifier rangeOfString:@"\\A[0-9A-Fa-f]+\\z" options:NSRegularExpressionSearch].location != NSNotFound)
+        return @"hex";
+    return @"opaque";
+}
+
 static NSString *IKProxyQueryDetails(NSURL *url) {
-    if (![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return @"queryKeys=[]";
+    NSArray<NSURLQueryItem *> *items = IKProxyQueryItems(url);
+    if (!items) return @"queryKeys=[]";
     NSMutableSet<NSString *> *keys = [NSMutableSet set];
     NSURLQueryItem *service = nil, *proxy = nil;
     BOOL repeatedService = NO;
-    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-    for (NSURLQueryItem *item in components.queryItems) {
+    for (NSURLQueryItem *item in items) {
         NSString *key = IKErrorSymbol(item.name);
         if (key && keys.count < 12) [keys addObject:key];
-        if ([key isEqualToString:@"storageServiceIdentifier"]) {
+        if ([key isEqualToString:IKStorageServiceQueryKey]) {
             if (service) repeatedService = YES;
             else service = item;
         } else if (!proxy && [key isEqualToString:@"proxyIdentifier"]) {
             proxy = item;
         }
     }
-    // 只输出反向域名形式的服务名。重复的服务项无法确定取值，代理项始终只量长度。
+    // 只输出反向域名形式的服务名。代理标识只记长度和形状。
     NSString *identifier = repeatedService ? nil : IKErrorSymbol(service.value);
     if (identifier && [identifier rangeOfString:@"\\A[A-Za-z]{2,63}(?:\\.[A-Za-z][A-Za-z0-9_-]{0,62}){2,}\\z"
                                          options:NSRegularExpressionSearch].location == NSNotFound)
         identifier = nil;
     NSString *keyList = [[[keys allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","];
-    return [NSString stringWithFormat:@"queryKeys=[%@] storageServiceIdentifier=%@ storageServiceIdentifier.len=%@ proxyIdentifier.len=%@",
-            keyList, identifier ?: @"-", service ? (id)@(service.value.length) : @"-", proxy ? (id)@(proxy.value.length) : @"-"];
+    return [NSString stringWithFormat:@"queryKeys=[%@] storageServiceIdentifier=%@ storageServiceIdentifier.len=%@ proxyIdentifier.len=%@ proxyIdentifier.shape=%@",
+            keyList, identifier ?: @"-", service ? (id)@(service.value.length) : @"-", proxy ? (id)@(proxy.value.length) : @"-",
+            proxy ? IKProxyIdentifierShape(proxy.value) : @"-"];
 }
 
 static BOOL IKImageDirectoryStatus(NSString *path, BOOL *writable) {
@@ -493,11 +515,19 @@ static void IKStartIntentsImageSelfCheck(void) {
     });
 }
 
-static id IKReadProxyFromIntentsImageService(id proxy, NSString **status) {
-    *status = @"unavailable";
+static NSString *IKIntentsImageServiceAttemptMarker(void) {
+    NSString *build = IKErrorSymbol(NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]) ?: @"0";
+    NSString *name = [NSString stringWithFormat:@"notification-image-service-%@.pending", build];
+    return [[IKNotifLogPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:name];
+}
+
+static id IKReadProxyFromIntentsImageService(id proxy, NSString *source, NSString **status) {
+    NSString *marker = nil;
+    BOOL marked = NO, invoked = NO;
     @try {
         SEL retrieve = NSSelectorFromString(@"retrieveProxiedImageSynchronouslyUsingService:error:");
         NSMethodSignature *signature = [proxy methodSignatureForSelector:retrieve];
+        *status = @"skipped reason=incompatibleProxyMethod";
         if (signature.numberOfArguments != 4 || signature.methodReturnType[0] != '@' ||
             strcmp([signature getArgumentTypeAtIndex:2], "@") != 0 ||
             !IKIsAvatarErrorOutArgument([signature getArgumentTypeAtIndex:3])) return nil;
@@ -505,11 +535,28 @@ static id IKReadProxyFromIntentsImageService(id proxy, NSString **status) {
         Class serviceClass = NSClassFromString(@"INImageServiceConnection");
         SEL shared = NSSelectorFromString(@"sharedConnection");
         NSMethodSignature *factory = [serviceClass methodSignatureForSelector:shared];
+        *status = @"skipped reason=serviceFactoryUnavailable";
         if (factory.numberOfArguments != 2 || factory.methodReturnType[0] != '@') return nil;
+
+        // 原子创建空目录，跨线程和进程最多允许一次显式取图。进程异常退出会留下标记。
+        marker = IKIntentsImageServiceAttemptMarker();
+        if (mkdir(marker.fileSystemRepresentation, 0700) != 0) {
+            int code = errno;
+            *status = code == EEXIST ? @"skipped reason=unfinishedServiceAttempt" :
+                [NSString stringWithFormat:@"skipped reason=markerCreateFailed errno=%d", code];
+            return nil;
+        }
+        marked = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            IKNotifLog(@"头像阶段 serviceResolve=started serviceSource=%@ defaultCode=%ld",
+                       source, (long)INIntentErrorImageStorageFailed);
+        });
         id service = ((id (*)(id, SEL))objc_msgSend)(serviceClass, shared);
+        *status = @"skipped reason=serviceIdentifierMismatch";
         if (![IKValue(service, @"serviceIdentifier") isEqual:IKIntentsImageServiceIdentifier]) return nil;
 
         NSError *error = nil;
+        invoked = YES;
         id image = ((id (*)(id, SEL, id, NSError *__autoreleasing *))objc_msgSend)(proxy, retrieve, service, &error);
         if (error) {
             *status = [@"error " stringByAppendingString:IKImageErrorChain(error)];
@@ -520,9 +567,48 @@ static id IKReadProxyFromIntentsImageService(id proxy, NSString **status) {
             *status = (image == proxy) ? @"sameProxy" : @"empty";
         }
     } @catch (__unused NSException *exception) {
-        *status = @"exception";
+        *status = invoked ? @"exception" : @"skipped reason=serviceSetupException";
+    } @finally {
+        if (marked && rmdir(marker.fileSystemRepresentation) != 0) {
+            int code = errno;
+            *status = [*status stringByAppendingFormat:@" markerCleanupErrno=%d", code];
+        }
     }
     return nil;
+}
+
+static id IKReadProxyFromAdvertisedService(id proxy, NSArray<NSURLQueryItem *> *items, NSString **status) {
+    NSString *identifier = nil, *source = nil;
+    for (NSURLQueryItem *item in items) {
+        if (![item.name isEqualToString:IKStorageServiceQueryKey]) continue;
+        if (source) {
+            *status = @"skipped reason=ambiguousServiceIdentifier serviceSource=url";
+            return nil;
+        }
+        source = @"url";
+        identifier = item.value;
+    }
+    if (!source) {
+        for (NSString *key in @[@"_storageServiceIdentifier", IKStorageServiceQueryKey]) {
+            id value = IKValue(proxy, key);
+            if ([value isKindOfClass:NSString.class] && [value length]) {
+                identifier = value;
+                source = key;
+                break;
+            }
+        }
+    }
+    if (!identifier.length) {
+        *status = [NSString stringWithFormat:@"skipped reason=missingServiceIdentifier serviceSource=%@", source ?: @"-"];
+        return nil;
+    }
+    if (![identifier isEqualToString:IKIntentsImageServiceIdentifier]) {
+        *status = [NSString stringWithFormat:@"skipped reason=unsupportedServiceIdentifier serviceSource=%@", source];
+        return nil;
+    }
+    id image = IKReadProxyFromIntentsImageService(proxy, source, status);
+    *status = [*status stringByAppendingFormat:@" serviceSource=%@", source];
+    return image;
 }
 
 static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
@@ -584,14 +670,19 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
             id result = IKReadProxyImage(proxy, resolve, &error);
             NSString *serviceStatus = nil;
             BOOL usedService = NO;
-            if (!result && [error.domain isEqual:INIntentErrorDomain] && error.code == INIntentErrorImageStorageFailed &&
-                [IKValue(proxy, @"_storageServiceIdentifier") isEqual:IKIntentsImageServiceIdentifier]) {
-                // Same system service named by the delivered proxy, within the same worker slot.
-                id serviceImage = IKReadProxyFromIntentsImageService(proxy, &serviceStatus);
-                if (serviceImage) {
-                    result = serviceImage;
-                    error = nil;
-                    usedService = YES;
+            if ([error.domain isEqual:INIntentErrorDomain] && error.code == INIntentErrorImageStorageFailed) {
+                serviceStatus = @"skipped reason=defaultReturnedObject";
+                if (!result || result == proxy) {
+                    // A separately delivered INImage uses its own URL. The bulletin's URL
+                    // may belong to another image.
+                    NSArray<NSURLQueryItem *> *items = IKProxyQueryItems(suppliedImage ? IKValue(proxy, @"_URLRepresentation") : url);
+                    if (!items && suppliedImage) items = IKProxyQueryItems(IKValue(proxy, @"imageURL"));
+                    id serviceImage = IKReadProxyFromAdvertisedService(proxy, items, &serviceStatus);
+                    if (serviceImage) {
+                        result = serviceImage;
+                        error = nil;
+                        usedService = YES;
+                    }
                 }
             }
             UIImage *concrete = nil;
@@ -811,6 +902,9 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 - (void)start {
     IKStartIntentsImageSelfCheck();
     if (self.observer) return;
+    if ([NSFileManager.defaultManager fileExistsAtPath:IKIntentsImageServiceAttemptMarker()]) {
+        IKNotifLog(@"头像阶段 serviceResolve=skipped reason=unfinishedServiceAttempt when=start %@", IKNotificationVersion());
+    }
 
     dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_NOW);
     Class cls = NSClassFromString(@"BBObserver");
