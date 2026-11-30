@@ -257,12 +257,20 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             NotificationCenter.default.addObserver(forName: Notification.Name(IKNotificationPresentationDidEndNotification), object: nil, queue: nil) { note in
                 if let token = (note.userInfo?["token"] as? NSNumber)?.uintValue { endedTokens.append(token) }
             }
-            let report: (String) -> Void = { [weak self] what in
+            // 每个探针核对一次：ended 是结束事件的次数（必须和不同编号的个数相等），flying / waiting 是舞台上在飞和排队的条数，
+            // stale 是作废的定时任务到期后直接退出的次数。nil 表示这一项不核对。对不上的记下来，最后给出 verdict
+            var mismatches: [String] = []
+            log("verdict pending")
+            let report: (String, Int, Int?, Int?, Int?) -> Void = { [weak self] what, wantEnded, wantFlying, wantWaiting, wantStale in
                 let stage = ctl.value(forKey: "flyStage") as? NSObject
                 let flying = (stage?.value(forKey: "items") as? [Any])?.count ?? 0
                 let waiting = (stage?.value(forKey: "waiting") as? [Any])?.count ?? 0
                 let stale = (stage?.value(forKey: "stalePumpsIgnored") as? NSNumber)?.intValue ?? 0
-                self?.log("fly ended=\(endedTokens.count) distinct=\(Set(endedTokens).count) flying=\(flying) waiting=\(waiting) stale=\(stale) (\(what))")
+                let ended = endedTokens.count, distinct = Set(endedTokens).count
+                let ok = ended == wantEnded && distinct == ended && (wantFlying ?? flying) == flying &&
+                         (wantWaiting ?? waiting) == waiting && (wantStale ?? stale) == stale
+                if !ok { mismatches.append(what) }
+                self?.log("fly ended=\(ended) distinct=\(distinct) flying=\(flying) waiting=\(waiting) stale=\(stale) (\(what)) \(ok ? "ok" : "MISMATCH")")
             }
             at(0.3, "rotate to landscape") {
                 ctl.orientation = .landscapeRight
@@ -279,9 +287,9 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                     ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "群聊 \(i + 3)", message: text, avatar: nil)
                 }
             }
-            at(3.2, "probe mid-flight") { report("all six still on the way") }
+            at(3.2, "probe mid-flight") { report("all six still on the way", 0, nil, nil, 0) }
             // 六条都自己飞完了：结束事件应当正好六次、六个不同的编号
-            at(10.6, "probe after the first six left") { report("six flew to the end") }
+            at(10.6, "probe after the first six left") { report("six flew to the end", 6, 0, 0, 0) }
             // 再来五条短的（三条在飞、两条排队，留下一个约 1.2 秒后到期的定时任务），随即转回竖屏：五条当场结束
             at(11.0, "five more at once") {
                 for i in 0..<5 {
@@ -292,7 +300,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                 ctl.orientation = .portrait
                 ctl.suspended = false
                 ctl.refresh()
-                report("five cleared by the rotation")
+                report("five cleared by the rotation", 11, 0, 0, 0)
             }
             // 转回横屏马上又来四条长的（空行要等约 2.5 秒）：第二批留下的定时任务先到期，它不该动这一批
             at(11.5, "landscape again, four long ones at once") {
@@ -303,11 +311,15 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                     ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "第三批 \(i + 1)",
                                          message: "转回横屏后收到的一条很长的消息，长到横幅要用最宽的那一种，所以同一行要等两秒多才能再放一条", avatar: nil)
                 }
-                report("three flying, one waiting")
+                report("three flying, one waiting", 11, 3, 1, 0)
             }
-            at(13.1, "probe after the cancelled wake-up came due") { report("stale=1 and the fourth still waits") }
-            at(14.8, "probe after the fourth took off") { report("the fourth took off at its own time") }
-            at(22.6, "probe after everything left") { report("fifteen in total, each ended once") }
+            at(13.1, "probe after the cancelled wake-up came due") { report("the cancelled wake-up exited and the fourth still waits", 11, 3, 1, 1) }
+            at(14.8, "probe after the fourth took off") { report("the fourth took off at its own time", 11, 4, 0, 1) }
+            at(22.6, "probe after everything left") { [weak self] in
+                report("fifteen in total, each ended once", 15, 0, 0, 1)
+                // drive.py 看这一行：没有它（时间线没跑完）或者不是 PASS 都算失败
+                self?.log(mismatches.isEmpty ? "verdict=PASS" : "verdict=FAIL " + mismatches.joined(separator: "; "))
+            }
             return
         }
         if env["IK_TL"] == "recordtap" {

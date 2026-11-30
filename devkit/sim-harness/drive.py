@@ -4,6 +4,8 @@
 不给时间点：启动 2 秒后截一张图（设置页）。
 给了时间点：发 go 信号开始时间线，并在这些时刻（相对 go，单位秒）各截一张图。
 App 的 NSLog 输出写到 <输出目录>/<名字>.log，里面每个事件后面带着岛当时的状态。
+带判定的时间线（开头打 "IKH verdict pending"，目前是 fly）：结束后日志里必须有 "IKH verdict=PASS"，
+否则（判定为 FAIL，或者时间线没跑到最后）本脚本以状态 1 退出。最后一个截图时刻要晚于时间线的最后一个探针。
 """
 import json, os, subprocess, sys, time
 udid, outdir, name, envjson = sys.argv[1:5]
@@ -34,3 +36,13 @@ for t in shots:
     print('shot %.1f taken at %.2f..%.2f' % (t, a, time.time() - t0))
 time.sleep(0.5)
 sim('terminate', udid, 'com.ikharness.app')
+try:
+    log = open(logpath, encoding='utf-8', errors='replace').read()
+except OSError:
+    log = ''
+if 'IKH verdict pending' in log:
+    verdicts = [line[line.index('IKH verdict='):] for line in log.splitlines() if 'IKH verdict=' in line]
+    if verdicts != ['IKH verdict=PASS']:
+        print('FAILED:', verdicts[-1] if verdicts else 'the timeline did not reach its verdict')
+        sys.exit(1)
+    print('verdict: PASS')

@@ -625,6 +625,52 @@ int main(void) { @autoreleasepool {
           "every banner of a batch starts its flight at the instant its lane timing is counted from");
     check(airborneAtFirstCallback == 3, "take-off callbacks run after the whole batch is airborne, not between take-offs");
     [live removeAllItems];
+
+    // ---- 审查 #300：清理按动画起点算；飞完的横幅不再算在场；新来的那条先起飞、再回调 ----
+    NSMutableArray<IKFlyByItem *> *endedLate = [NSMutableArray array];
+    live.itemEnded = ^(IKFlyByItem *item) { [endedLate addObject:item]; };
+    live.queuedItemLaunched = nil;
+    // 三条在飞、一条排队；把三行标成已经空出来，再用 1 秒前的时刻让排队的起飞：
+    // 相当于取了时刻之后主线程被拖了 1 秒才提交动画
+    NSMutableArray<IKFlyByItem *> *late = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [late addObject:[live flyIcon:nil round:NO title:@"迟" message:longText titleColor:nil messageColor:nil duration:2]];
+    for (int i = 0; i < 3; i++) [late[i] setValue:@0 forKey:@"clearsLaneAt"];
+    CFTimeInterval stamped = CACurrentMediaTime() - 1.0;
+    [live pumpAt:stamped];
+    NSTimeInterval lateDuration = ((CABasicAnimation *)[late[3].layer animationForKey:@"ik.fly"]).duration;
+    check(!late[3].pending && near(lateDuration, 2, 0.01) && near([[late[3] valueForKey:@"endsAt"] doubleValue], stamped + lateDuration, 1e-6) &&
+          late[3].isLive, "a banner committed late still ends when its flight ends, counted from the stamped instant");
+    // 它的飞行在 1 秒后结束、1.2 秒后清理；另外三条是现在起飞的，要到 2.2 秒后。等 1.6 秒：只有它结束了
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.6, false);
+    check(endedLate.count == 1 && endedLate.firstObject == late[3] && !late[3].superview && late[0].superview == live,
+          "it is cleaned up at the end of its own flight, not a whole flight after the late commit");
+    [live removeAllItems];
+    [endedLate removeAllObjects];
+    // 时刻取得比整个飞行时间还早：横幅挂上舞台时就已经算飞完了，不再算在场，随后马上被清理
+    NSMutableArray<IKFlyByItem *> *over = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [over addObject:[live flyIcon:nil round:NO title:@"过" message:longText titleColor:nil messageColor:nil duration:2]];
+    for (int i = 0; i < 3; i++) [over[i] setValue:@0 forKey:@"clearsLaneAt"];
+    [live pumpAt:CACurrentMediaTime() - 5];
+    check(over[3].superview == live && !over[3].isLive && over[0].isLive,
+          "a banner whose flight time is over no longer counts as on stage, even before it is cleaned up");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+    check(endedLate.count == 1 && endedLate.firstObject == over[3] && !over[3].superview, "and it is cleaned up right away, reported once");
+    [live removeAllItems];
+    [endedLate removeAllObjects];
+    // 新消息到的时候有两条在排队、三行都空着：两条排队的和新来的都起飞之后，才轮到排队那两条的回调
+    NSMutableArray<IKFlyByItem *> *ahead = [NSMutableArray array];
+    for (int i = 0; i < 5; i++) [ahead addObject:[live flyIcon:nil round:NO title:@"先" message:@"短" titleColor:nil messageColor:nil duration:7]];
+    for (int i = 0; i < 3; i++) [ahead[i] setValue:@0 forKey:@"clearsLaneAt"];
+    __block NSUInteger onStageAtFirstCallback = NSNotFound, callbacks = 0;
+    __weak IKFlyByStage *weakLive = live;
+    live.queuedItemLaunched = ^(IKFlyByItem *item) {
+        callbacks++;
+        if (onStageAtFirstCallback == NSNotFound) onStageAtFirstCallback = [[weakLive valueForKey:@"items"] count];
+    };
+    IKFlyByItem *lastIn = [live flyIcon:nil round:NO title:@"后" message:@"短" titleColor:nil messageColor:nil duration:7];
+    check(callbacks == 2 && onStageAtFirstCallback == 6 && !lastIn.pending && lastIn.lane == 2 && ahead[3].lane == 0 && ahead[4].lane == 1,
+          "the newcomer takes off before the queue's take-off callbacks run");
+    [live removeAllItems];
     live.itemEnded = nil;
     live.queuedItemLaunched = nil;
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);

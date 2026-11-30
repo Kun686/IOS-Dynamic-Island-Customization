@@ -1728,6 +1728,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
 @property (nonatomic) NSInteger lane;
 @property (nonatomic) BOOL pending;
 @property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
+@property (nonatomic) CFTimeInterval endsAt;         // 这一条飞出左边屏幕外的时刻（起飞时刻 + 飞行时间）；没起飞时是 0
 @end
 
 @implementation IKFlyByItem
@@ -1758,7 +1759,9 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     return self;
 }
 
-- (BOOL)isLive { return self.pending || self.superview != nil; }
+// 在排队，或者在舞台上而且还没飞完。飞行时间一过就不算了，不等清理的定时任务：
+// 清理总会晚一点（留了 0.2 秒，主线程忙时更晚），这段时间里横幅已经在屏幕外，再给它补图没有意义（审查 #300）
+- (BOOL)isLive { return self.pending || (self.superview != nil && CACurrentMediaTime() < self.endsAt); }
 
 - (void)setIcon:(UIImage *)icon round:(BOOL)round {
     self.iconView.image = icon;
@@ -1860,6 +1863,7 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     item.pending = NO;
     item.lane = lane;
     item.clearsLaneAt = now + (w + IKFlyFollowGap) / self.speed;
+    item.endsAt = now + duration;
     // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
     item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
     [self addSubview:item];
@@ -1876,7 +1880,10 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     [item.layer addAnimation:fly forKey:@"ik.fly"];
     __weak typeof(self) weak = self;
     __weak IKFlyByItem *weakItem = item;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.2) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 清理也按 now 算的那个时刻来：动画在 now + duration 结束，清理排在它之后 0.2 秒。
+    // 以前是从这里再等一整个 duration，now 取得早的时候，横幅飞完了还要多留那么久（审查 #300）
+    NSTimeInterval untilCleanup = MAX(0, item.endsAt + 0.2 - CACurrentMediaTime());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(untilCleanup * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         IKFlyByItem *done = weakItem;
         typeof(self) stage = weak;
         // 中途被 removeAllItems 清掉的已经报过结束了
@@ -1887,8 +1894,8 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     });
 }
 
-// 有空行就让排队的按先后顺序起飞；还有剩下的，等下一行空出来再来
-- (void)pumpAt:(CFTimeInterval)now {
+// 有空行就让排队的按先后顺序起飞，返回这次起飞的几条；不在这里回调
+- (NSArray<IKFlyByItem *> *)launchWaitingAt:(CFTimeInterval)now {
     NSMutableArray<IKFlyByItem *> *launched = nil;
     while (self.waiting.count) {
         NSInteger lane = [self freeLaneAt:now];
@@ -1899,19 +1906,30 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
         if (!launched) launched = [NSMutableArray array];
         [launched addObject:next];
     }
-    if (self.waiting.count) [self schedulePumpAt:now];
-    // 回调（控制器在里面写日志）放到这一批都起飞之后，不夹在逐条起飞中间
+    return launched;
+}
+
+// 回调（控制器在里面写日志）放到该起飞的都起飞之后，不夹在逐条起飞中间
+- (void)reportLaunched:(NSArray<IKFlyByItem *> *)launched {
     if (self.queuedItemLaunched) for (IKFlyByItem *item in launched) self.queuedItemLaunched(item);
 }
 
-- (void)schedulePumpAt:(CFTimeInterval)now {
+// 排队的起飞；还有剩下的，等下一行空出来再来
+- (void)pumpAt:(CFTimeInterval)now {
+    NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
+    if (self.waiting.count) [self schedulePump];
+    [self reportLaunched:launched];
+}
+
+- (void)schedulePump {
     if (self.pumpScheduled) return;
     CFTimeInterval soonest = HUGE_VAL;
     for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
     self.pumpScheduled = YES;
     NSUInteger generation = self.pumpGeneration;
     __weak typeof(self) weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 等到最早空出来的那一行的放行时刻（绝对时刻，按现在离它还有多久来排）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - CACurrentMediaTime()) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) stage = weak;
         // 这期间舞台被清空过：这个任务是给上一批算的时间，作废（清空时已经把 pumpScheduled 复位，新一批会自己再排）
         if (!stage) return;
@@ -1940,8 +1958,9 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
     if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);
     CFTimeInterval now = CACurrentMediaTime();
     // 先让已经在排队的占掉现在空着的行，再决定新来的这条是直接飞还是排队：
-    // 否则有空行时新消息还得跟着排，队满时甚至会丢掉本来可以起飞的那条（审查 #289）
-    [self pumpAt:now];
+    // 否则有空行时新消息还得跟着排，队满时甚至会丢掉本来可以起飞的那条（审查 #289）。
+    // 它们的回调留到这个方法最后：新来的这条和它们用的是同一个 now，中间不插别的事（审查 #300）
+    NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
     NSInteger lane = self.waiting.count ? -1 : [self freeLaneAt:now];
     if (lane >= 0) {
         [self launch:item lane:lane at:now];
@@ -1956,8 +1975,9 @@ static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排�
             self.droppedCount++;
             if (self.itemEnded) self.itemEnded(dropped);
         }
-        [self schedulePumpAt:now];
+        [self schedulePump];
     }
+    [self reportLaunched:launched];
     return item;
 }
 
