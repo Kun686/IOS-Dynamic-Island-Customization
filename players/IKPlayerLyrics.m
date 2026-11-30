@@ -486,25 +486,33 @@ static double IKFootprintMB(void) {
 
 - (NSURL *)launchGuardFile { return [self.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"launch-guard.plist"]; }
 
-// 加载时调用一次。返回 NO：前两次都是开始工作后很快就没了，这一次插件什么都不做（见 IKLaunchGuardNext）
-- (BOOL)beginLaunchGuard {
-    [NSFileManager.defaultManager createDirectoryAtURL:self.file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    NSDictionary *next = IKLaunchGuardNext([NSDictionary dictionaryWithContentsOfURL:self.launchGuardFile], @IK_PLUGIN_BUILD,
-                                           NSDate.date.timeIntervalSince1970);
-    BOOL written = [next writeToURL:self.launchGuardFile atomically:YES];
-    self.launchGuard = written ? next : nil;   // 记不下来就不做保护，照常工作
-    return !written || ![next[@"state"] isEqual:@"safe"];
+// 读上一次的记录、写下这一次的（见 IKLaunchGuardNext）。只用到目录、一次读和一次写。记不下来返回 nil：不做保护，照常工作
+static NSDictionary *IKLaunchGuardBegin(NSURL *directory) {
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *file = [directory URLByAppendingPathComponent:@"launch-guard.plist"];
+    NSDictionary *next = IKLaunchGuardNext([NSDictionary dictionaryWithContentsOfURL:file], @IK_PLUGIN_BUILD, NSDate.date.timeIntervalSince1970);
+    return [next writeToURL:file atomically:YES] ? next : nil;
 }
 
-// starting：马上要开始工作，必须先落盘；stable：活过了观察期或正常退出，连续次数清零
+// 返回 NO：这一次插件什么都不做
+- (BOOL)beginLaunchGuard {
+    self.launchGuard = IKLaunchGuardBegin(self.file.URLByDeletingLastPathComponent);
+    return ![self.launchGuard[@"state"] isEqual:@"safe"];
+}
+
+// 只能按一次运行的先后往下走：init → loaded → starting ⇄ left → stable。别的改法一律不理（safe 和 stable 不再变）
 - (void)markLaunch:(NSString *)state {
+    static NSDictionary<NSString *, NSArray<NSString *> *> *comesFrom;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        comesFrom = @{@"loaded":@[@"init"], @"starting":@[@"loaded", @"left"], @"left":@[@"starting"], @"stable":@[@"starting", @"left"]};
+    });
     @synchronized (self) {
         NSDictionary *old = self.launchGuard;
-        if (!old || [old[@"state"] isEqual:state] || [old[@"state"] isEqual:@"safe"]) return;
-        if ([old[@"state"] isEqual:@"stable"]) return;   // 已经算稳定了，不往回改
+        if (!old || ![comesFrom[state] containsObject:old[@"state"] ?: @""]) return;
         NSMutableDictionary *next = [old mutableCopy];
         next[@"state"] = state;
-        if ([state isEqual:@"stable"]) next[@"streak"] = @0;
+        if ([state isEqual:@"stable"]) next[@"streak"] = @0;   // 只有活过观察期才清零
         next[@"wall"] = @(NSDate.date.timeIntervalSince1970);
         [next writeToURL:self.launchGuardFile atomically:YES];
         self.launchGuard = next;
@@ -781,7 +789,7 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
 
 - (void)start {
     if (self.timer) return;
-    // 启动保护：先记下“开始工作”，下面任何一步把播放器带崩，下次启动都看得到；活过 10 秒算稳定
+    // 启动保护：先记下“开始工作”，下面任何一步把播放器带崩，下次启动都看得到；只有活过 10 秒才算稳定
     [self markLaunch:@"starting"];
     // 低优先级：插件的活不和播放器的解码、界面抢
     dispatch_queue_t q = dispatch_queue_create("com.islandkit.player.lyrics",
@@ -813,8 +821,8 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
             BOOL clean = [state isEqual:@"terminated"];
             dispatch_queue_t queue = me.queue;
             if (!queue) return;
-            // 正常退到后台、被用户关掉都不算“很快就没了”
-            if (![state isEqual:@"foreground"]) [me markLaunch:@"stable"];
+            // 观察期内退到后台、被用户关掉：不算“很快就没了”，但也不算活过了观察期（不清零）；回到前台接着观察
+            [me markLaunch:[state isEqual:@"foreground"] ? @"starting" : @"left"];
             // 退出通知之后进程随时会没，等它写完再返回。插件的队列从不同步等主线程，这里不会互相卡住
             if (clean) dispatch_sync(queue, ^{ [me beatSession:nil state:state clean:YES]; });
             else dispatch_async(queue, ^{ [me beatSession:nil state:state clean:NO]; });
@@ -836,24 +844,29 @@ __attribute__((constructor)) static void IKStartLyrics(void) {
     @try {
         NSString *bid = NSBundle.mainBundle.bundleIdentifier;
         if (!bid.length || [bid caseInsensitiveCompare:@IK_PLAYER_BUNDLE] != NSOrderedSame) return;
-        player = [IKPlayerLyrics new];
         NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
-        player.file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
+        NSURL *file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
+        NSURL *directory = file.URLByDeletingLastPathComponent;
+        // 启动保护是插件加载后做的第一件事，排在建对象、清旧文件、写运行记录之前：这些步骤里出事，下次启动也看得到（审查 #313）。
+        // 前两次都是加载途中或开始工作后很快就没了：这一次只留一条阶段记录，其余什么都不做
+        NSDictionary *launch = IKLaunchGuardBegin(directory);
+        if ([launch[@"state"] isEqual:@"safe"]) {
+            IKRecordPlaybackPhase(directory, bid, nil, @"safe-mode");
+            return;
+        }
+        player = [IKPlayerLyrics new];
+        player.file = file;
+        player.launchGuard = launch;
         // Remove old automatic snapshots in the player's own directory on upgrade.
         for (NSString *name in @[@"lyrics.plist", @"recording.plist", @"clock.plist"]) {
-            NSURL *old = [player.file.URLByDeletingLastPathComponent URLByAppendingPathComponent:name];
+            NSURL *old = [directory URLByAppendingPathComponent:name];
             NSNumber *regular = nil;
             if ([old getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] && regular.boolValue)
                 [NSFileManager.defaultManager removeItemAtURL:old error:nil];
         }
-        // 启动保护放在最前面：前两次都是开始工作后很快就没了，这一次只留一条记录，其余什么都不做
-        if (![player beginLaunchGuard]) {
-            [player recordPhase:@"safe-mode" bundle:bid];
-            player = nil;
-            return;
-        }
         [player recordPhase:@"loaded" bundle:bid];
         [player beginSession];
+        [player markLaunch:@"loaded"];   // 构造函数里的工作做完了，等播放器到前台
     } @catch (__unused NSException *e) {
         return;
     }

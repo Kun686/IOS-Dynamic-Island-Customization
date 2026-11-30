@@ -411,7 +411,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
         style = last ? 1 + (last + arc4random_uniform(2)) % 3 : 1 + arc4random_uniform(3);
         last = style;
     }
-    self.flyStage.style = (IKFlyStyle)style;
+    self.flyStage.style = (IKFlyStyle)style;   // 认不出的值舞台按简洁处理
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色

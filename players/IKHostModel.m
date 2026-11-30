@@ -305,10 +305,10 @@ NSDictionary *IKLaunchGuardNext(NSDictionary *record, NSString *build, double wa
     if ([record isKindOfClass:NSDictionary.class] && [record[@"build"] isEqual:build]) {
         NSString *state = [record[@"state"] isKindOfClass:NSString.class] ? record[@"state"] : @"";
         NSInteger old = [record[@"streak"] isKindOfClass:NSNumber.class] ? MAX(0, [record[@"streak"] integerValue]) : 0;
-        if ([state isEqual:@"starting"]) {
-            streak = old + 1;   // 上一次开始工作后没活过观察期
-        } else if ([state isEqual:@"loaded"]) {
-            streak = old;       // 上一次没到前台就结束了（后台被系统回收之类），不算，也不清零
+        if ([state isEqual:@"init"] || [state isEqual:@"starting"]) {
+            streak = old + 1;   // 上一次停在构造函数里，或者在前台开始工作后没活过观察期
+        } else if ([state isEqual:@"loaded"] || [state isEqual:@"left"]) {
+            streak = old;       // 没到前台就结束了，或者观察期内退到后台 / 被关掉：不算，也不清零
         } else if ([state isEqual:@"safe"]) {
             double since = [record[@"since"] isKindOfClass:NSNumber.class] ? [record[@"since"] doubleValue] : 0;
             if (wall >= since && wall - since < IKLaunchGuardRest)
@@ -317,7 +317,7 @@ NSDictionary *IKLaunchGuardNext(NSDictionary *record, NSString *build, double wa
         }
         if (streak >= 2) return @{@"build":build, @"state":@"safe", @"streak":@(streak), @"since":@(wall), @"wall":@(wall)};
     }
-    return @{@"build":build, @"state":@"loaded", @"streak":@(streak), @"wall":@(wall)};
+    return @{@"build":build, @"state":@"init", @"streak":@(streak), @"wall":@(wall)};
 }
 
 NSString *IKHostModelDecision(NSDictionary *options, NSDictionary *guard, NSString *build) {

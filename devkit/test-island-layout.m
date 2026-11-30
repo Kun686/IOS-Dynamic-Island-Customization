@@ -679,6 +679,14 @@ int main(void) { @autoreleasepool {
     [portraitContainer addSubview:fun];
     [fun layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
     check(fun.style == IKFlyStylePlain, "a stage starts with the plain style");
+    // 审查 #313：认不出的样式值按简洁处理，不带装饰也不带小动作
+    fun.style = (IKFlyStyle)9;
+    IKFlyByItem *unknown = [fun flyIcon:nil round:NO title:@"未知" message:@"样式" titleColor:nil messageColor:nil duration:7];
+    check(fun.style == IKFlyStylePlain && unknown.style == IKFlyStylePlain && unknown.layer.sublayers.count == 3 &&
+          ![((UIView *)[unknown valueForKey:@"iconView"]).layer animationForKey:@"ik.pop"], "an unknown style value falls back to plain");
+    fun.style = (IKFlyStyle)-1;
+    check(fun.style == IKFlyStylePlain, "so does a negative one");
+    [fun removeAllItems];
     CGFloat funSpeed = (932 + widest) / 7;
     UIColor *orange = [UIColor colorWithRed:1 green:0.5 blue:0 alpha:1], *green = [UIColor colorWithRed:0 green:0.8 blue:0.2 alpha:1];
     // 彗星：光尾和星屑在身后，飞到光尾也出了屏幕才算完，同一行多等一条光尾的长度

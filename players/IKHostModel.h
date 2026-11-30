@@ -29,12 +29,19 @@ NSDictionary *IKInstallHostLyricHooks(NSString *imagePrefix, void (^offer)(id te
 // 没收到退出通知、最后还在播放 = 播放中被结束（系统结束或崩溃）。暂停后被系统挂起、之后回收不算
 BOOL IKSessionEndedWhilePlaying(NSDictionary *session);
 
-// 整个插件的启动保护（0.7.16）。record 是上一次运行留下的记录（launch-guard.plist），wall 是现在的时间（1970 起的秒数）。
-// 记录里的 state：loaded 已加载、还没开始工作；starting 播放器到了前台，插件开始工作（接上即时上报、定时采样）；
-// stable 开始工作后活过了观察期，或者正常退到后台 / 被用户关掉；safe 这一次什么都不做。
-// 上一次停在 starting = 开始工作后很快就没了。连续两次这样，返回的记录 state 为 safe：这次启动插件什么都不做，播放器照常运行；
-// 歇够 IKLaunchGuardRest 秒、或者换了插件版本，再试一次（再试的那次又很快没了，马上回到 safe）。
-// 返回这次启动该写下的记录
+// 整个插件的启动保护。record 是上一次运行留下的记录（launch-guard.plist），wall 是现在的时间（1970 起的秒数）。
+// 记录里的 state 按一次运行的先后：
+//   init     插件刚加载，写下这条记录是它做的第一件事，构造函数里其余的工作还没做完；
+//   loaded   构造函数做完了，等播放器到前台；
+//   starting 播放器在前台，插件开始工作（接上即时上报、定时采样）；
+//   left     开始工作后还没活过观察期，播放器就退到后台或被关掉了（回到前台时改回 starting）；
+//   stable   开始工作后活过了观察期；
+//   safe     这一次什么都不做。
+// 上一次停在 init 或 starting = 加载途中、或者在前台开始工作后很快就没了，算一次。连续两次，返回的记录 state 为 safe：
+// 这次启动插件什么都不做，播放器照常运行；歇够 IKLaunchGuardRest 秒、或者换了插件版本，再试一次（再试的那次又很快没了，马上回到 safe）。
+// 停在 loaded 或 left 不算，也不清零（没到前台就被系统回收、刚打开就被用户关掉，都说明不了什么）；只有 stable 清零。
+// 返回这次启动该写下的记录（state 为 init 或 safe）。
+// 管不到的：动态库本身加载不了（签名、架构、缺依赖）时插件的代码一行都没跑，这里无从记录
 extern const double IKLaunchGuardRest;
 NSDictionary *IKLaunchGuardNext(NSDictionary *record, NSString *build, double wall);
 

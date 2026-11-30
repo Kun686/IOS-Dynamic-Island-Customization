@@ -68,6 +68,7 @@ struct Settings {
         recordIndicator = d["recordIndicator"] as? Bool ?? recordIndicator
         landscapeFly = d["landscapeFly"] as? Bool ?? landscapeFly
         landscapeFlyStyle = d["landscapeFlyStyle"] as? Int ?? landscapeFlyStyle
+        if !(0...4).contains(landscapeFlyStyle) { landscapeFlyStyle = 1 }   // 认不出的值按默认（彗星），和 IKPrefs 一致
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied

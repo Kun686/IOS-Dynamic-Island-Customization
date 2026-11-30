@@ -2055,6 +2055,11 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     return self;
 }
 
+// 认不出的值按简洁处理：不带任何装饰和小动作
+- (void)setStyle:(IKFlyStyle)style {
+    _style = style >= IKFlyStylePlain && style <= IKFlyStyleBounce ? style : IKFlyStylePlain;
+}
+
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
     CGSize size = container.bounds.size;
     BOOL landscape = UIInterfaceOrientationIsLandscape(orientation);
