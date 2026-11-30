@@ -371,10 +371,11 @@ struct NotifyView: View {
                 ColorPicker("正文颜色", selection: Binding(
                     get: { Color(hex: store.s.notifMessageColor) },
                     set: { store.s.notifMessageColor = $0.hexString }), supportsOpacity: false)
+                Toggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
             } header: {
                 Text("显示")
             } footer: {
-                Text("颜色会即时应用到标题、应用名和通知正文。")
+                Text("颜色会即时应用到标题、应用名和通知正文。\n横屏时岛不显示。打开“横屏时消息飞过屏幕”后，来消息时一条半透明的小横幅从屏幕上方从右往左飞过，靠近两侧时渐渐透明，不接收触摸，不挡游戏和视频的操作；关掉则横屏时不提示。")
             }
 
             Section {
@@ -1368,10 +1369,10 @@ struct AboutView: View {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "从通知的代理地址识别图片服务，区分取图结果与跳过原因",
-        "保护悬浮窗免于重复尝试上次中断的图片服务调用",
+        "横屏时消息飞过屏幕：岛在横屏不显示，来消息时一条半透明的小横幅从屏幕上方飞过，靠近两侧渐渐透明，不挡操作（应用通知 → 显示 里可关）",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.10", "从通知的代理地址识别图片服务，区分取图结果与跳过原因；保护悬浮窗免于重复尝试上次中断的图片服务调用"),
         ("0.7.9", "封面按通知附件显示，图片代理返回 6002 时尝试已识别的 Intents 图片服务"),
         ("0.7.8", "记录通知图片服务标识和代理标识长度，区分补送图片的回调来源"),
         ("0.7.7", "歌词诊断增加插件监听、悬浮窗读取阶段和排版坐标，手动歌词文件不可读时提示重新选择"),

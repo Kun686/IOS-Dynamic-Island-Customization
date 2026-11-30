@@ -1229,7 +1229,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric hidden seconds=\\d{1,8}\\.\\d state=(?:2|4) selected=\\d{1,4} row=[12] hiddenRows=[0-3] contentVisible=[01] lyricText=[01]"
         "|lyric bridge app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=[a-z-]{1,24} errno=\\d{1,3} playing=[01]"
         "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
-        "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)"
+        "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|notif fly orientation=[0-4] lane=[0-2]"
         "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"

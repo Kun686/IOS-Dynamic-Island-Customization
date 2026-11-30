@@ -152,6 +152,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.musicStyle     = style >= 0 && style <= 2 ? style : 0;
     self.defaultCompact = (self.musicStyle == 1);
     self.recordIndicator = b(@"recordIndicator", YES);
+    self.landscapeFly   = b(@"landscapeFly", YES);
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);

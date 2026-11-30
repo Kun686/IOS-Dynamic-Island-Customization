@@ -1713,3 +1713,178 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 @end
+
+#pragma mark - 横屏时飞过屏幕的消息
+
+static const CGFloat IKFlyHeight = 38, IKFlyIconSide = 28, IKFlyLaneGap = 8, IKFlyTop = 12;
+static const NSInteger IKFlyLanes = 3;
+
+@interface IKFlyByItem ()
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *messageLabel;
+@property (nonatomic) NSInteger lane;
+@property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
+@end
+
+@implementation IKFlyByItem
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
+        self.layer.cornerRadius = IKFlyHeight / 2;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+        _iconView = [UIImageView new];
+        _iconView.contentMode = UIViewContentModeScaleAspectFill;
+        _iconView.clipsToBounds = YES;
+        _iconView.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_iconView];
+        _titleLabel = [UILabel new];
+        _titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:_titleLabel];
+        _messageLabel = [UILabel new];
+        _messageLabel.font = [UIFont systemFontOfSize:15];
+        _messageLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:_messageLabel];
+    }
+    return self;
+}
+
+- (void)setIcon:(UIImage *)icon round:(BOOL)round {
+    self.iconView.image = icon;
+    // 发送者头像是圆的，应用图标和图片附件是圆角方形，和岛上的通知一致
+    self.iconView.layer.cornerRadius = round ? IKFlyIconSide / 2 : 7;
+}
+
+// 图标 | 标题 | 正文 排成一行，整条不超过 maxWidth：标题最多占文字区的 45%，正文放不下时截断。返回整条的大小
+- (CGSize)layoutForMaxWidth:(CGFloat)maxWidth {
+    CGFloat x = 5, trailing = 14;
+    self.iconView.frame = CGRectMake(x, (IKFlyHeight - IKFlyIconSide) / 2, IKFlyIconSide, IKFlyIconSide);
+    x += IKFlyIconSide + 8;
+    CGFloat room = MAX(0, maxWidth - x - trailing);
+    CGFloat titleWidth = self.titleLabel.text.length ? ceil([self.titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, IKFlyHeight)].width) : 0;
+    CGFloat messageWidth = self.messageLabel.text.length ? ceil([self.messageLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, IKFlyHeight)].width) : 0;
+    titleWidth = MIN(titleWidth, messageWidth > 0 ? room * 0.45 : room);
+    self.titleLabel.frame = CGRectMake(x, 0, titleWidth, IKFlyHeight);
+    x += titleWidth;
+    if (messageWidth > 0) {
+        if (titleWidth > 0) x += 8;
+        messageWidth = MAX(0, MIN(messageWidth, maxWidth - x - trailing));
+        self.messageLabel.frame = CGRectMake(x, 0, messageWidth, IKFlyHeight);
+        x += messageWidth;
+    } else {
+        self.messageLabel.frame = CGRectZero;
+    }
+    return CGSizeMake(x + trailing, IKFlyHeight);
+}
+
+@end
+
+@interface IKFlyByStage ()
+@property (nonatomic, strong) CAGradientLayer *edgeMask;
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *items;
+@end
+
+@implementation IKFlyByStage
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _items = [NSMutableArray array];
+        // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
+        _edgeMask = [CAGradientLayer layer];
+        _edgeMask.startPoint = CGPointMake(0, 0.5);
+        _edgeMask.endPoint = CGPointMake(1, 0.5);
+        UIColor *clear = [UIColor colorWithWhite:0 alpha:0], *solid = [UIColor blackColor];
+        _edgeMask.colors = @[(id)clear.CGColor, (id)solid.CGColor, (id)solid.CGColor, (id)clear.CGColor];
+        _edgeMask.locations = @[@0, @0.14, @0.86, @1];
+        self.layer.mask = _edgeMask;
+    }
+    return self;
+}
+
+- (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
+    CGSize size = container.bounds.size;
+    BOOL landscape = UIInterfaceOrientationIsLandscape(orientation);
+    // 宿主有两种做法：让整个界面跟着屏幕转（容器已经是横的），或者界面不转（容器还是竖的）。后一种由舞台自己转
+    BOOL rotate = landscape && size.width < size.height;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.transform = CGAffineTransformIdentity;
+    self.bounds = rotate ? CGRectMake(0, 0, size.height, size.width) : CGRectMake(0, 0, size.width, size.height);
+    self.center = CGPointMake(size.width / 2, size.height / 2);
+    // 和宿主转整个界面时用的角度一致：LandscapeLeft 逆时针 90°，LandscapeRight 顺时针 90°
+    if (rotate) self.transform = CGAffineTransformMakeRotation(orientation == UIInterfaceOrientationLandscapeLeft ? -M_PI_2 : M_PI_2);
+    self.edgeMask.frame = self.bounds;
+    [CATransaction commit];
+}
+
+// 找一行空着的：这一行最后放出去的那条尾巴已经进场。都占着时用最早空出来的那一行
+- (NSInteger)laneAt:(CFTimeInterval)now {
+    NSInteger best = 0;
+    CFTimeInterval bestFree = HUGE_VAL;
+    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) {
+        CFTimeInterval freeAt = 0;
+        for (IKFlyByItem *item in self.items) if (item.lane == lane) freeAt = MAX(freeAt, item.clearsLaneAt);
+        if (freeAt <= now) return lane;
+        if (freeAt < bestFree) { bestFree = freeAt; best = lane; }
+    }
+    return best;
+}
+
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration {
+    CGFloat W = self.bounds.size.width;
+    if (W <= 0) return nil;
+    IKFlyByItem *item = [IKFlyByItem new];
+    item.titleLabel.text = title ?: @"";
+    item.titleLabel.textColor = titleColor ?: [UIColor whiteColor];
+    // 正文只取第一行，换行压成空格
+    NSString *line = [[message ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    item.messageLabel.text = line;
+    item.messageLabel.textColor = messageColor ?: [UIColor colorWithWhite:1 alpha:0.8];
+    [item setIcon:icon round:round];
+    CGSize size = [item layoutForMaxWidth:MIN(W * 0.62, 460)];
+    duration = MAX(2, duration);
+    CFTimeInterval now = CACurrentMediaTime();
+    item.lane = [self laneAt:now];
+    CGFloat from = W + size.width / 2, to = -size.width / 2;
+    item.clearsLaneAt = now + (size.width + 36) / ((from - to) / duration);
+    item.bounds = (CGRect){CGPointZero, size};
+    // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
+    item.center = CGPointMake(to, IKFlyTop + item.lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
+    [self addSubview:item];
+    [self.items addObject:item];
+    CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    fly.fromValue = @(from);
+    fly.toValue = @(to);
+    fly.duration = duration;
+    fly.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [item.layer addAnimation:fly forKey:@"ik.fly"];
+    __weak typeof(self) weak = self;
+    __weak IKFlyByItem *weakItem = item;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.2) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        IKFlyByItem *done = weakItem;
+        if (!done) return;
+        [done removeFromSuperview];
+        [weak.items removeObject:done];
+    });
+    return item;
+}
+
+- (void)removeAllItems {
+    for (IKFlyByItem *item in self.items) {
+        [item.layer removeAllAnimations];
+        [item removeFromSuperview];
+    }
+    [self.items removeAllObjects];
+}
+
+@end

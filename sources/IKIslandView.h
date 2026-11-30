@@ -117,3 +117,22 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 点击或长按后给一个轻微回弹，确认交互已经被悬浮进程收到。
 - (void)playInteractionPulse;
 @end
+
+#pragma mark - 横屏时飞过屏幕的消息（0.7.11）
+
+// 一条飞过屏幕的消息：半透明的胶囊，左边头像或应用图标，右边“标题  正文”一行
+@interface IKFlyByItem : UIView
+@property (nonatomic, readonly) NSInteger lane;   // 第几行（0 起）
+- (void)setIcon:(UIImage *)icon round:(BOOL)round;
+@end
+
+// 横屏时岛不显示，消息改成从屏幕上方飞过（用户 #278）：从右边进、左边出，匀速；
+// 舞台带一层左右渐变的遮罩，所以每一条靠近两侧边缘时是渐渐透明的。舞台不接收触摸，不挡游戏和视频的操作
+@interface IKFlyByStage : UIView
+// 按屏幕方向摆好舞台。container 没有跟着屏幕转（宽 < 高）时舞台自己转 90°，里面的坐标按横屏算
+- (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
+// 放出一条，duration 秒飞过整个屏幕。前一条的尾巴还没进场时排到下一行，最多三行
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration;
+- (void)removeAllItems;
+@end

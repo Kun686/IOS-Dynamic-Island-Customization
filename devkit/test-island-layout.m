@@ -449,6 +449,46 @@ int main(void) { @autoreleasepool {
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
     check(fill.values.count == 2 && [fill.values[0] doubleValue] <= 0.001 && [fill.values[1] doubleValue] == 1 && near(fill.duration, 3.5, 0.01),
           "without character times the fill is one straight line");
+    // ---- 横屏时飞过屏幕的消息（0.7.11）----
+    UIView *portraitContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
+    IKFlyByStage *stage = [IKFlyByStage new];
+    [portraitContainer addSubview:stage];
+    [stage layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(near(stage.bounds.size.width, 932, 0.01) && near(stage.bounds.size.height, 430, 0.01) && near(stage.center.x, 215, 0.01) &&
+          near(stage.center.y, 466, 0.01) && near(atan2(stage.transform.b, stage.transform.a), M_PI_2, 1e-6),
+          "a container that stayed portrait gets a stage rotated to landscape");
+    [stage layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeLeft];
+    check(near(atan2(stage.transform.b, stage.transform.a), -M_PI_2, 1e-6), "landscape left rotates the other way");
+    UIView *landscapeContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 932, 430)];
+    IKFlyByStage *flat = [IKFlyByStage new];
+    [landscapeContainer addSubview:flat];
+    [flat layoutInContainer:landscapeContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(CGAffineTransformIsIdentity(flat.transform) && near(flat.bounds.size.width, 932, 0.01), "a container that already rotated is used as is");
+    CAGradientLayer *edge = (CAGradientLayer *)stage.layer.mask;
+    check(!stage.userInteractionEnabled && [edge isKindOfClass:CAGradientLayer.class] && edge.locations.count == 4 &&
+          near(edge.frame.size.width, 932, 0.01) && near(edge.startPoint.y, edge.endPoint.y, 1e-6),
+          "the stage ignores touches and fades towards both sides");
+    IKFlyByItem *first = [stage flyIcon:nil round:YES title:@"小明" message:@"今晚一起吃饭吗？" titleColor:nil messageColor:nil duration:7];
+    CABasicAnimation *flying = (CABasicAnimation *)[first.layer animationForKey:@"ik.fly"];
+    CGFloat fw = first.bounds.size.width;
+    check(first.superview == stage && first.lane == 0 && near(first.bounds.size.height, 38, 0.01) && fw > 80 && fw <= 932 * 0.62 + 0.01 &&
+          !first.userInteractionEnabled, "one message is a short pill in the first lane");
+    check([flying isKindOfClass:CABasicAnimation.class] && near([flying.fromValue doubleValue], 932 + fw / 2, 0.01) &&
+          near([flying.toValue doubleValue], -fw / 2, 0.01) && near(flying.duration, 7, 0.001) && near(first.center.x, -fw / 2, 0.01),
+          "it flies from beyond the right edge to beyond the left edge");
+    NSString *longText = [@"" stringByPaddingToLength:200 withString:@"很长的一条消息" startingAtIndex:0];
+    IKFlyByItem *second = [stage flyIcon:nil round:NO title:@"小红" message:[longText stringByAppendingString:@"\n第二行"] titleColor:nil messageColor:nil duration:7];
+    check(second.lane == 1 && near(second.center.y - first.center.y, 46, 0.01) && near(second.bounds.size.width, MIN(932 * 0.62, 460), 0.5),
+          "a message arriving while the first is still entering takes the next lane, and long text is capped");
+    UIView *firstIcon = [first valueForKey:@"iconView"], *secondIcon = [second valueForKey:@"iconView"];
+    UILabel *secondMessage = [second valueForKey:@"messageLabel"];
+    check(near(firstIcon.layer.cornerRadius, 14, 0.01) && near(secondIcon.layer.cornerRadius, 7, 0.01), "sender avatars are round, app icons are rounded squares");
+    check(CGRectGetMaxX(secondMessage.frame) <= second.bounds.size.width - 13.9 && ![secondMessage.text containsString:@"\n"],
+          "long text stays inside the pill on one line");
+    [second setIcon:[UIImage new] round:YES];
+    check(near(secondIcon.layer.cornerRadius, 14, 0.01), "a late avatar replaces the icon in flight");
+    [stage removeAllItems];
+    check(stage.subviews.count == 0 && !first.superview && ![first.layer animationForKey:@"ik.fly"], "removing clears the stage");
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

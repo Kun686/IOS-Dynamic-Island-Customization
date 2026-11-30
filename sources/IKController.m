@@ -89,6 +89,9 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 @property (nonatomic) BOOL notifActive;
 @property (nonatomic) NSUInteger notifToken;
+@property (nonatomic, strong) IKFlyByStage *flyStage;                             // 横屏时飞过屏幕的消息
+@property (nonatomic, strong) NSMapTable<NSNumber *, IKFlyByItem *> *flyItems;    // 编号 → 还在飞的那一条（弱引用）
+@property (nonatomic) NSUInteger flyCount;
 @property (nonatomic, copy) NSString *notifBundle;
 @property (nonatomic, copy) NSString *notifAppName;
 @property (nonatomic, copy) NSString *notifTitle;
@@ -353,8 +356,49 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 
 - (BOOL)shouldTakeBundle:(NSString *)bundleID {
     IKPrefs *p = [IKPrefs shared];
-    return self.island && p.enabled && p.notifEnabled && bundleID.length && [p.notifApps containsObject:bundleID]
-        && !self.suspended && [self isPortrait];
+    if (!(self.island && p.enabled && p.notifEnabled && bundleID.length && [p.notifApps containsObject:bundleID])) return NO;
+    return (!self.suspended && [self isPortrait]) || [self fliesInLandscape];
+}
+
+#pragma mark 横屏：消息飞过屏幕
+
+// 飞过屏幕的消息用单独的一段编号，和岛上通知的编号（notifToken）互不影响：
+// 横屏前岛上还有一条没到时间的通知时，它的收起不能被这边打乱
+static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
+
+- (BOOL)fliesInLandscape {
+    return [IKPrefs shared].landscapeFly && UIInterfaceOrientationIsLandscape(self.orientation);
+}
+
+- (void)setOrientation:(UIInterfaceOrientation)orientation {
+    if (_orientation == orientation) return;
+    _orientation = orientation;
+    // 方向变了：还在飞的那几条是按原来的方向摆的，直接收掉
+    [self.flyStage removeAllItems];
+}
+
+- (IKFlyByItem *)flyItemForToken:(NSUInteger)token {
+    IKFlyByItem *item = token >= IKFlyTokenBase ? [self.flyItems objectForKey:@(token)] : nil;
+    return item.superview ? item : nil;
+}
+
+- (NSUInteger)flyNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName title:(NSString *)title
+                                message:(NSString *)message icon:(UIImage *)icon round:(BOOL)round {
+    if (!self.flyStage) {
+        self.flyStage = [IKFlyByStage new];
+        self.flyItems = [NSMapTable strongToWeakObjectsMapTable];
+        [self.container addSubview:self.flyStage];
+    }
+    [self.flyStage layoutInContainer:self.container orientation:self.orientation];
+    IKPrefs *p = [IKPrefs shared];
+    // 飞过整个屏幕用的时间：比岛上的停留时长多 2 秒（要从一头走到另一头），5 到 12 秒
+    NSTimeInterval duration = MAX(5, MIN(12, p.notifDuration + 2));
+    IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
+                                    titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
+    NSUInteger token = IKFlyTokenBase + (++self.flyCount);
+    if (item) [self.flyItems setObject:item forKey:@(token)];
+    [IKPrefs log:[NSString stringWithFormat:@"notif fly orientation=%ld lane=%ld", (long)self.orientation, (long)item.lane]];
+    return token;
 }
 
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
@@ -366,14 +410,17 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                              title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                      avatarIsSender:(BOOL)avatarIsSender {
-    self.notifBundle = bundleID;
-    self.notifAppName = appName;
-    self.notifTitle = title.length ? title : appName;
-    self.notifMessage = message ?: @"";
     UIImage *icon = avatar;
     if (!icon && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
         icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
     }
+    // 横屏：岛不显示，消息从屏幕上方飞过
+    if ([self fliesInLandscape])
+        return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender];
+    self.notifBundle = bundleID;
+    self.notifAppName = appName;
+    self.notifTitle = title.length ? title : appName;
+    self.notifMessage = message ?: @"";
     [self.island setNotifIcon:icon appName:appName round:avatarIsSender];
 
     BOOL replay = self.notifActive && self.island.contentAlpha > 0;
@@ -389,10 +436,18 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 }
 
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
+    if (token >= IKFlyTokenBase) return [self flyItemForToken:token] != nil;
     return self.notifActive && token == self.notifToken;
 }
 
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
+    if (token >= IKFlyTokenBase) {
+        // 还在飞的那一条：晚到的头像或图片直接换上
+        IKFlyByItem *item = [self flyItemForToken:token];
+        if (!image || !item) return NO;
+        [item setIcon:image round:isSender];
+        return YES;
+    }
     if (!image || ![self isCurrentNotificationToken:token]) return NO;
     [self.island setNotifIcon:image appName:self.notifAppName round:isSender];
     return YES;
@@ -403,6 +458,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
                             title:(NSString *)title
                           message:(NSString *)message
                             token:(NSUInteger)token {
+    if (token >= IKFlyTokenBase) return [self updateNotificationImage:avatar isSender:YES token:token];
     if (token != 0 && token != self.notifToken) return NO;
     if (![self.notifBundle isEqualToString:bundleID]
         || ![self.notifTitle isEqualToString:(title.length ? title : self.notifAppName)]

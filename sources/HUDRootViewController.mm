@@ -1339,7 +1339,8 @@ static inline CGRect orientationBounds(UIInterfaceOrientation orientation, CGRec
 {
     BOOL usesRotation = [self usesRotation];
 
-    // IslandKit：只在竖屏显示岛
+    // IslandKit：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
+    [IKController shared].orientation = orientation;
     [IKController shared].suspended = !(orientation == UIInterfaceOrientationPortrait || orientation == UIInterfaceOrientationUnknown);
     [[IKController shared] refresh];
 

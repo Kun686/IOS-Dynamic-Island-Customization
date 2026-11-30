@@ -64,6 +64,30 @@ QQ 音乐、网易云音乐各有一个适配器，可以使用宿主播放字�
 - 文字比胶囊宽时不截断：有时间信息的歌词跟着进度向左滚动（填色时让填色前沿停在可见宽度的 55% 处）；
   没有时间信息的歌名来回缓慢滚动。暂停时停在当前位置。通知的两行仍然是截断加省略号。
 
+## 0.7.11：横屏时消息飞过屏幕（#278）
+
+横屏时岛不显示（`suspended`），以前横屏期间的通知也就不提示。0.7.11 起，打开“横屏时消息飞过屏幕”（`landscapeFly`，默认开）时：
+
+- 宿主在方向变化时把方向交给控制器（`HUDRootViewController.mm` 的 `updateOrientation:` → `IKController.orientation`）。
+- `shouldTakeBundle:` 在横屏且开关打开时也返回 YES；`showNotificationWithBundle:…` 在横屏时不走岛，改走
+  `flyNotificationWithBundle:…`，返回的编号从 `IKFlyTokenBase`（1 << 40）起，和岛上通知的 `notifToken` 分开：
+  横屏前岛上还没到时间的那条通知的收起不受影响。晚到的头像或图片照旧通过 `updateNotificationImage:isSender:token:` 换到还在飞的那一条上。
+- 视图在 `IKIslandView.h/.m` 末尾（工程文件按文件收录源码，没有新增文件）：
+  - `IKFlyByStage`：铺满屏幕的舞台，不接收触摸。宿主默认不让界面跟着屏幕转（`usesRotation` 为 NO，容器仍是竖的），
+    这时舞台自己转 90°（LandscapeLeft 为 −π/2，LandscapeRight 为 +π/2，和宿主转整个界面时用的角度一致），里面按横屏坐标排；
+    容器已经是横的就不转。舞台的图层遮罩是一条左右方向的渐变（两侧各 14% 从透明到不透明），所以每一条进场时渐渐显出来、出场前渐渐透明。
+  - `IKFlyByItem`：高 38 的半透明胶囊（黑 78%），图标 28（发送者头像圆形，应用图标和图片附件圆角方形），标题和正文排成一行，
+    整条最宽为屏宽的 62%（不超过 460），放不下的正文截断。
+  - 一条从右边屏幕外匀速飞到左边屏幕外，用时 = 通知停留时长 + 2 秒（5 到 12 秒）。前一条的尾巴还没完全进场时，下一条排到下一行，最多三行。
+  - 方向再变时还在飞的直接收掉。
+- 日志 `notif fly orientation=… lane=…`，已加进导出白名单。
+
+没验证的：真机横屏时舞台的方向和位置（模拟器里窗口不转，只验证了舞台自己转 90° 的那条路）；横幅是否真的不挡触摸
+（窗口的 `hitTest:` 只认岛的范围，按现有逻辑其余位置都放行，但没在真机游戏里试过）。
+
+测试：`devkit/test-island-layout.m`（舞台在竖容器里转向、横容器里不转、渐变遮罩、一条消息的大小和起止位置、第二条换行、
+长文字截断、圆形 / 圆角方形图标、中途换头像、清空）；模拟器时间线 `fly`。
+
 ## 0.7.1：逐字填色（#204）
 
 0.7.0 在真机上读到了 QQ 音乐的整首歌词（`KSQrcLyricParser.setLyricContent`、`KSLrcLyricParser.setLyricContent` 各一份），
@@ -418,7 +442,7 @@ TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行�
 
 `enabled` `notif` `lyric` `spin` `pauseStops` `progressRing`（布尔），`lyricLines`（1/2），
 `lyricAlignment`（0 靠左 / 1 居中，按整个胶囊的中线 / 2 靠右 / 3 自定义，默认 0），
-`lyricOffsetX`（−120…120）`lyricOffsetY`（−12…12）（只在自定义时生效，单位 pt），`defaultMusicView`（0 歌词态 / 1 紧凑态 / 2 悬挂歌词，默认 0），`recordIndicator`（布尔，录屏提示，默认开），
+`lyricOffsetX`（−120…120）`lyricOffsetY`（−12…12）（只在自定义时生效，单位 pt），`defaultMusicView`（0 歌词态 / 1 紧凑态 / 2 悬挂歌词，默认 0），`recordIndicator`（布尔，录屏提示，默认开），`landscapeFly`（布尔，横屏时消息飞过屏幕，默认开），
 `fitSystemIsland`（布尔，贴合原生岛，默认开），`glowBorder` `glowBacklight`（布尔，默认关），`glowPreset`（0–5），`glowSeconds`（2–12，默认 5），
 `wechatAutoAvatar`（布尔，微信自动获取发送者头像，默认开），`netLyrics`（布尔，联网匹配歌词，0.6.8 起默认关），`hostLyrics`（布尔，从播放器内部读取整首歌词，默认关）`hostLyricsEpoch`（整数，每次打开加一），
 `lyricEffect`（0 无 / 1 逐字填色 / 2 淡入），`lyricFontSize`，`lyricShift`（−2…2 秒，歌词时间微调，默认 0），`spinSeconds` `notifDuration`（秒），

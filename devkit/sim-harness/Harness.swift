@@ -249,6 +249,22 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             }
             return
         }
+        if env["IK_TL"] == "fly" {
+            // 0.7.11 横屏：岛不显示，消息从屏幕上方飞过。模拟器窗口不转，舞台自己转 90°，截图里是沿着右侧边自上而下飞
+            let ctl = IKController.shared()!
+            at(0.3, "rotate to landscape") {
+                ctl.orientation = .landscapeRight
+                ctl.suspended = true
+                ctl.refresh()
+            }
+            at(0.6, "message 1") { ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小明", message: "今晚一起吃饭吗？", avatar: nil) }
+            at(1.0, "message 2 while the first is still entering") {
+                ctl.showNotification(withBundle: "com.tencent.xin", appName: "微信", title: "小红", message: "收到，我大概七点到，你们先点菜不用等我，路上有点堵", avatar: nil)
+            }
+            at(3.2, "probe mid-flight") {}
+            at(9.5, "probe after both left") {}
+            return
+        }
         if env["IK_TL"] == "recordtap" {
             // 0.6.9：只有录屏时胶囊挂在系统岛正下方，不和它相交；点它不会收起，也不切换
             let ctl = IKController.shared()!
