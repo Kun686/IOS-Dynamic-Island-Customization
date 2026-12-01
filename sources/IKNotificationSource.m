@@ -787,16 +787,39 @@ static UIImage *IKNotificationAttachmentImage(NSArray *groups) {
     return nil;
 }
 
+// APNs userInfo can carry image bytes as JSON strings. Only the sender's
+// explicit data fields accept bare Base64. Never interpret a string as a path.
+static NSData *IKInlinePortraitBytes(NSString *value, NSString *key) {
+    if (!value.length || value.length > 256 * 1024) return nil;
+    if ([value hasPrefix:@"data:image/"]) {
+        NSRange header = [value rangeOfString:@";base64," options:0 range:NSMakeRange(0, MIN(60, value.length))];
+        if (header.location == NSNotFound) return nil;
+        value = [value substringFromIndex:NSMaxRange(header)];
+    } else if (![key hasSuffix:@"Data"]) {
+        return nil;
+    }
+    return [[NSData alloc] initWithBase64EncodedString:value options:0];
+}
+
 // Only decode pixels explicitly attributed to the sender. A payload can also contain
 // recipient photos, the app badge and message thumbnails.
-static UIImage *IKInlineSenderPortrait(id payload, INImage **original) {
+static UIImage *IKInlineSenderPortrait(id payload, INImage **original, NSString **fieldShape) {
     if (!payload) return nil;
     id sender = IKPayloadField(payload, @"sender");
     for (NSString *key in @[@"image", @"imageData", @"avatar", @"avatarData", @"senderImage", @"senderImageData", @"senderAvatar"]) {
         BOOL topLevel = [key hasPrefix:@"sender"];
         id value = IKPayloadField(topLevel ? payload : sender, key);
-        if ([value isKindOfClass:INImage.class] && !*original) *original = value;
+        BOOL encoded = [value isKindOfClass:NSString.class];
+        if (encoded) {
+            if (fieldShape && !*fieldShape) *fieldShape = @"text";
+            value = IKInlinePortraitBytes(value, key);
+        }
+        if ([value isKindOfClass:INImage.class] && !*original) {
+            *original = value;
+            if (fieldShape) *fieldShape = @"intentImage";
+        }
         if ([value isKindOfClass:UIImage.class] || [value isKindOfClass:NSData.class]) {
+            if (fieldShape) *fieldShape = encoded ? @"encodedData" : @"imageData";
             UIImage *image = IKDeliveredAttachmentImage(value);
             if (image) return image;
         }
@@ -804,13 +827,13 @@ static UIImage *IKInlineSenderPortrait(id payload, INImage **original) {
     return nil;
 }
 
-static UIImage *IKDeliveredSenderPortrait(id bulletin, INImage **original) {
+static UIImage *IKDeliveredSenderPortrait(id bulletin, INImage **original, NSString **fieldShape) {
     id context = IKPayloadField(bulletin, @"context");
-    return IKInlineSenderPortrait(IKPayloadField(bulletin, @"communicationContext"), original)
-        ?: IKInlineSenderPortrait(IKPayloadField(context, @"userInfo"), original)
-        ?: IKInlineSenderPortrait(IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo"), original)
-        ?: IKInlineSenderPortrait(IKPayloadField(bulletin, @"userInfo"), original)
-        ?: IKInlineSenderPortrait(context, original);
+    return IKInlineSenderPortrait(IKPayloadField(bulletin, @"communicationContext"), original, fieldShape)
+        ?: IKInlineSenderPortrait(IKPayloadField(context, @"userInfo"), original, fieldShape)
+        ?: IKInlineSenderPortrait(IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo"), original, fieldShape)
+        ?: IKInlineSenderPortrait(IKPayloadField(bulletin, @"userInfo"), original, fieldShape)
+        ?: IKInlineSenderPortrait(context, original, fieldShape);
 }
 
 static NSURL *IKRemoteImageURLFromValue(id value, NSInteger depth) {
@@ -1060,7 +1083,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     }
     BOOL eligible = showing && update != nil && (![app isEqual:@"com.tencent.xin"] || IKPrefs.shared.wechatAutoAvatar);
     INImage *inlineOriginal = nil;
-    UIImage *senderImage = eligible ? IKDeliveredSenderPortrait(bulletin, &inlineOriginal) : nil;
+    UIImage *senderImage = eligible ? IKDeliveredSenderPortrait(bulletin, &inlineOriginal, NULL) : nil;
     NSString *intentSource = nil;
     INImage *intentImage = IKSenderIntentImage(bulletin, &intentSource);
     if (!intentImage && inlineOriginal) { intentImage = inlineOriginal; intentSource = @"deliveredINImage"; }
@@ -1134,6 +1157,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         UIImage *avatar = nil;
         INImage *inlineOriginal = nil;
         NSString *avatarFrom = @"-";
+        NSString *senderField = nil;
         // 0.6.8 的取图顺序：用户给这个会话设置的头像（任何应用）→ 系统给的发送者头像 →
         // 用户给这个应用设置的图标 → 应用自己的图标。微信的“自动获取发送者头像”关掉时跳过第二步
         NSString *conversation = title.length ? title : subtitle;
@@ -1153,7 +1177,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         }
         @try {
             if (avatar || !autoAvatar) {}
-            else if ((avatar = IKDeliveredSenderPortrait(bulletin, &inlineOriginal))) avatarFrom = @"deliveredSender";
+            else if ((avatar = IKDeliveredSenderPortrait(bulletin, &inlineOriginal, &senderField))) avatarFrom = @"deliveredSender";
             else if ((avatar = IKFindImageEnhanced(sender, 0))) avatarFrom = @"sender";
             else if ((avatar = IKFindImageEnhanced(context, 0))) avatarFrom = @"communicationContext";
             else if ((avatar = IKImageFromNamedValue(imageName))) avatarFrom = @"communicationContext.imageName";
@@ -1190,10 +1214,10 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 avatarFrom = @"applicationIcon";
             }
         }
-        IKNotifLog(@"头像：%@ from=%@ imageName.len=%lu bundle=%d candidates=sender:%d context:%d content:%d attachment:%d accessory:%d icon:%d",
+        IKNotifLog(@"头像：%@ from=%@ imageName.len=%lu bundle=%d candidates=sender:%d context:%d content:%d attachment:%d accessory:%d icon:%d senderField=%@",
                    bundleID, avatarFrom, (unsigned long)imageName.length, sectionBundle != nil,
                    sender != nil, context != nil, content != nil, attachment != nil,
-                   accessoryImage != nil, icon != nil);
+                   accessoryImage != nil, icon != nil, senderField ?: @"none");
 
         // 第一次遇到这个应用时，把通知对象的结构记下来（只有属性名和类型，没有内容），方便定位头像在哪
         if (![self.dumpedSections containsObject:bundleID]) {
@@ -1290,12 +1314,12 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 attachmentRequest = remoteURL != nil;
             }
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d", bundleID, original != nil,
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
                            IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender",
                            [IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo") isKindOfClass:NSDictionary.class],
                            [IKPayloadField(content, @"userInfo") isKindOfClass:NSDictionary.class],
-                           [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class]);
+                           [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class], senderField ?: @"none");
                 IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey,
                                            attachmentRequest ? showAttachment : showSender);
             }

@@ -13,9 +13,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
-// 只有边带取样背景。整块材质放在文字和控件的下方。
+// 材质放在文字和控件的下方。状态只描述所选的渲染路径。
+FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @interface IKGlassSurface : UIView
 @property (nonatomic) CGFloat cornerLimit;
+@property (nonatomic, readonly, nullable) NSString *materialStatus;
 - (void)stopGeometryAnimations;
 @end
 

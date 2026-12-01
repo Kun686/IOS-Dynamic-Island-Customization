@@ -355,7 +355,7 @@ struct NotifyView: View {
             Section {
                 Toggle("在灵动岛显示通知", isOn: $store.s.notif)
             } footer: {
-                Text("下面选中的应用来通知时由灵动岛弹出。系统横幅无法由本应用关闭；想只看岛上的显示，请到 系统设置 → 通知 里把对应应用的“横幅”关掉。聊天类通知会优先显示发送者头像。")
+                Text("选中的应用来通知时由灵动岛弹出。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
 
             Section {
@@ -1016,7 +1016,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("每款播放器只需安装同版本的一个插件。QQ 音乐用 IslandKit-QQMusic.dylib，网易云音乐用 IslandKit-NetEase.dylib。重开播放器后会同步它上报的进度和当前句。\n“从播放器内部读取整首歌词”默认关闭。读取成功后会显示“播放器时间轴”。播放器探测时没有正常结束，或启用后连续两次在播放中被结束时，插件会自动停用这项功能。重新打开开关可重试。")
+            Text("QQ 音乐用 IslandKit-QQMusic.dylib，网易云音乐用 IslandKit-NetEase.dylib，每款播放器只需一个对应插件。重开后会同步进度和当前句。\n“从播放器内部读取整首歌词”默认关闭。读取成功后会显示“播放器时间轴”。若探测时意外结束，或启用后连续两次在播放中被结束，插件会停用这项功能。重新打开开关可重试。\n若 QQ 音乐闪退且系统分析报告写有 CODESIGNING / Invalid Page，请保留下载和账号数据，用原安装工具还原播放器，再打开播放一首歌。")
         }
     }
 
@@ -1200,14 +1200,19 @@ struct AppearanceView: View {
             IslandPreview(mode: .music, s: store.s)
                 .padding(.vertical, 18)
                 .ikStageRow()
-            Toggle("流光描边", isOn: $store.s.glowBorder)
+            if !store.s.liquidGlass { Toggle("流光描边", isOn: $store.s.glowBorder) }
             Toggle("呼吸背光", isOn: $store.s.glowBacklight)
+            if store.s.glowBacklight {
+                SliderRow(title: "背光范围", value: $store.s.backlightRadius, range: 16...48, step: 1, format: "%.0f", unit: " pt")
+            }
             IKGlowPresetPicker(selection: $store.s.glowPreset, accent: store.s.accent)
-            SliderRow(title: "转一圈用时", value: $store.s.glowSeconds, range: 2...12, step: 0.5, format: "%.1f", unit: " 秒")
+            if !store.s.liquidGlass {
+                SliderRow(title: "转一圈用时", value: $store.s.glowSeconds, range: 2...12, step: 0.5, format: "%.1f", unit: " 秒")
+            }
         } header: {
             Text("流光描边与呼吸背光")
         } footer: {
-            Text("流光描边是一圈沿胶囊边缘旋转的渐变色；呼吸背光是胶囊下方一团模糊的同色光，一明一暗地呼吸。两个开关各管各的，颜色用同一个预设。“跟随封面”在真机上取专辑封面的颜色，这里的预览用强调色代替。")
+            Text("背光范围决定光晕从胶囊向外扩散的距离。经典黑可加彩色描边，玻璃主题保留透亮的边缘。“跟随封面”使用当前专辑的主色。")
         }
     }
 
@@ -1465,11 +1470,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "外观与动画加入液态玻璃主题，放大边缘背景并保留清晰文字，也可随时切回经典黑",
-        "横屏通知新增声波动画，整条横幅的不透明度可在应用通知里调节和预览",
-        "支持通知载荷直接提供的发送者头像，首次显示和同一条消息补图时都可使用",
+        "玻璃主题在 iOS 26 调用系统透明玻璃，在较早系统按胶囊轮廓折射边缘，保留中央背景",
+        "呼吸背光默认范围增至 32 pt，可在外观与动画中调节",
+        "通知自带编码头像时可直接显示，代理取图诊断会标明是否收到发送者图片字段",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.18", "加入液态玻璃主题、横屏声波和横幅不透明度调节"),
         ("0.7.17", "加入彗星、纸飞机和跳跳动画，播放器插件支持启动保护"),
         ("0.7.15", "横屏时消息飞过屏幕：所有横幅同速、三行排队；先到的横幅也能补图；关开关或转屏时收掉"),
         ("0.7.10", "从通知的代理地址识别图片服务，区分取图结果与跳过原因；保护悬浮窗免于重复尝试上次中断的图片服务调用"),

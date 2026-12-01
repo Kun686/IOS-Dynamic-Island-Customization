@@ -194,6 +194,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     [container addSubview:self.miniHolder];
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(glassMaterialChanged:) name:IKGlassMaterialDidChange object:nil];
     [nc addObserver:self selector:@selector(musicChanged) name:IKMusicDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(update) name:UIDeviceOrientationDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(update) name:IKSystemIslandDidChangeNotification object:nil];
@@ -220,6 +221,12 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 }
 
 #pragma mark 音乐
+
+- (void)glassMaterialChanged:(NSNotification *)note {
+    IKGlassSurface *surface = note.object;
+    if (surface.superview == self.island && surface.materialStatus)
+        [IKPrefs log:[@"glass material=" stringByAppendingString:surface.materialStatus]];
+}
 
 - (void)musicChanged {
     IKMusicCenter *m = [IKMusicCenter shared];
@@ -1183,6 +1190,7 @@ static NSInteger IKStateKind(IKState state) {
     self.island.hangSquareCover = !p.spinEnabled;
     self.island.glowColors = [self glowColorsForPreset:p.glowPreset];
     self.island.glowSeconds = p.glowSeconds;
+    self.island.backlightRadius = p.backlightRadius;
     self.island.glowBorder = p.glowBorder;
     self.island.glowBacklight = p.glowBacklight;
     self.island.lyricAlignment = p.lyricAlignment;
@@ -1199,6 +1207,7 @@ static NSInteger IKStateKind(IKState state) {
     // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
     BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
     self.island.coversCutout = (p.placement != 0) && !hanging;
+    if (self.island.liquidGlass && !p.liquidGlass) [IKPrefs log:@"glass material=classic"];
     self.island.liquidGlass = p.liquidGlass;
     if (p.liquidGlass) {
         IKSystemIslandState system = [self systemIslandState];

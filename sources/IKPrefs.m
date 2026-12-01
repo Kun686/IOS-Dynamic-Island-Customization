@@ -164,6 +164,9 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);
     self.glowBorder     = b(@"glowBorder", NO);
     self.glowBacklight  = b(@"glowBacklight", NO);
+    NSNumber *radius = d[@"backlightRadius"];
+    self.backlightRadius = [radius isKindOfClass:NSNumber.class] && isfinite(radius.doubleValue)
+        ? clamp(radius.doubleValue, 16, 48) : 32;
     NSInteger preset = (NSInteger)n(@"glowPreset", 0);
     self.glowPreset     = preset >= 0 && preset <= 5 ? preset : 0;
     self.glowSeconds    = clamp(n(@"glowSeconds", 5), 2, 12);

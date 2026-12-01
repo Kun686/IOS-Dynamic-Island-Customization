@@ -1,19 +1,90 @@
 //
-//  HUDBackdropView.m
+//  HUDBackdropView.mm
 //  TrollSpeed
-//
-//  Created by Lessica on 2024/1/25.
 //
 
 #import "HUDBackdropView.h"
+#import "IKGlassMesh.h"
+#import "../headers/CAFilter.h"
+#import <vector>
+
+#if __has_include(<UIKit/UIGlassEffect.h>)
+#import <UIKit/UIGlassEffect.h>
+#endif
+
+@interface CALayer (IKGlassCompositing)
+- (void)setInverseMeshed:(BOOL)enabled;
+- (void)setMeshTransform:(id<IKGlassMesh>)mesh;
+@end
 
 @implementation HUDBackdropView
++ (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: CALayer.class; }
+@end
 
-+ (Class)layerClass {
-    return NSClassFromString(@"CABackdropLayer") ?: CALayer.class;
+// The flat middle needs just one span. Reserve the vertices for the curved ends
+// and the steep outer part of the lens profile.
+static const CGFloat IKBandDepth[] = {0, 0.10, 0.25, 0.50, 0.75, 1};
+static const CGFloat IKBandOffset[] = {1, 0.867, 0.4, 0.0625, 0.0025, 0};
+
+static std::vector<CGFloat> IKMeshAxis(CGFloat length, CGFloat radius, CGFloat band) {
+    std::vector<CGFloat> axis;
+    for (CGFloat depth : IKBandDepth) axis.push_back(depth * band);
+    CGFloat cap = MIN(length / 2, MAX(radius, band));
+    NSUInteger steps = MIN(36, (NSUInteger)ceil((cap - band) / 1.5));
+    for (NSUInteger i = 1; i <= steps; i++)
+        axis.push_back(band + (cap - band) * i / steps);
+    for (NSInteger i = (NSInteger)axis.size() - 1; i >= 0; i--) {
+        CGFloat opposite = length - axis[i];
+        if (opposite > axis.back() + 0.0001) axis.push_back(opposite);
+    }
+    return axis;
 }
 
-@end
+static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band) {
+    CGFloat dx = point.x - size.width / 2, dy = point.y - size.height / 2;
+    CGFloat qx = fabs(dx) - (size.width / 2 - radius);
+    CGFloat qy = fabs(dy) - (size.height / 2 - radius);
+    CGFloat x = MAX(qx, 0), y = MAX(qy, 0), length = hypot(x, y);
+    CGFloat depth = radius - (length + MIN(MAX(qx, qy), 0));
+    if (depth >= band) return point;
+    CGFloat t = MAX(depth / band, 0);
+    NSUInteger i = 1;
+    while (i < 5 && t > IKBandDepth[i]) i++;
+    CGFloat fraction = (t - IKBandDepth[i - 1]) / (IKBandDepth[i] - IKBandDepth[i - 1]);
+    CGFloat delta = band * (IKBandOffset[i - 1] + fraction * (IKBandOffset[i] - IKBandOffset[i - 1]));
+    CGFloat nx = length > 0 ? x / length : (qx > qy ? 1 : 0);
+    CGFloat ny = length > 0 ? y / length : (qx > qy ? 0 : 1);
+    // Convex water-drop profile: the rim shows a point toward the inside
+    // of the drop. The sampled position converges to the output position.
+    return CGPointMake(point.x - copysign(nx, dx) * delta, point.y - copysign(ny, dy) * delta);
+}
+
+static id<IKGlassMesh> IKMakeGlassMesh(Class<IKGlassMesh> factory, CGSize size, CGFloat radius, CGFloat band) {
+    auto xs = IKMeshAxis(size.width, radius, band);
+    auto ys = IKMeshAxis(size.height, radius, band);
+    std::vector<IKGlassVertex> vertices;
+    std::vector<IKGlassFace> faces;
+    vertices.reserve(xs.size() * ys.size());
+    faces.reserve((xs.size() - 1) * (ys.size() - 1));
+    for (CGFloat y : ys) {
+        for (CGFloat x : xs) {
+            CGPoint sample = IKGlassSample(CGPointMake(x, y), size, radius, band);
+            vertices.push_back({{sample.x / size.width, sample.y / size.height},
+                                {x / size.width, y / size.height, 0}});
+        }
+    }
+    uint32_t columns = (uint32_t)xs.size();
+    for (uint32_t row = 0; row + 1 < ys.size(); row++) {
+        for (uint32_t col = 0; col + 1 < columns; col++) {
+            uint32_t a = row * columns + col;
+            faces.push_back({{a, a + 1, a + columns + 1, a + columns}, {}});
+        }
+    }
+    return [factory meshTransformWithVertexCount:vertices.size() vertices:vertices.data()
+                                       faceCount:faces.size() faces:faces.data() depthNormalization:@"none"];
+}
+
+NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 
 @interface IKGlassHighlight : UIView
 @end
@@ -23,9 +94,12 @@
 
 @implementation IKGlassSurface {
     HUDBackdropView *_lens;
-    UIView *_rim;
+    UIVisualEffectView *_native;
+    UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
+    CGSize _meshSize;
+    CGFloat _meshRadius;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -36,26 +110,39 @@
         self.clipsToBounds = YES;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _cornerLimit = CGFLOAT_MAX;
-
+        _meshRadius = -1;
+        _tint = [UIView new];
+        [self addSubview:_tint];
         _highlight = [IKGlassHighlight new];
         CAGradientLayer *light = (CAGradientLayer *)_highlight.layer;
         UIColor *clear = [UIColor colorWithWhite:1 alpha:0];
-        light.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.65].CGColor, (id)clear.CGColor,
-                         (id)clear.CGColor, (id)[UIColor colorWithWhite:1 alpha:0.23].CGColor];
-        light.locations = @[@0, @0.33, @0.7, @1];
+        light.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.20].CGColor, (id)clear.CGColor,
+                         (id)clear.CGColor, (id)[UIColor colorWithWhite:1 alpha:0.08].CGColor];
+        light.locations = @[@0, @0.35, @0.70, @1];
         _edge = [UIView new];
         _edge.layer.cornerCurve = kCACornerCurveContinuous;
         _edge.layer.borderColor = UIColor.blackColor.CGColor;
-        _edge.layer.borderWidth = 1;
+        _edge.layer.borderWidth = 0.75;
         _highlight.maskView = _edge;
         [self addSubview:_highlight];
-
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(environmentChanged:) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(environmentChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
         [self environmentChanged:nil];
     }
     return self;
+}
+
+- (void)reportMaterial:(NSString *)status {
+    if ([_materialStatus isEqual:status]) return;
+    _materialStatus = [status copy];
+    [NSNotificationCenter.defaultCenter postNotificationName:IKGlassMaterialDidChange object:self];
+}
+
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    if (self.superview && _materialStatus)
+        [NSNotificationCenter.defaultCenter postNotificationName:IKGlassMaterialDidChange object:self];
 }
 
 - (void)environmentChanged:(NSNotification *)note {
@@ -67,33 +154,56 @@
                               thermalState:NSProcessInfo.processInfo.thermalState];
 }
 
+- (UIVisualEffect *)nativeEffect {
+#if __has_include(<UIKit/UIGlassEffect.h>)
+    if (@available(iOS 26.0, macCatalyst 26.0, *))
+        return [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+#endif
+    return nil;
+}
+
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
-    self.backgroundColor = [UIColor colorWithRed:0.045 green:0.062 blue:0.09 alpha:reduced ? 1 : 0.28];
-    BOOL useLens = !reduced && thermal < NSProcessInfoThermalStateSerious &&
-        [[HUDBackdropView layerClass] instancesRespondToSelector:NSSelectorFromString(@"setZoom:")];
-    if (useLens && !_lens) {
-        _lens = [HUDBackdropView new];
-        _lens.opaque = NO;
-        _lens.backgroundColor = UIColor.clearColor;
-        [_lens.layer setValue:@1.075 forKey:@"zoom"];
-        // Three nested strokes feather the magnified backdrop into the undistorted centre.
-        // The mask stores only coverage. The compositor supplies the live background.
-        _rim = [UIView new];
-        for (NSNumber *width in @[@5, @3, @1.4]) {
-            UIView *stroke = [UIView new];
-            stroke.layer.cornerCurve = kCACornerCurveContinuous;
-            stroke.layer.borderWidth = width.doubleValue;
-            stroke.layer.borderColor = [UIColor colorWithWhite:0 alpha:1 / width.doubleValue].CGColor;
-            [_rim addSubview:stroke];
-        }
-        _lens.maskView = _rim;
-        [self insertSubview:_lens belowSubview:_highlight];
-        [self setNeedsLayout];
-    } else if (!useLens && _lens) {
+    BOOL live = !reduced && thermal < NSProcessInfoThermalStateSerious;
+    if (!live) {
+        [_native removeFromSuperview];
         [_lens removeFromSuperview];
+        _native = nil;
         _lens = nil;
-        _rim = nil;
+        _meshSize = CGSizeZero;
+        _meshRadius = -1;
+        [self reportMaterial:reduced ? @"reduced" : @"thermal"];
+    } else if (!_native && !_lens) {
+        UIVisualEffect *effect = [self nativeEffect];
+        if (effect) {
+            _native = [[UIVisualEffectView alloc] initWithEffect:effect];
+            [self insertSubview:_native atIndex:0];
+            [self reportMaterial:@"nativeClear"];
+        } else {
+            Class backdrop = HUDBackdropView.layerClass;
+            Class factory = NSClassFromString(@"CAMeshTransform");
+            if (backdrop != CALayer.class && [backdrop instancesRespondToSelector:@selector(setMeshTransform:)] &&
+                [factory respondsToSelector:@selector(meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:)]) {
+                @try {
+                    _lens = [HUDBackdropView new];
+                    _lens.opaque = NO;
+                    _lens.backgroundColor = UIColor.clearColor;
+                    _lens.layer.actions = @{@"meshTransform":NSNull.null};
+                    if ([_lens.layer respondsToSelector:@selector(setInverseMeshed:)])
+                        [_lens.layer setInverseMeshed:NO];
+                    CAFilter *saturation = [CAFilter filterWithName:kCAFilterColorSaturate];
+                    [saturation setValue:@1.015 forKey:@"inputAmount"];
+                    if (saturation) _lens.layer.filters = @[saturation];
+                    [self insertSubview:_lens atIndex:0];
+                } @catch (__unused NSException *exception) { _lens = nil; }
+            }
+            if (!_lens) [self reportMaterial:@"unavailable"];
+        }
     }
+    self.backgroundColor = reduced ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.clearColor;
+    _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:_lens ? 0.075 : 0.24];
+    _tint.hidden = reduced || _native;
+    _highlight.hidden = reduced || _native;
+    [self setNeedsLayout];
 }
 
 - (void)setCornerLimit:(CGFloat)limit {
@@ -105,14 +215,39 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect rect = self.bounds;
-    CGFloat radius = MAX(0, MIN(self.cornerLimit, MIN(rect.size.width, rect.size.height) / 2));
+    CGFloat shortSide = MIN(rect.size.width, rect.size.height);
+    CGFloat radius = MAX(0, MIN(self.cornerLimit, shortSide / 2));
     self.layer.cornerRadius = radius;
-    _lens.frame = rect;
-    _rim.frame = rect;
-    for (UIView *stroke in _rim.subviews) {
-        stroke.frame = rect;
-        stroke.layer.cornerRadius = radius;
+    _native.frame = rect;
+#if __has_include(<UIKit/UIGlassEffect.h>)
+    if (@available(iOS 26.0, macCatalyst 26.0, *)) {
+        if (_native && _meshRadius != radius) {
+            _native.cornerConfiguration = [UICornerConfiguration capsuleConfigurationWithMaximumRadius:radius];
+            _meshRadius = radius;
+        }
     }
+#endif
+    if (_lens && shortSide > 0 && (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
+        CGFloat band = MIN(6, shortSide / 6);
+        _lens.frame = rect;
+        @try {
+            id mesh = IKMakeGlassMesh(NSClassFromString(@"CAMeshTransform"), rect.size, radius, band);
+            if (mesh) {
+                [_lens.layer setMeshTransform:mesh];
+                _meshSize = rect.size;
+                _meshRadius = radius;
+                [self reportMaterial:@"mesh"];
+            }
+        } @catch (__unused NSException *exception) {}
+        if (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius) {
+            [_lens removeFromSuperview];
+            _lens = nil;
+            _meshSize = CGSizeZero;
+            _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
+            [self reportMaterial:@"unavailable"];
+        }
+    }
+    _tint.frame = rect;
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
@@ -120,10 +255,7 @@
 
 - (void)stopGeometryAnimations {
     [self.layer removeAllAnimations];
-    [_lens.layer removeAllAnimations];
-    [_rim.layer removeAllAnimations];
-    for (UIView *stroke in _rim.subviews) [stroke.layer removeAllAnimations];
-    [_highlight.layer removeAllAnimations];
+    for (UIView *view in self.subviews) [view.layer removeAllAnimations];
     [_edge.layer removeAllAnimations];
 }
 @end

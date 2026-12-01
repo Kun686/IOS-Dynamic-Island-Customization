@@ -20,7 +20,15 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 
 @interface IKGlassSurface (Testing)
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal;
+- (UIVisualEffect *)nativeEffect;
 @end
+
+@interface IKLegacyGlass : IKGlassSurface @end
+@implementation IKLegacyGlass
+- (UIVisualEffect *)nativeEffect { return nil; }
+@end
+
+#import "IKGlassMeshProof.h"
 
 // 文字（track）中心在岛坐标里的横坐标
 static CGFloat textCenter(UIView *row, UIView *track) {
@@ -313,10 +321,15 @@ int main(void) { @autoreleasepool {
     BOOL inside = YES;
     for (UIView *caster in casters) {
         CGRect f = caster.frame;
-        if (CGRectGetMinX(f) < 18 - 0.01 || CGRectGetMaxX(f) > 260 - 18 + 0.01 || CGRectGetMaxY(f) > 40 - 4 + 0.01 || CGRectGetMinY(f) < 40 * 0.5) inside = NO;
+        if (CGRectGetMinX(f) < 12 - 0.01 || CGRectGetMaxX(f) > 260 - 12 + 0.01 || CGRectGetMaxY(f) > 40 - 4 + 0.01 || CGRectGetMinY(f) < 40 * 0.5) inside = NO;
         if (caster.layer.shadowOpacity < 0.5 || !caster.layer.shadowColor) inside = NO;
     }
     check(casters.count == 3 && inside, "backlight casters hide behind the lower half of the shell and cast shadows");
+    check(v.backlightRadius == 32 && casters.firstObject.layer.shadowRadius == 24, "start with twice the previous breathing radius");
+    v.backlightRadius = 48;
+    [v layoutIfNeeded];
+    check(casters.firstObject.layer.shadowRadius == 36 && near(CGRectGetMinX(casters.firstObject.frame), 6, 0.01),
+          "larger backlight widens the source and spreads the light farther");
     [v beginFollowingShell];
     [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
         v.frame = CGRectMake(35, 10, 360, 95);
@@ -827,12 +840,33 @@ int main(void) { @autoreleasepool {
           "cover the system activity in the original coordinate space");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
-    HUDBackdropView *lens = [glass valueForKey:@"lens"];
-    check(lens && [[lens.layer valueForKey:@"zoom"] doubleValue] > 1 && lens.maskView.subviews.count > 0,
-          "the available compositor zooms only the masked background");
-    for (UIView *rim in lens.maskView.subviews)
-        check(!rim.backgroundColor && rim.layer.borderWidth <= 5 && near(rim.layer.cornerRadius, glass.layer.cornerRadius, 0.01),
-              "the refraction band leaves the centre open and follows the shell radius");
+    BOOL native = [glass nativeEffect] != nil;
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"mesh"], "select the system material when available");
+    printf("System material selected: %s\n", glass.materialStatus.UTF8String);
+    if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
+    IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, YES);
+    id mesh = [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"];
+    [legacy setNeedsLayout]; [legacy layoutIfNeeded];
+    check(mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"], "reuse the mesh at an unchanged size");
+    legacy.frame = CGRectMake(0, 0, 460, 40);
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, NO);
+    legacy.frame = CGRectMake(0, 0, 36, 36);
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, NO);
+    [legacy updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release mesh backing for solid mode");
+    [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [legacy layoutIfNeeded];
+    check([legacy.materialStatus isEqual:@"mesh"], "rebuild the legacy mesh after accessibility mode clears");
+    island.glowBorder = YES;
+    island.glowBacklight = YES;
+    [island layoutIfNeeded];
+    check([[island valueForKey:@"glowBorderView"] alpha] == 0 && [[island valueForKey:@"backlightBreather"] layer].mask,
+          "keep the coloured outline and the backlight out of the glass centre");
     island.outlineOnly = YES;
     check(glass.hidden && occluder.hidden, "calibration shows only the outline in glass mode");
     island.nativeIslandFrame = CGRectZero;
@@ -840,15 +874,16 @@ int main(void) { @autoreleasepool {
     island.bounds = CGRectMake(0, 0, 120, 30);
     [island layoutIfNeeded];
     check(!glass.hidden && occluder.hidden && near(glass.layer.cornerRadius, 15, 0.01) &&
-          CGRectEqualToRect(lens.frame, island.bounds), "the hanging glass fits a compact shell without covering the system island");
+          CGRectEqualToRect(glass.frame, island.bounds), "the hanging glass fits a compact shell without covering the system island");
     [glass updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
-    check(![glass valueForKey:@"lens"] && CGColorGetAlpha(glass.backgroundColor.CGColor) == 1,
+    check([glass.materialStatus isEqual:@"reduced"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) == 1,
           "Reduce Transparency releases the backdrop and uses a solid surface");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
-    check(![glass valueForKey:@"lens"] && CGColorGetAlpha(glass.backgroundColor.CGColor) < 1,
+    check([glass.materialStatus isEqual:@"thermal"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) < 1,
           "thermal pressure leaves thin glass without live sampling");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
-    check([glass valueForKey:@"lens"] != nil, "the lens returns when thermal pressure clears");
+    [glass layoutIfNeeded];
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"mesh"], "the lens returns when thermal pressure clears");
     island.liquidGlass = NO;
     check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
           [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");

@@ -11,14 +11,20 @@ struct AppearanceSettingsTest {
         let old = Settings(dict: ["landscapeFlyStyle": 4])
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")
+        check(old.backlightRadius == 32, "default to a wider backlight for an old plist")
+        check(Settings(dict: ["backlightRadius": Double.nan]).backlightRadius == 32 &&
+              Settings(dict: ["backlightRadius": 75.0]).backlightRadius == 48 &&
+              Settings(dict: ["backlightRadius": 4.0]).backlightRadius == 16, "clamp malformed and out-of-range radii")
         var edited = old
         edited.liquidGlass = true
+        edited.backlightRadius = 45
         edited.landscapeFlyStyle = 5
         for opacity in [0.0, 45.0, 100.0] {
             edited.landscapeFlyOpacity = opacity
             let data = try PropertyListSerialization.data(fromPropertyList: edited.dict, format: .binary, options: 0)
             let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
             let saved = Settings(dict: plist as? [String: Any] ?? [:])
+            check(saved.backlightRadius == 45, "round-trip the backlight radius")
             check(saved.liquidGlass && saved.landscapeFlyStyle == 5 && saved.landscapeFlyOpacity == opacity,
                   "round-trip theme, concrete style and opacity through a binary plist")
         }

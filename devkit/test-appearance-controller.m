@@ -22,10 +22,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *legacy = @{@"landscapeFlyStyle":@4, @"notifApps":@[@"example.chat"]};
     check([legacy writeToFile:IKPrefsPath atomically:YES], "prepare an old preference file");
     IKPrefs *prefs = IKPrefs.shared;
+    check(prefs.backlightRadius == 32, "default radius for older settings");
     check(!prefs.liquidGlass && prefs.landscapeFlyOpacity == 100 && prefs.landscapeFlyStyle == 4,
           "load classic defaults and preserve the saved random selection");
 
-    NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES,
+    NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
                              @"notifApps":@[@"example.chat"]};
     check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
     [prefs reload];
@@ -33,6 +34,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     IKController *controller = IKController.shared;
     [controller attachToContainerView:root];
     check([[controller valueForKey:@"island"] liquidGlass], "apply the selected island theme");
+    check([[controller valueForKey:@"island"] backlightRadius] == 44, "apply the persisted halo size to the live island");
     controller.orientation = UIInterfaceOrientationLandscapeRight;
     NSUInteger token = [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender"
                                                     message:@"Message" avatar:[UIImage new]];

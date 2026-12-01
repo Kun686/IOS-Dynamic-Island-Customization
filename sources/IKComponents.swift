@@ -246,26 +246,44 @@ struct IKGlowBorder<S: InsettableShape>: View {
     }
 }
 
-// 呼吸背光：胶囊下沿一团模糊的同色光，透明度和模糊程度一呼一吸（约 3.2 秒一次），颜色跟着描边一起转
+// 与悬浮窗使用相同的发光位置、半径和呼吸周期。
 @available(iOS 16.0, *)
-struct IKGlowBacklight: View {
+struct IKGlowBacklight<S: InsettableShape>: View {
     var colors: [Color]
-    var seconds: Double
+    var radius: CGFloat
+    var glass: Bool
+    var shape: S
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            let turn = (t / max(seconds, 0.5)).truncatingRemainder(dividingBy: 1)
-            let breath = 0.5 + 0.5 * sin(t * 2 * Double.pi / 3.2)
-            GeometryReader { geo in
-                Capsule()
-                    .fill(AngularGradient(colors: colors + colors.prefix(1), center: .center, angle: .degrees(turn * 360)))
-                    .frame(width: geo.size.width * 0.86, height: max(16, geo.size.height * 0.62))
-                    .blur(radius: 9 + 5 * breath)
-                    .opacity(0.35 + 0.6 * breath)
-                    // 中心压在胶囊下沿：上半截被胶囊挡住，光从底下漫出来
-                    .position(x: geo.size.width / 2, y: geo.size.height - 3)
+        GeometryReader { geo in
+            let pad = ceil(3 * radius)
+            let shell = CGRect(origin: CGPoint(x: pad, y: pad), size: geo.size)
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { time in
+                let phase = reduceMotion ? 0.5 : 0.5 - 0.5 * cos(time.date.timeIntervalSinceReferenceDate * 2 * .pi / 5.2)
+                Canvas { context, size in
+                    if glass {
+                        var outside = Path(CGRect(origin: .zero, size: size))
+                        outside.addPath(shape.path(in: shell))
+                        context.clip(to: outside, style: FillStyle(eoFill: true))
+                    }
+                    let inset = max(6, 24 - radius * 0.375)
+                    let span = max(0, shell.width - 2 * inset)
+                    let width = span / 3 * 1.3
+                    let height = max(4, min(shell.height * 0.4, 22))
+                    for i in 0..<3 {
+                        let x = min(span - width, max(0, span / 3 * CGFloat(i) - (width - span / 3) / 2))
+                        let rect = CGRect(x: pad + inset + x, y: shell.maxY - height - 4, width: width, height: height)
+                        var light = context
+                        light.opacity = 0.35 + 0.65 * phase
+                        light.addFilter(.shadow(color: colors[i * colors.count / 3], radius: radius * (0.5 + 0.5 * phase),
+                                                y: radius * 0.4, options: .shadowOnly))
+                        light.fill(Path(roundedRect: rect, cornerRadius: height / 2), with: .color(.white))
+                    }
+                }
             }
+            .frame(width: shell.width + 2 * pad, height: shell.height + 2 * pad)
+            .position(x: shell.width / 2, y: shell.height / 2)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -280,10 +298,12 @@ struct IKGlowModifier<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                if s.glowBacklight { IKGlowBacklight(colors: s.glowColors, seconds: s.glowSeconds) }
+                if s.glowBacklight {
+                    IKGlowBacklight(colors: s.glowColors, radius: s.backlightRadius, glass: s.liquidGlass, shape: shape)
+                }
             }
             .overlay {
-                if s.glowBorder { IKGlowBorder(colors: s.glowColors, seconds: s.glowSeconds, shape: shape) }
+                if s.glowBorder && !s.liquidGlass { IKGlowBorder(colors: s.glowColors, seconds: s.glowSeconds, shape: shape) }
             }
     }
 }
@@ -394,8 +414,9 @@ private struct GlassPreviewSurface: UIViewRepresentable {
 
 private extension View {
     @ViewBuilder func islandBackground(glass: Bool, radius: CGFloat = 36) -> some View {
-        if glass { background(GlassPreviewSurface(radius: radius)) }
-        else { background(Color.black) }
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius)) }
+        else { background(Color.black).clipShape(shape) }
     }
 }
 
@@ -445,7 +466,6 @@ struct IslandPreview: View {
                     .frame(maxWidth: s.placement == 1 ? 240 : 88)
                     .frame(height: 38)
                     .islandBackground(glass: s.liquidGlass)
-                    .clipShape(pill)
                     .ikGlow(s, shape: pill)
                 } else if s.defaultMusicView == 2 {
                     HangCapsulePreview(s: s, accent: accent)
@@ -467,7 +487,6 @@ struct IslandPreview: View {
                     .frame(maxWidth: 320)
                     .frame(height: 76)
                     .islandBackground(glass: s.liquidGlass)
-                    .clipShape(pill)
                     .ikGlow(s, shape: pill)
                 } else {
                     Capsule().fill(Color.black).frame(width: 126, height: 37)
@@ -545,7 +564,6 @@ struct LyricCapsulePreview: View {
         .frame(maxWidth: 320)
         .frame(height: two ? 76 : 58)
         .islandBackground(glass: s.liquidGlass)
-        .clipShape(pill)
         .ikGlow(s, shape: pill)
         .accessibilityHidden(true)
     }
@@ -594,7 +612,6 @@ struct HangCapsulePreview: View {
             }
         }
         .islandBackground(glass: s.liquidGlass)
-        .clipShape(Capsule())
         .ikGlow(s, shape: Capsule())
         .accessibilityHidden(true)
     }
@@ -685,7 +702,6 @@ struct TransitionStage: View {
             .opacity(tucked ? 0 : 1)
             .frame(width: tucked ? 112 : 248, height: tucked ? 26 : 54)
             .islandBackground(glass: liquidGlass)
-            .clipShape(Capsule())
             .scaleEffect(!shown && style == 3 ? 0.6 : 1)
             .opacity(!shown && inPlace ? 0 : 1)
             .offset(y: tucked ? 5 : 48)

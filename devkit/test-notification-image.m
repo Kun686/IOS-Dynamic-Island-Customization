@@ -515,6 +515,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     [notifications handleBulletin:embedded feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == count + 1; }, "present a bulletin with embedded sender data");
     check(presentedAsSender && presentedImage.size.width == 160, "use sender bytes delivered in bulletin context");
+    NSString *encoded = [bytes base64EncodedStringWithOptions:0];
+    NSString *dataURI = [@"data:image/png;base64," stringByAppendingString:encoded];
+    INImage *directIntent = nil;
+    NSString *shape = nil;
+    check(IKInlineSenderPortrait(@{@"senderImageData":encoded}, &directIntent, &shape).size.width == 160,
+          "decode a JSON sender data field with the bounded attachment decoder");
+    check(!IKInlineSenderPortrait(@{@"image":dataURI, @"recipients":@[@{@"image":dataURI}]}, &directIntent, NULL),
+          "ignore unattributed and recipient images in JSON");
+    check(!IKInlinePortraitBytes(@"https://example.test/portrait", @"senderImage") &&
+          !IKInlinePortraitBytes(@"/private/avatar.png", @"senderImage") &&
+          !IKInlinePortraitBytes([@"" stringByPaddingToLength:262145 withString:@"A" startingAtIndex:0], @"senderImageData"),
+          "ignore image locations and oversized inline encodings");
 
     FixtureBulletin *empty = bulletin(nil, nil);
     [notifications handleBulletin:empty feed:1 fresh:YES];
@@ -527,7 +539,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return drained; }, "finish the recipient-only revision");
     check(!presentedAsSender, "a recipient portrait cannot stand in for the sender");
     UNMutableNotificationContent *message = [UNMutableNotificationContent new];
-    message.userInfo = @{@"senderImage":bytes};
+    message.userInfo = @{@"senderImage":dataURI};
     FixtureBulletin *withSender = bulletin(message, nil);
     withSender.bulletinID = empty.bulletinID;
     NSUInteger updates = acceptedUpdates;

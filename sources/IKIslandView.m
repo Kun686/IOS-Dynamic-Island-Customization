@@ -788,12 +788,13 @@ static const NSUInteger IKCasterCount = 3;
         _backlight.alpha = 0;
         _backlightBreather = [UIView new];
         [_backlight addSubview:_backlightBreather];
+        _backlightRadius = 32;
         NSMutableArray *casters = [NSMutableArray array];
         for (NSUInteger i = 0; i < IKCasterCount; i++) {
             UIView *caster = [UIView new];
             caster.layer.shadowOpacity = 0.95;
-            caster.layer.shadowRadius = 12;
-            caster.layer.shadowOffset = CGSizeMake(0, 6);
+            caster.layer.shadowRadius = _backlightRadius * 0.75;
+            caster.layer.shadowOffset = CGSizeMake(0, _backlightRadius * 0.4);
             [_backlightBreather addSubview:caster];
             [casters addObject:caster];
         }
@@ -970,9 +971,22 @@ static const NSUInteger IKCasterCount = 3;
     [self setNeedsLayout];
 }
 
+- (void)setBacklightRadius:(CGFloat)radius {
+    radius = isfinite(radius) ? MIN(48, MAX(16, radius)) : 32;
+    if (_backlightRadius == radius) return;
+    _backlightRadius = radius;
+    for (UIView *caster in self.casters) {
+        caster.layer.shadowRadius = radius * 0.75;
+        caster.layer.shadowOffset = CGSizeMake(0, radius * 0.4);
+    }
+    [self.backlightBreather.layer removeAnimationForKey:@"ik.breath"];
+    [self updateGlowAnimations];
+    [self setNeedsLayout];
+}
+
 // 描边跟着内容的透明度；背光在胶囊外面，还要乘上胶囊自己的透明度
 - (void)syncGlowAlpha {
-    self.glowBorderView.alpha = self.glowBorder ? self.contentAlpha : 0;
+    self.glowBorderView.alpha = self.glowBorder && !self.liquidGlass ? self.contentAlpha : 0;
     self.backlight.alpha = self.glowBacklight ? self.alpha * self.contentAlpha : 0;
     self.backlight.hidden = self.hidden;
 }
@@ -980,7 +994,7 @@ static const NSUInteger IKCasterCount = 3;
 // 旋转和呼吸是一直跑的动画，交给渲染服务，不占主线程。关掉时移除
 - (void)updateGlowAnimations {
     CALayer *spin = self.glowSpinner.layer;
-    if (self.glowBorder && self.window) {
+    if (self.glowBorder && !self.liquidGlass && self.window) {
         if (![spin animationForKey:@"ik.glowSpin"]) {
             CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
             a.fromValue = @0;
@@ -1009,8 +1023,8 @@ static const NSUInteger IKCasterCount = 3;
         for (UIView *caster in self.casters) {
             // 模糊半径跟着呼吸变：亮的时候光散得更开
             CABasicAnimation *blur = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
-            blur.fromValue = @8;
-            blur.toValue = @16;
+            blur.fromValue = @(self.backlightRadius / 2);
+            blur.toValue = @(self.backlightRadius);
             blur.duration = 2.6;
             blur.autoreverses = YES;
             blur.repeatCount = HUGE_VALF;
@@ -1063,8 +1077,27 @@ static const NSUInteger IKCasterCount = 3;
 
 // 背光条藏在胶囊下半部背后，离边留够距离，圆头不会从胶囊的圆角外面露出来
 - (void)layoutBacklightForSize:(CGSize)size {
-    self.backlightBreather.frame = (CGRect){CGPointZero, size};
-    CGFloat inset = 18, h = MAX(4, MIN(size.height * 0.4, 22));
+    // Keep the coloured light outside a transparent shell. The larger backing
+    // surface leaves room for the shadow even when its centre is punched out.
+    BOOL cutOut = self.liquidGlass && self.glowBacklight;
+    CGFloat pad = cutOut ? ceil(self.backlightRadius * 3) : 0;
+    self.backlightBreather.frame = CGRectInset((CGRect){CGPointZero, size}, -pad, -pad);
+    if (cutOut) {
+        CAShapeLayer *mask = (CAShapeLayer *)self.backlightBreather.layer.mask;
+        if (!mask) {
+            mask = [CAShapeLayer layer];
+            mask.fillRule = kCAFillRuleEvenOdd;
+            self.backlightBreather.layer.mask = mask;
+        }
+        mask.frame = self.backlightBreather.bounds;
+        UIBezierPath *outside = [UIBezierPath bezierPathWithRect:mask.bounds];
+        [outside appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(pad, pad, size.width, size.height)
+                                                       cornerRadius:[self shellRadiusForSize:size]]];
+        mask.path = outside.CGPath;
+    } else {
+        self.backlightBreather.layer.mask = nil;
+    }
+    CGFloat inset = MAX(6, 24 - self.backlightRadius * 0.375), h = MAX(4, MIN(size.height * 0.4, 22));
     CGFloat y = size.height - h - 4, span = MAX(0, size.width - 2 * inset);
     NSUInteger n = self.casters.count;
     CGFloat each = n ? span / n : 0, w = each * 1.3;
@@ -1072,15 +1105,15 @@ static const NSUInteger IKCasterCount = 3;
         UIView *caster = self.casters[i];
         CGFloat x = inset + each * i - (w - each) / 2;
         x = MAX(inset, MIN(x, inset + span - w));
-        caster.frame = CGRectMake(x, y, MAX(0, w), h);
+        caster.frame = CGRectMake(x + pad, y + pad, MAX(0, w), h);
         caster.layer.cornerRadius = h / 2;
-        caster.layer.shadowPath = self.liquidGlass ? [UIBezierPath bezierPathWithRoundedRect:caster.bounds cornerRadius:h / 2].CGPath : nil;
+        caster.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:caster.bounds cornerRadius:h / 2].CGPath;
     }
 }
 
 - (CGFloat)ringInset {
     // 开了流光描边时，进度环让到描边里面去
-    return self.glowBorder ? IKGlowWidth + 1 : 0.5;
+    return self.glowBorder && !self.liquidGlass ? IKGlowWidth + 1 : 0.5;
 }
 
 - (void)setHangSquareCover:(BOOL)hangSquareCover {
@@ -1161,7 +1194,7 @@ static const NSUInteger IKCasterCount = 3;
 - (void)setContentAlpha:(CGFloat)contentAlpha {
     _contentAlpha = contentAlpha;
     self.content.alpha = contentAlpha;
-    self.ringHolder.alpha = contentAlpha;
+    self.ringHolder.alpha = contentAlpha * (self.liquidGlass ? 0.55 : 1);
     [self syncGlowAlpha];
 }
 
@@ -1193,9 +1226,15 @@ static const NSUInteger IKCasterCount = 3;
         self.glassSurface = nil;
         self.nativeCover = nil;
     }
-    self.content.layer.shadowOpacity = glass ? 0.88 : 0;
-    self.content.layer.shadowRadius = 1.5;
-    self.content.layer.shadowOffset = CGSizeMake(0, 0.75);
+    for (UILabel *label in @[self.appLabel, self.recordLabel, self.row1.baseLabel, self.row1.topLabel,
+                              self.row2.baseLabel, self.row2.topLabel]) {
+        label.shadowColor = glass ? [UIColor colorWithWhite:0 alpha:0.68] : nil;
+        label.shadowOffset = CGSizeMake(0, 1);
+    }
+    self.ring.layer.borderWidth = self.ringTrack.layer.borderWidth = glass ? 1 : 2;
+    self.wedgeSize = CGSizeZero;
+    self.contentAlpha = _contentAlpha;
+    [self updateGlowAnimations];
     [self applyGlowColors];
     self.outlineOnly = _outlineOnly;
     [self setNeedsLayout];
@@ -1223,6 +1262,7 @@ static const NSUInteger IKCasterCount = 3;
 // 环的几个视图和胶囊一起做形变动画。胶囊的动画被拿掉时它们的也要一起拿掉，否则会和胶囊错开
 - (void)removeRingAnimationsKeepingFades:(BOOL)keepFades {
     [self.nativeCover.layer removeAllAnimations];
+    [self.backlightBreather.layer.mask removeAllAnimations];
     [self.glassSurface stopGeometryAnimations];
     NSMutableArray<UIView *> *views = [@[self.ringHolder, self.ringBox, self.ringTrack, self.ring, self.ringWedge,
                                          self.glowBorderView, self.glowMask, self.glowSpinner,
@@ -1444,8 +1484,8 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     CGFloat inset = [self ringInset];
     CGFloat w = MAX(1, size.width - 2 * inset), h = MAX(1, size.height - 2 * inset);
     CGFloat r = MAX(0, [self shellRadiusForSize:size] - inset);
-    // 描边宽 2，按描边中线算角度
-    CGFloat end = IKRingAngle(w - 2, h - 2, MAX(0, r - 1), self.progress);
+    CGFloat stroke = self.ring.layer.borderWidth;
+    CGFloat end = IKRingAngle(w - stroke, h - stroke, MAX(0, r - stroke / 2), self.progress);
     CGFloat c = IKWedgeSide / 2, R = IKWedgeSide / 2;
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathMoveToPoint(path, NULL, c, c);
@@ -1491,7 +1531,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         }
     }
     // 贴合原生岛又开着流光描边时不画进度环：环让到描边里面以后，正好压在系统沿原生岛轮廓画的那圈线上
-    self.ringHolder.hidden = self.fitInset > 0 && self.glowBorder;
+    self.ringHolder.hidden = self.fitInset > 0 && self.glowBorder && !self.liquidGlass;
     self.ringHolder.frame = bounds;
     self.ringBox.frame = bounds;
     CGFloat inset = [self ringInset];

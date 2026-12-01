@@ -86,6 +86,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // glowColors 是这两样用的颜色（2–6 个），glowSeconds 是描边转一圈的秒数
 @property (nonatomic) BOOL glowBorder;
 @property (nonatomic) BOOL glowBacklight;
+@property (nonatomic) CGFloat backlightRadius;   // 呼吸最亮时的阴影半径，16…48 pt
 @property (nonatomic, copy) NSArray<UIColor *> *glowColors;
 @property (nonatomic) double glowSeconds;
 

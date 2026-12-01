@@ -42,6 +42,7 @@ struct Settings {
     var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
     var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
     var glowBacklight = false  // 呼吸背光：胶囊下方一团模糊的同色光，一呼一吸
+    var backlightRadius = 32.0
     var glowPreset = 0         // 流光颜色预设，见 IKGlowPreset.all（0…5）
     var glowSeconds = 5.0      // 描边转一圈用时，2…12 秒
     var notifDefaultsApplied = false // “通知应用默认全部打开”是否已经做过（只做一次，之后尊重用户的选择）
@@ -83,6 +84,9 @@ struct Settings {
         hostLyricsEpoch = d["hostLyricsEpoch"] as? Int ?? hostLyricsEpoch
         glowBorder = d["glowBorder"] as? Bool ?? glowBorder
         glowBacklight = d["glowBacklight"] as? Bool ?? glowBacklight
+        if let radius = d["backlightRadius"] as? Double, radius.isFinite {
+            backlightRadius = min(48, max(16, radius))
+        }
         if let preset = d["glowPreset"] as? Int, IKGlowPreset.all.indices.contains(preset) { glowPreset = preset }
         glowSeconds = max(2, min(12, d["glowSeconds"] as? Double ?? glowSeconds))
         notifDefaultsApplied = d["notifDefaultsApplied"] as? Bool ?? notifDefaultsApplied
@@ -127,7 +131,7 @@ struct Settings {
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
             "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
-            "glowBorder": glowBorder, "glowBacklight": glowBacklight,
+            "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
             "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,

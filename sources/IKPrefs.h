@@ -44,6 +44,7 @@
 // 流光描边和呼吸背光
 @property (nonatomic) BOOL glowBorder;           // 沿胶囊边缘旋转的渐变描边（默认关）
 @property (nonatomic) BOOL glowBacklight;        // 胶囊下方一呼一吸的弥散背光（默认关）
+@property (nonatomic) CGFloat backlightRadius;
 @property (nonatomic) NSInteger glowPreset;      // 0 极光 / 1 霓虹 / 2 日落 / 3 冰蓝 / 4 彩虹 / 5 跟随封面
 @property (nonatomic) double glowSeconds;        // 描边转一圈用时，2…12 秒，默认 5
 @property (nonatomic) double spinSeconds;        // 转一圈用时
