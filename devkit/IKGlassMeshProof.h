@@ -12,9 +12,9 @@ static uint32_t stripePixel(CGFloat x, CGFloat y) {
 static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     UIView *lens = [glass valueForKey:@"lens"];
     id<IKGlassMesh> mesh = [lens.layer valueForKey:@"meshTransform"];
-    check([glass.materialStatus isEqual:@"mesh"] && mesh.faceCount > 0, "install the legacy compositor mesh");
+    check([glass.materialStatus isEqual:@"meshConfigured"] && mesh.faceCount > 0, "install the legacy compositor mesh");
     CGRect frame = lens.frame, rect = glass.bounds;
-    CGFloat band = MIN(6, MIN(rect.size.height, rect.size.width) / 6);
+    CGFloat band = MIN(glass.refractionWidth, MIN(rect.size.height, rect.size.width) / 4);
     const int scale = 3, margin = 24;
     int width = (int)ceil(rect.size.width * scale) + margin * 2;
     int height = (int)ceil(rect.size.height * scale) + margin * 2;

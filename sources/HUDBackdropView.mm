@@ -100,9 +100,14 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     UIView *_edge;
     CGSize _meshSize;
     CGFloat _meshRadius;
+    BOOL _staticMaterial;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    return [self initWithFrame:frame staticMaterial:NO];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame staticMaterial:(BOOL)staticMaterial {
     if ((self = [super initWithFrame:frame])) {
         self.userInteractionEnabled = NO;
         self.accessibilityElementsHidden = YES;
@@ -111,6 +116,9 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _cornerLimit = CGFLOAT_MAX;
         _meshRadius = -1;
+        _staticMaterial = staticMaterial;
+        _tintPercent = 12;
+        _refractionWidth = 6;
         _tint = [UIView new];
         [self addSubview:_tint];
         _highlight = [IKGlassHighlight new];
@@ -163,7 +171,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 }
 
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
-    BOOL live = !reduced && thermal < NSProcessInfoThermalStateSerious;
+    BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateSerious;
     if (!live) {
         [_native removeFromSuperview];
         [_lens removeFromSuperview];
@@ -171,7 +179,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         _lens = nil;
         _meshSize = CGSizeZero;
         _meshRadius = -1;
-        [self reportMaterial:reduced ? @"reduced" : @"thermal"];
+        [self reportMaterial:reduced ? @"reduced" : (_staticMaterial ? @"staticBanner" : @"thermal")];
     } else if (!_native && !_lens) {
         UIVisualEffect *effect = [self nativeEffect];
         if (effect) {
@@ -200,9 +208,39 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         }
     }
     self.backgroundColor = reduced ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.clearColor;
-    _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:_lens ? 0.075 : 0.24];
-    _tint.hidden = reduced || _native;
+    _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
+    _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
+    if (_lens && self.geometryTransition) {
+        _lens.hidden = YES;
+        [self reportMaterial:@"transition"];
+    }
+    [self setNeedsLayout];
+}
+
+- (void)setTintPercent:(CGFloat)tint {
+    tint = isfinite(tint) ? MIN(60, MAX(0, tint)) : 12;
+    if (_tintPercent == tint) return;
+    _tintPercent = tint;
+    _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:tint / 100];
+}
+
+- (void)setRefractionWidth:(CGFloat)width {
+    width = isfinite(width) ? MIN(10, MAX(2, width)) : 6;
+    if (_refractionWidth == width) return;
+    _refractionWidth = width;
+    _meshSize = CGSizeZero;
+    [self setNeedsLayout];
+}
+
+- (void)setGeometryTransition:(BOOL)transition {
+    if (_geometryTransition == transition) return;
+    _geometryTransition = transition;
+    if (!_lens) return;
+    if (transition) {
+        _lens.hidden = YES;
+        [self reportMaterial:@"transition"];
+    }
     [self setNeedsLayout];
 }
 
@@ -227,8 +265,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         }
     }
 #endif
-    if (_lens && shortSide > 0 && (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
-        CGFloat band = MIN(6, shortSide / 6);
+    if (_lens && !self.geometryTransition && shortSide > 0 && (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
+        CGFloat band = MIN(self.refractionWidth, shortSide / 4);
         _lens.frame = rect;
         @try {
             id mesh = IKMakeGlassMesh(NSClassFromString(@"CAMeshTransform"), rect.size, radius, band);
@@ -236,16 +274,18 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                 [_lens.layer setMeshTransform:mesh];
                 _meshSize = rect.size;
                 _meshRadius = radius;
-                [self reportMaterial:@"mesh"];
             }
         } @catch (__unused NSException *exception) {}
         if (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius) {
             [_lens removeFromSuperview];
             _lens = nil;
             _meshSize = CGSizeZero;
-            _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.24];
             [self reportMaterial:@"unavailable"];
         }
+    }
+    if (_lens && !self.geometryTransition && shortSide > 0) {
+        _lens.hidden = NO;
+        [self reportMaterial:@"meshConfigured"];
     }
     _tint.frame = rect;
     _highlight.frame = rect;

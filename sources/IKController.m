@@ -416,6 +416,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     self.flyStage.style = (IKFlyStyle)p.landscapeFlyStyle;
     self.flyStage.alpha = p.landscapeFlyOpacity / 100;
     self.flyStage.liquidGlass = p.liquidGlass;
+    self.flyStage.glassTintPercent = p.glassTintPercent;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色
@@ -1138,6 +1139,7 @@ static NSInteger IKStateKind(IKState state) {
         IKPrefs *flyPrefs = [IKPrefs shared];
         self.flyStage.alpha = flyPrefs.landscapeFlyOpacity / 100;
         self.flyStage.liquidGlass = flyPrefs.liquidGlass;
+        self.flyStage.glassTintPercent = flyPrefs.glassTintPercent;
         if (![self fliesInLandscape] || !flyPrefs.enabled || !flyPrefs.notifEnabled) [self.flyStage removeAllItems];
     }
     if (!self.island) return;
@@ -1209,6 +1211,8 @@ static NSInteger IKStateKind(IKState state) {
     self.island.coversCutout = (p.placement != 0) && !hanging;
     if (self.island.liquidGlass && !p.liquidGlass) [IKPrefs log:@"glass material=classic"];
     self.island.liquidGlass = p.liquidGlass;
+    self.island.glassSurface.tintPercent = p.glassTintPercent;
+    self.island.glassSurface.refractionWidth = p.glassRefractionWidth;
     if (p.liquidGlass) {
         IKSystemIslandState system = [self systemIslandState];
         CGRect native = system.known ? system.frame : CGRectInset(cutoutForText, -MAX(0, (frame.size.width - cutoutForText.size.width) / 2), 0);
@@ -1273,6 +1277,8 @@ static NSInteger IKStateKind(IKState state) {
         self.miniGlass = nil;
         self.miniHolder.backgroundColor = UIColor.blackColor;
     }
+    self.miniGlass.tintPercent = p.glassTintPercent;
+    self.miniGlass.refractionWidth = p.glassRefractionWidth;
     self.miniCover.frame = CGRectInset(CGRectMake(0, 0, cutout.size.height, cutout.size.height), 5, 5);
     if (self.miniHolder.alpha == 0) self.miniHolder.frame = mini;
     void (^settleMini)(void) = ^{

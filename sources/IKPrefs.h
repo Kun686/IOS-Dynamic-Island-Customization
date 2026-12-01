@@ -37,6 +37,8 @@
 @property (nonatomic) NSInteger landscapeFlyStyle;   // 0 简洁 / 1 彗星 / 2 纸飞机 / 3 跳跳 / 4 每条随机 / 5 声波
 @property (nonatomic) double landscapeFlyOpacity;    // 整条横幅的不透明度，0…100
 @property (nonatomic) BOOL liquidGlass;
+@property (nonatomic) CGFloat glassTintPercent;
+@property (nonatomic) CGFloat glassRefractionWidth;
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
 @property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）

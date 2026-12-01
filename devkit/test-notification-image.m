@@ -91,11 +91,13 @@ static BOOL presentedAsSender;
 @property(nonatomic, copy) NSURL *fixtureProxyURL;
 @property(nonatomic, strong) UIImage *fixtureImage;
 @property(nonatomic) NSUInteger serviceCalls;
+@property(nonatomic, strong) dispatch_semaphore_t defaultGate;
 @end
 @implementation FixtureProxyImage
 - (NSURL *)_URLRepresentation { return self.fixtureProxyURL; }
 - (void)fetchUIImageWithCompletion:(void (^)(UIImage *))completion { completion(nil); }
 - (id)_proxiedImageWithError:(NSError **)error {
+    if (self.defaultGate) dispatch_semaphore_wait(self.defaultGate, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
     *error = [NSError errorWithDomain:INIntentErrorDomain code:INIntentErrorImageStorageFailed userInfo:nil];
     return nil;
 }
@@ -154,6 +156,20 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSError *imageError = [NSError errorWithDomain:@"IntentsErrorDomain" code:6002 userInfo:@{
         NSLocalizedDescriptionKey:@"fixture description", NSUnderlyingErrorKey:storage, @"/private/fixture/key":@1}];
     NSString *chain = IKImageErrorChain(imageError);
+    NSDictionary *fields = @{@"z-list":@[@"secret"], @"a.b":@{@"privateNestedName":@"secret"},
+                             @"image_1":@"123456789", @"number":@81297, @"bad/key":@"secret",
+                             @"line\nbreak":@0, @8:@"nonStringKey", @"empty":@"", @"nilValue":NSNull.null};
+    check([IKContextFieldSummary(fields) isEqual:@"[a.b:dict/1-8,empty:str/0,image_1:str/9-32,nilValue:null,number:number,z-list:array/1-8]"],
+          "include only valid sorted top-level names and bucketed types, with no field values");
+    check([IKContextFieldSummary(nil) isEqual:@"-"] && [IKContextFieldSummary(@{}) isEqual:@"[]"],
+          "distinguish missing and empty context userInfo");
+    NSMutableDictionary *manyFields = [NSMutableDictionary dictionary];
+    for (int i = 28; i >= 0; i--) manyFields[[NSString stringWithFormat:@"key%02d", i]] = @2;
+    NSString *boundedFields = IKContextFieldSummary(manyFields);
+    check([[boundedFields componentsSeparatedByString:@","] count] == 20 && [boundedFields hasPrefix:@"[key00:number,"] &&
+          [boundedFields hasSuffix:@"key19:number]"], "choose the first twenty keys after sorting");
+    check([IKPayloadFieldShape([NSMutableData dataWithLength:513]) isEqual:@"data/513+"] &&
+          [IKPayloadFieldShape([NSObject new]) isEqual:@"object"], "do not describe arbitrary objects or bytes");
     check([chain containsString:@"domain=IntentsErrorDomain code=6002 keys=["] &&
           [chain containsString:@"domain=NSCocoaErrorDomain code=513 keys=["] &&
           [chain containsString:@"domain=NSPOSIXErrorDomain code=13 keys=["] && [chain containsString:NSFilePathErrorKey],
@@ -230,7 +246,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     [intent setImage:[INImage imageWithImageData:bytes] forParameterNamed:@"sender"];
     INInteraction *interaction = [[INInteraction alloc] initWithIntent:intent response:nil];
     NSDictionary *payload = @{@"interaction":interaction};
-    FixtureBulletin *withAvatar = bulletin(nil, payload);
+    NSMutableDictionary *contextWithFields = [payload mutableCopy];
+    contextWithFields[@"userInfo"] = fields;
+    FixtureBulletin *withAvatar = bulletin(nil, contextWithFields);
     withAvatar.communicationContext = @{@"contentURL":proxy};
     NSString *source = nil;
     check(!intent.sender.image && IKSenderIntentImage(withAvatar, &source) && [source isEqual:@"intentParameter"],
@@ -245,6 +263,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     [notifications handleBulletin:withAvatar feed:1 fresh:YES];
     waitFor(^BOOL{ return acceptedUpdates == 1; }, "the SDK sender image is applied to the displayed notification");
     check(presentedImage.size.width == 240 && presentedAsSender, "the notification shows the sender pixels as an avatar");
+    NSString *requestLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    BOOL loggedSchema = NO;
+    for (NSString *line in [requestLog componentsSeparatedByString:@"\n"])
+        if ([line containsString:@"头像阶段 request=com.tencent.xin"] &&
+            [line containsString:[@"contextFields=" stringByAppendingString:IKContextFieldSummary(fields)]]) loggedSchema = YES;
+    check(loggedSchema && ![requestLog containsString:@"privateNestedName"] && ![requestLog containsString:@"123456789"],
+          "write the redacted schema on the real image request line");
 
     [notifications handleBulletin:bulletin(nil, payload) feed:1 fresh:YES];
     [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
@@ -378,7 +403,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if ([NSClassFromString(@"INImageServiceConnection") respondsToSelector:NSSelectorFromString(@"sharedConnection")]) {
         __block UIImage *resolved = nil;
         __block NSString *route = nil;
-        IKResolveNotificationImage(knownService, nil, nil, ^(UIImage *image, NSString *stage) {
+        IKResolveNotificationImage(knownService, nil, nil, 41, ^(UIImage *image, NSString *stage) {
             resolved = image;
             route = stage;
         });
@@ -414,7 +439,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     FixtureProxyWithService *unknownService = class_createInstance(FixtureProxyWithService.class, 0);
     unknownService.fixtureService = knownService.fixtureService;
     unknownService.fixtureProxyURL = [NSURL URLWithString:@"intents-remote-image-proxy:?storageServiceIdentifier=com.fixture.otherImageService"];
-    IKResolveNotificationImage(unknownService, nil, nil, ^(UIImage *image, NSString *stage) {
+    IKResolveNotificationImage(unknownService, nil, nil, 42, ^(UIImage *image, NSString *stage) {
         check(NO, "an accessor cannot override an unsupported service stated by the proxy URL");
     });
     waitFor(^BOOL{
@@ -424,12 +449,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     }, "log the reason for skipping a 6002 service fallback and retain the default error");
     check(unknownService.serviceCalls == 0, "do not open a different service when the URL takes precedence");
 
+    unknownService.defaultGate = dispatch_semaphore_create(0);
+    for (NSUInteger request = 70; request <= 71; request++)
+        IKResolveNotificationImage(unknownService, unknownService.fixtureProxyURL, @[@"fixture-thread"], request,
+                                   ^(UIImage *image, NSString *stage) { check(NO, "a shared failed lookup cannot supply pixels"); });
+    waitFor(^BOOL{
+        NSString *entries = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        return [entries containsString:@"resolve=joined trace=71"];
+    }, "identify the request that joined an outstanding lookup");
+    dispatch_semaphore_signal(unknownService.defaultGate);
+    waitFor(^BOOL{
+        NSString *entries = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+        return [entries containsString:@"resolve=shared trace=71 sourceTrace=70"] &&
+               [entries containsString:@"resolve=error domain=IntentsErrorDomain code=6002 keys=[] trace=70"] &&
+               [entries containsString:@"reason=unsupportedServiceIdentifier serviceSource=url defaultCode=6002 trace=70"];
+    }, "associate both lookup results with their originating request and link the later recipient");
+
     NSString *skipped = nil;
     check(!IKReadProxyFromAdvertisedService(unknownService, IKProxyQueryItems(repeated), &skipped) &&
           [skipped isEqual:@"skipped reason=ambiguousServiceIdentifier serviceSource=url"],
           "reject a repeated storage service key");
     FixtureProxyImage *missingService = class_createInstance(FixtureProxyImage.class, 0);
-    IKResolveNotificationImage(missingService, knownService.fixtureProxyURL, nil, ^(UIImage *image, NSString *stage) {
+    IKResolveNotificationImage(missingService, knownService.fixtureProxyURL, nil, 43, ^(UIImage *image, NSString *stage) {
         check(NO, "a separately supplied proxy cannot take its service from a different URL");
     });
     waitFor(^BOOL{
@@ -556,6 +597,21 @@ int main(int argc, char **argv) { @autoreleasepool {
     [notifications handleBulletin:bulletin(nil, sdkImage) feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == count + 4 && presentedAsSender && presentedImage.size.width == 240; },
             "resolve an original SDK sender image delivered in context through IntentsUI");
+
+    NSDictionary *proxyFields = @{@"fixtureField":@"private fixture value", @"metadata":@{@"nestedPrivate":@1}};
+    FixtureBulletin *proxyOnly = bulletin(nil, @{@"userInfo":proxyFields});
+    proxyOnly.communicationContext = @{@"contentURL":proxy};
+    [notifications handleBulletin:proxyOnly feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 5; }, "present a proxy-only WeChat bulletin with context userInfo");
+    NSString *proxyLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    BOOL loggedProxyFields = NO;
+    for (NSString *line in [proxyLog componentsSeparatedByString:@"\n"]) {
+        if ([line containsString:@"request=com.tencent.xin original=0 payload=- scheme=intents-remote-image-proxy"] &&
+            [line containsString:@"contextInfo=1 contentInfo=0 bulletinInfo=0"] &&
+            [line containsString:@"contextFields=[fixtureField:str/9-32,metadata:dict/1-8]"]) loggedProxyFields = YES;
+    }
+    check(loggedProxyFields && ![proxyLog containsString:@"private fixture value"] && ![proxyLog containsString:@"nestedPrivate"],
+          "record the field schema in the proxy-only device case without exposing values or nested keys");
 
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;

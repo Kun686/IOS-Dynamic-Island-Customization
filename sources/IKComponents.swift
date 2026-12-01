@@ -408,14 +408,20 @@ enum PreviewMode: Hashable { case idle, music, notif }
 
 private struct GlassPreviewSurface: UIViewRepresentable {
     var radius: CGFloat
+    var tint: Double
+    var band: Double
     func makeUIView(context: Context) -> IKGlassSurface { IKGlassSurface() }
-    func updateUIView(_ view: IKGlassSurface, context: Context) { view.cornerLimit = radius }
+    func updateUIView(_ view: IKGlassSurface, context: Context) {
+        view.cornerLimit = radius
+        view.tintPercent = tint
+        view.refractionWidth = band
+    }
 }
 
 private extension View {
-    @ViewBuilder func islandBackground(glass: Bool, radius: CGFloat = 36) -> some View {
+    @ViewBuilder func islandBackground(glass: Bool, tint: Double, band: Double, radius: CGFloat = 36) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius)) }
+        if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius, tint: tint, band: band)) }
         else { background(Color.black).clipShape(shape) }
     }
 }
@@ -423,6 +429,7 @@ private extension View {
 // 给材质预览一张有细节的底图，方便对照边缘和中心。
 @available(iOS 15.0, *)
 struct GlassPreviewPattern: View {
+    var lightHalf = false
     var body: some View {
         Canvas { context, size in
             let rect = CGRect(origin: .zero, size: size)
@@ -430,14 +437,50 @@ struct GlassPreviewPattern: View {
                 Color(red: 0.11, green: 0.19, blue: 0.30),
                 Color(red: 0.24, green: 0.40, blue: 0.44)
             ]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            let light = CGRect(x: size.width / 2, y: 0, width: size.width / 2, height: size.height)
+            if lightHalf { context.fill(Path(light), with: .color(.white)) }
             var lines = Path()
             for x in stride(from: -size.height, through: size.width, by: 18) {
                 lines.move(to: CGPoint(x: x, y: 0))
                 lines.addLine(to: CGPoint(x: x + size.height, y: size.height))
             }
             context.stroke(lines, with: .color(.white.opacity(0.21)), lineWidth: 2)
+            if lightHalf {
+                context.clip(to: Path(light))
+                context.stroke(lines, with: .color(.black.opacity(0.6)), lineWidth: 2)
+            }
         }
         .accessibilityHidden(true)
+    }
+}
+
+@available(iOS 16.0, *)
+struct GlassOpticsPreview: View {
+    var tint: Double
+    var band: Double
+    @State private var showGlass = true
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                GlassPreviewPattern(lightHalf: true)
+                if showGlass {
+                    GlassPreviewSurface(radius: 27, tint: tint, band: band)
+                        .frame(maxWidth: 240).frame(height: 54).padding(.horizontal, 20)
+                }
+                Text("歌词预览")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.85), radius: 3, y: 0.75)
+            }
+            .frame(height: 86)
+            .accessibilityHidden(true)
+            Picker("折射对照", selection: $showGlass) {
+                Text("原背景").tag(false)
+                Text("玻璃").tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
     }
 }
 
@@ -465,7 +508,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 12)
                     .frame(maxWidth: s.placement == 1 ? 240 : 88)
                     .frame(height: 38)
-                    .islandBackground(glass: s.liquidGlass)
+                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
                     .ikGlow(s, shape: pill)
                 } else if s.defaultMusicView == 2 {
                     HangCapsulePreview(s: s, accent: accent)
@@ -486,7 +529,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 14)
                     .frame(maxWidth: 320)
                     .frame(height: 76)
-                    .islandBackground(glass: s.liquidGlass)
+                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
                     .ikGlow(s, shape: pill)
                 } else {
                     Capsule().fill(Color.black).frame(width: 126, height: 37)
@@ -563,7 +606,7 @@ struct LyricCapsulePreview: View {
         }
         .frame(maxWidth: 320)
         .frame(height: two ? 76 : 58)
-        .islandBackground(glass: s.liquidGlass)
+        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
         .ikGlow(s, shape: pill)
         .accessibilityHidden(true)
     }
@@ -611,7 +654,7 @@ struct HangCapsulePreview: View {
                 .frame(width: 230, height: 30)
             }
         }
-        .islandBackground(glass: s.liquidGlass)
+        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
         .ikGlow(s, shape: Capsule())
         .accessibilityHidden(true)
     }
@@ -650,6 +693,8 @@ struct TransitionStage: View {
     var trigger: Int
     var accent: Color
     var liquidGlass = false
+    var glassTintPercent = 12.0
+    var glassRefractionWidth = 6.0
 
     @State private var shown = true
     @State private var run = 0
@@ -701,7 +746,7 @@ struct TransitionStage: View {
             .padding(.horizontal, 10)
             .opacity(tucked ? 0 : 1)
             .frame(width: tucked ? 112 : 248, height: tucked ? 26 : 54)
-            .islandBackground(glass: liquidGlass)
+            .islandBackground(glass: liquidGlass, tint: glassTintPercent, band: glassRefractionWidth)
             .scaleEffect(!shown && style == 3 ? 0.6 : 1)
             .opacity(!shown && inPlace ? 0 : 1)
             .offset(y: tucked ? 5 : 48)

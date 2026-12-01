@@ -12,11 +12,17 @@ struct AppearanceSettingsTest {
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")
         check(old.backlightRadius == 32, "default to a wider backlight for an old plist")
+        check(old.glassTintPercent == 12 && old.glassRefractionWidth == 6, "supply default optics for existing themes")
+        check(Settings(dict: ["glassTintPercent": 95.0, "glassRefractionWidth": 1.0]).glassTintPercent == 60 &&
+              Settings(dict: ["glassRefractionWidth": 1.0]).glassRefractionWidth == 2 &&
+              Settings(dict: ["glassRefractionWidth": Double.nan]).glassRefractionWidth == 6, "validate optics limits and nonfinite values")
         check(Settings(dict: ["backlightRadius": Double.nan]).backlightRadius == 32 &&
               Settings(dict: ["backlightRadius": 75.0]).backlightRadius == 48 &&
               Settings(dict: ["backlightRadius": 4.0]).backlightRadius == 16, "clamp malformed and out-of-range radii")
         var edited = old
         edited.liquidGlass = true
+        edited.glassTintPercent = 38
+        edited.glassRefractionWidth = 9.5
         edited.backlightRadius = 45
         edited.landscapeFlyStyle = 5
         for opacity in [0.0, 45.0, 100.0] {
@@ -25,6 +31,7 @@ struct AppearanceSettingsTest {
             let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
             let saved = Settings(dict: plist as? [String: Any] ?? [:])
             check(saved.backlightRadius == 45, "round-trip the backlight radius")
+            check(saved.glassTintPercent == 38 && saved.glassRefractionWidth == 9.5, "round-trip the selected optics")
             check(saved.liquidGlass && saved.landscapeFlyStyle == 5 && saved.landscapeFlyOpacity == opacity,
                   "round-trip theme, concrete style and opacity through a binary plist")
         }

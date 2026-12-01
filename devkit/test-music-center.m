@@ -642,10 +642,11 @@ static void testNativeSync(void) {
     chmod(nativeFile.fileSystemRepresentation, 0644);
     chmod(launchFile.fileSystemRepresentation, 0644);
     NSString *line = @"11-29 12:00:00 lyrics timeline app=com.tencent.QQMusic source=hostModel key=QMLyricInfo.sentences lines=42\n11-29 12:00:01 record yield reason=tap\n11-29 12:00:02 touch passthrough=1 supported=1\n11-29 12:00:03 free text 不导出\n11-29 12:00:04 record yield reason=dot\n11-29 12:00:05 system island frames: {{126.33, 11.33}, {177.67, 36.67}}\n11-29 12:00:06 windowLevel applied=2147483000 context=1234\n11-29 12:00:07 player files unreadable errno=1\n11-29 12:00:08 lyrics timeline app=com.tencent.QQMusic source=hostModel key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1\n";
-    line = [line stringByAppendingString:@"11-29 12:00:09 glass material=mesh\n11-29 12:00:10 glass material=thermal\n11-29 12:00:11 glass material=unknown-value\n"];
+    line = [line stringByAppendingString:@"11-29 12:00:09 glass material=mesh\n11-29 12:00:10 glass material=thermal\n11-29 12:00:11 glass material=unknown-value\n11-29 12:00:12 glass material=meshConfigured\n11-29 12:00:13 glass material=transition\n"];
     [line writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"glass material=mesh"] && [report containsString:@"glass material=thermal"] &&
+          [report containsString:@"glass material=meshConfigured"] && [report containsString:@"glass material=transition"] &&
           ![report containsString:@"unknown-value"], "export only enumerated glass material states");
     check([report containsString:@"source=hostModel key=QMLyricInfo.sentences lines=42"] && [report containsString:@"record yield reason=tap"] &&
           [report containsString:@"touch passthrough=1 supported=1"] && ![report containsString:@"不导出"], "new HUD events are exported, free text is not");

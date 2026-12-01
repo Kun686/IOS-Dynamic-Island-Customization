@@ -801,6 +801,12 @@ int main(void) { @autoreleasepool {
           "reserve the entire clipped wave trail through the end of the flight");
     CFTimeInterval endsAt = [[echo valueForKey:@"endsAt"] doubleValue];
     fun.liquidGlass = YES;
+    IKGlassSurface *bannerGlass = [echo valueForKey:@"glassSurface"];
+    [bannerGlass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    check([bannerGlass.materialStatus isEqual:@"staticBanner"] && ![bannerGlass valueForKey:@"native"] &&
+          ![bannerGlass valueForKey:@"lens"], "the masked flying stage uses no live backdrop");
+    fun.glassTintPercent = 36;
+    check(bannerGlass.tintPercent == 36, "update a flying item without rebuilding it");
     check([echo.subviews.firstObject isKindOfClass:IKGlassSurface.class] && echo.live &&
           [[echo valueForKey:@"endsAt"] doubleValue] == endsAt && [arc animationForKey:@"ik.echo"],
           "switch an in-flight banner to glass without interrupting its flight or sound waves");
@@ -841,7 +847,7 @@ int main(void) { @autoreleasepool {
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
     BOOL native = [glass nativeEffect] != nil;
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"mesh"], "select the system material when available");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"meshConfigured"], "select the system material when available");
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
     if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
@@ -851,6 +857,26 @@ int main(void) { @autoreleasepool {
     id mesh = [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"];
     [legacy setNeedsLayout]; [legacy layoutIfNeeded];
     check(mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"], "reuse the mesh at an unchanged size");
+    legacy.geometryTransition = YES;
+    legacy.refractionWidth = 10;
+    legacy.frame = CGRectMake(0, 0, 220, 50);
+    [legacy layoutIfNeeded];
+    check([legacy.materialStatus isEqual:@"transition"] && [[legacy valueForKey:@"lens"] isHidden] &&
+          mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
+          "keep the old mesh offscreen throughout the size transition");
+    legacy.geometryTransition = NO;
+    [legacy layoutIfNeeded];
+    check(![[legacy valueForKey:@"lens"] isHidden] && mesh != [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
+          "resume with the final size and current refraction setting");
+    verifyStripeRefraction(legacy, NO);
+    legacy.refractionWidth = 2;
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, NO);
+    legacy.refractionWidth = 6;
+    legacy.tintPercent = 50;
+    UIView *tintView = [legacy valueForKey:@"tint"];
+    check(near(CGColorGetAlpha(tintView.backgroundColor.CGColor), 0.5, 0.001),
+          "the chosen tint is applied above the lens");
     legacy.frame = CGRectMake(0, 0, 460, 40);
     [legacy layoutIfNeeded];
     verifyStripeRefraction(legacy, NO);
@@ -861,12 +887,22 @@ int main(void) { @autoreleasepool {
     check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release mesh backing for solid mode");
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];
-    check([legacy.materialStatus isEqual:@"mesh"], "rebuild the legacy mesh after accessibility mode clears");
+    check([legacy.materialStatus isEqual:@"meshConfigured"], "rebuild the legacy mesh after accessibility mode clears");
     island.glowBorder = YES;
     island.glowBacklight = YES;
     [island layoutIfNeeded];
     check([[island valueForKey:@"glowBorderView"] alpha] == 0 && [[island valueForKey:@"backlightBreather"] layer].mask,
           "keep the coloured outline and the backlight out of the glass centre");
+    CALayer *haloMask = [[island valueForKey:@"backlightBreather"] layer].mask;
+    check(haloMask.actions[@"path"] == NSNull.null && haloMask.actions[@"position"] == NSNull.null &&
+          haloMask.actions[@"bounds"] == NSNull.null, "disable implicit motion on the halo cutout");
+    UILabel *glassLabel = [island valueForKey:@"appLabel"];
+    check(glassLabel.layer.shadowRadius == 3 && glassLabel.layer.shadowOpacity > 0.8 &&
+          !foreground.layer.shadowOpacity, "contrast is on the individual text layer");
+    [island beginFollowingShell];
+    check(glass.geometryTransition, "the production resize entry suspends the legacy mesh");
+    [island stopAnimations];
+    check(!glass.geometryTransition, "interrupting a resize restores the material");
     island.outlineOnly = YES;
     check(glass.hidden && occluder.hidden, "calibration shows only the outline in glass mode");
     island.nativeIslandFrame = CGRectZero;
@@ -883,7 +919,7 @@ int main(void) { @autoreleasepool {
           "thermal pressure leaves thin glass without live sampling");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"mesh"], "the lens returns when thermal pressure clears");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"meshConfigured"], "the lens returns when thermal pressure clears");
     island.liquidGlass = NO;
     check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
           [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");

@@ -27,7 +27,7 @@ int main(int argc, char **argv) { @autoreleasepool {
           "load classic defaults and preserve the saved random selection");
 
     NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
-                             @"notifApps":@[@"example.chat"]};
+                             @"glassTintPercent":@38, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
     check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
     [prefs reload];
     UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
@@ -35,12 +35,15 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller attachToContainerView:root];
     check([[controller valueForKey:@"island"] liquidGlass], "apply the selected island theme");
     check([[controller valueForKey:@"island"] backlightRadius] == 44, "apply the persisted halo size to the live island");
+    IKGlassSurface *islandGlass = [[controller valueForKey:@"island"] glassSurface];
+    check(islandGlass.tintPercent == 38 && islandGlass.refractionWidth == 9.5, "apply the stored tint and refraction width to the active material");
     controller.orientation = UIInterfaceOrientationLandscapeRight;
     NSUInteger token = [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender"
                                                     message:@"Message" avatar:[UIImage new]];
     IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
     IKFlyByItem *item = [[stage valueForKey:@"items"] firstObject];
     check(item.live && item.token == token && item.style == IKFlyStyleEcho, "launch the requested sound waves");
+    check([[item valueForKey:@"glassSurface"] tintPercent] == 38, "the banner inherits the selected tint");
     check(stage.liquidGlass && fabs(stage.alpha - 0.35) < 0.001 && !stage.userInteractionEnabled,
           "apply the stage opacity and material while passing touches through");
 

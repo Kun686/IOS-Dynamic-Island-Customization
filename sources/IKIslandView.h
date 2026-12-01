@@ -26,6 +26,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 黑色胶囊。覆盖模式下盖在开孔上，内容只放在开孔两侧和下方
 @interface IKIslandView : UIView
 @property (nonatomic) BOOL liquidGlass;
+@property (nonatomic, readonly, strong) IKGlassSurface *glassSurface; // 经典主题下为 nil
 // 原生岛在父视图坐标系中的占位。玻璃覆盖原生岛时遮住系统自己的封面和音柱。
 @property (nonatomic) CGRect nativeIslandFrame;
 @property (nonatomic) IKState state;
@@ -152,6 +153,7 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
 // 舞台带一层左右渐变的遮罩，所以每一条靠近两侧边缘时是渐渐透明的。舞台不接收触摸，不挡游戏和视频的操作
 @interface IKFlyByStage : UIView
 @property (nonatomic) BOOL liquidGlass;
+@property (nonatomic) CGFloat glassTintPercent;
 // 之后新来的横幅用哪种动画（默认 IKFlyStylePlain）。已经在飞的和排队的不变
 @property (nonatomic) IKFlyStyle style;
 // 按屏幕方向摆好舞台。container 没有跟着屏幕转（宽 < 高）时舞台自己转 90°，里面的坐标按横屏算

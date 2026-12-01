@@ -385,6 +385,7 @@ struct NotifyView: View {
                     SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
                               range: 0...100, step: 5, unit: "%")
                     IKFlyPreview(style: store.s.landscapeFlyStyle, opacity: store.s.landscapeFlyOpacity, liquidGlass: store.s.liquidGlass,
+                                 glassTintPercent: store.s.glassTintPercent,
                                  titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
                                  messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
                         .frame(height: 62)
@@ -1152,6 +1153,13 @@ struct AppearanceView: View {
                     Text("液态玻璃").tag(true)
                 }
                 .pickerStyle(.segmented)
+                if store.s.liquidGlass {
+                    GlassOpticsPreview(tint: store.s.glassTintPercent, band: store.s.glassRefractionWidth)
+                    SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
+                    if #unavailable(iOS 26.0) {
+                        SliderRow(title: "折射边带", value: $store.s.glassRefractionWidth, range: 2...10, step: 0.5, format: "%.1f", unit: " pt")
+                    }
+                }
             }
             glowSection
             transitionSection
@@ -1219,7 +1227,8 @@ struct AppearanceView: View {
     private var transitionSection: some View {
         Section {
             TransitionStage(style: store.s.transitionStyle, trigger: demoTick, accent: Color(hex: store.s.accent),
-                            liquidGlass: store.s.liquidGlass)
+                            liquidGlass: store.s.liquidGlass, glassTintPercent: store.s.glassTintPercent,
+                            glassRefractionWidth: store.s.glassRefractionWidth)
                 .ikStageRow()
             ForEach(styles.indices, id: \.self) { i in
                 let item = styles[i]
@@ -1404,6 +1413,7 @@ struct IKFlyPreview: UIViewRepresentable {
     var style: Int
     var opacity: Double
     var liquidGlass: Bool
+    var glassTintPercent: Double
     var titleColor: UIColor
     var messageColor: UIColor
 
@@ -1459,6 +1469,7 @@ struct IKFlyPreview: UIViewRepresentable {
     func updateUIView(_ view: Host, context: Context) {
         view.stage.alpha = CGFloat(opacity / 100)
         view.stage.liquidGlass = liquidGlass
+        view.stage.glassTintPercent = glassTintPercent
         let changed = view.style != style || view.titleColor != titleColor || view.messageColor != messageColor
         view.style = style
         view.titleColor = titleColor
@@ -1470,11 +1481,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "玻璃主题在 iOS 26 调用系统透明玻璃，在较早系统按胶囊轮廓折射边缘，保留中央背景",
-        "呼吸背光默认范围增至 32 pt，可在外观与动画中调节",
-        "通知自带编码头像时可直接显示，代理取图诊断会标明是否收到发送者图片字段",
+        "玻璃主题可对照原背景并调整底色深浅，兼容模式的折射边带可调",
+        "加强玻璃文字阴影，横屏飞行横幅使用静态玻璃",
+        "新增通知头像取证信息。微信和抖音仅提供系统图片代理时，好友头像仍在排查",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.19", "使用轮廓网格折射，呼吸背光范围可调至 16–48 pt"),
         ("0.7.18", "加入液态玻璃主题、横屏声波和横幅不透明度调节"),
         ("0.7.17", "加入彗星、纸飞机和跳跳动画，播放器插件支持启动保护"),
         ("0.7.15", "横屏时消息飞过屏幕：所有横幅同速、三行排队；先到的横幅也能补图；关开关或转屏时收掉"),

@@ -13,6 +13,7 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <errno.h>
+#import <os/log.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -417,6 +418,42 @@ static NSString *IKErrorSymbol(id value) {
     return [value rangeOfCharacterFromSet:invalid].location == NSNotFound ? value : nil;
 }
 
+static NSString *IKPayloadSizeBand(NSUInteger n) {
+    if (!n) return @"0";
+    if (n <= 8) return @"1-8";
+    if (n <= 32) return @"9-32";
+    if (n <= 128) return @"33-128";
+    if (n <= 512) return @"129-512";
+    return @"513+";
+}
+
+static NSString *IKPayloadFieldShape(id value) {
+    if ([value isKindOfClass:NSString.class]) return [@"str/" stringByAppendingString:IKPayloadSizeBand([value length])];
+    if ([value isKindOfClass:NSData.class]) return [@"data/" stringByAppendingString:IKPayloadSizeBand([value length])];
+    if ([value isKindOfClass:NSDictionary.class]) return [@"dict/" stringByAppendingString:IKPayloadSizeBand([value count])];
+    if ([value isKindOfClass:NSArray.class]) return [@"array/" stringByAppendingString:IKPayloadSizeBand([value count])];
+    if ([value isKindOfClass:NSNumber.class]) return @"number";
+    return value == NSNull.null ? @"null" : @"object";
+}
+
+static NSString *IKContextFieldSummary(id info) {
+    if (![info isKindOfClass:NSDictionary.class]) return @"-";
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:20];
+    NSComparator compare = ^NSComparisonResult(id a, id b) { return [a compare:b options:NSLiteralSearch]; };
+    for (id key in info) {
+        NSString *name = IKErrorSymbol(key);
+        if (!name || (keys.count == 20 && compare(name, keys.lastObject) != NSOrderedAscending)) continue;
+        NSUInteger index = [keys indexOfObject:name inSortedRange:NSMakeRange(0, keys.count)
+                                      options:NSBinarySearchingInsertionIndex usingComparator:compare];
+        if (keys.count == 20) [keys removeLastObject];
+        [keys insertObject:name atIndex:index];
+    }
+    NSMutableArray<NSString *> *fields = [NSMutableArray arrayWithCapacity:keys.count];
+    for (NSString *key in keys)
+        [fields addObject:[NSString stringWithFormat:@"%@:%@", key, IKPayloadFieldShape(info[key])]];
+    return [NSString stringWithFormat:@"[%@]", [fields componentsJoinedByString:@","]];
+}
+
 static NSString *IKImageErrorChain(NSError *error) {
     NSMutableArray<NSString *> *levels = [NSMutableArray array];
     for (NSUInteger level = 0; level < 3 && [error isKindOfClass:NSError.class]; level++) {
@@ -612,7 +649,7 @@ static id IKReadProxyFromAdvertisedService(id proxy, NSArray<NSURLQueryItem *> *
     return image;
 }
 
-static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *senderKey, void (^reply)(UIImage *, NSString *)) {
+static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *senderKey, NSUInteger trace, void (^reply)(UIImage *, NSString *)) {
     UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
     if (local) { reply(local, @"local"); return; }
     if (!suppliedImage && ![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return;
@@ -620,7 +657,7 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
     @try {
         if (!proxy) proxy = [INImage imageWithURL:url];
     } @catch (__unused NSException *e) {}
-    if (!proxy) { IKNotifLog(@"头像阶段 create=unavailable"); return; }
+    if (!proxy) { IKNotifLog(@"头像阶段 create=unavailable trace=%lu", (unsigned long)trace); return; }
     IKLogINImageMethodsOnce(proxy);
     __block BOOL delivered = NO;
     __block BOOL timedOut = NO;
@@ -633,7 +670,7 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
             if (image) {
                 delivered = YES;
                 reply(image, timedOut ? [stage stringByAppendingString:@".late"] : stage);
-            } else IKNotifLog(@"头像阶段 %@=empty", stage);
+            } else IKNotifLog(@"头像阶段 %@=empty trace=%lu", stage, (unsigned long)trace);
         });
     };
     IKFetchIntentsImage(proxy, ^(UIImage *image) { finish(image, @"publicFetch"); });
@@ -641,18 +678,23 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC*150), dispatch_get_main_queue(), ^{
         if (delivered) return;
         SEL resolve = NSSelectorFromString(@"_proxiedImageWithError:");
-        if (!IKCanResolveProxy(proxy, resolve)) { proxyDone = YES; IKNotifLog(@"头像阶段 resolve=unavailable"); return; }
+        if (!IKCanResolveProxy(proxy, resolve)) {
+            proxyDone = YES;
+            IKNotifLog(@"头像阶段 resolve=unavailable trace=%lu", (unsigned long)trace);
+            return;
+        }
         // The main queue owns the two real outstanding service calls. A UI timeout cannot release one.
-        typedef void (^ResultHandler)(id, UIImage *, NSError *, BOOL, BOOL);
+        typedef void (^ResultHandler)(id, UIImage *, NSError *, BOOL, BOOL, NSUInteger);
         static NSMutableDictionary<id<NSCopying>,ResultHandler> *pending;
         if (!pending) pending = [NSMutableDictionary dictionary];
         id<NSCopying> key = senderKey && url ? (id)@[senderKey,url] : (id)NSUUID.UUID;
-        ResultHandler replyToLatest = ^(id result, UIImage *concrete, NSError *error, BOOL sameProxy, BOOL usedService) {
+        ResultHandler replyToLatest = ^(id result, UIImage *concrete, NSError *error, BOOL sameProxy, BOOL usedService, NSUInteger lookupTrace) {
+            if (lookupTrace != trace)
+                IKNotifLog(@"头像阶段 resolve=shared trace=%lu sourceTrace=%lu", (unsigned long)trace, (unsigned long)lookupTrace);
             if (delivered) return;
             if (error || !result || sameProxy) {
                 proxyDone = YES;
-                if (error) IKNotifLog(@"头像阶段 resolve=error %@", IKImageErrorChain(error));
-                else IKNotifLog(@"头像阶段 resolve=%@", sameProxy ? @"sameProxy" : @"empty");
+                if (!error) IKNotifLog(@"头像阶段 resolve=%@ trace=%lu", sameProxy ? @"sameProxy" : @"empty", (unsigned long)lookupTrace);
             } else if (concrete) {
                 finish(concrete, usedService ? @"serviceData" : @"resolvedData");
             } else {
@@ -660,10 +702,10 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
             }
         };
         IKAvatarAdmission admission = IKAwaitAvatar(pending,key,replyToLatest);
-        if (admission == IKAvatarJoined) { IKNotifLog(@"头像阶段 resolve=joined"); return; }
+        if (admission == IKAvatarJoined) { IKNotifLog(@"头像阶段 resolve=joined trace=%lu", (unsigned long)trace); return; }
         if (admission == IKAvatarBusy) {
             proxyDone = YES;
-            IKNotifLog(@"头像阶段 resolve=busy publicOnly=1");
+            IKNotifLog(@"头像阶段 resolve=busy publicOnly=1 trace=%lu", (unsigned long)trace);
             return;
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
@@ -698,18 +740,19 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
             }
             BOOL sameProxy = result == proxy;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (serviceStatus) IKNotifLog(@"头像阶段 serviceResolve=%@ defaultCode=%ld", serviceStatus,
-                                              (long)INIntentErrorImageStorageFailed);
+                if (error) IKNotifLog(@"头像阶段 resolve=error %@ trace=%lu", IKImageErrorChain(error), (unsigned long)trace);
+                if (serviceStatus) IKNotifLog(@"头像阶段 serviceResolve=%@ defaultCode=%ld trace=%lu", serviceStatus,
+                                              (long)INIntentErrorImageStorageFailed, (unsigned long)trace);
                 ResultHandler handler = pending[key];
                 [pending removeObjectForKey:key];
-                if (handler) handler(result,concrete,error,sameProxy,usedService);
+                if (handler) handler(result,concrete,error,sameProxy,usedService,trace);
             });
         });
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (!delivered && (!publicDone || !proxyDone)) {
             timedOut = YES;
-            IKNotifLog(@"头像阶段 timeout=5s waitingPublic=%d waitingProxy=%d", !publicDone, !proxyDone);
+            IKNotifLog(@"头像阶段 timeout=5s waitingPublic=%d waitingProxy=%d trace=%lu", !publicDone, !proxyDone, (unsigned long)trace);
         }
     });
 }
@@ -1314,13 +1357,21 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 attachmentRequest = remoteURL != nil;
             }
             if (remoteURL || original) {
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@", bundleID, original != nil,
+                id contextInfo = IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo");
+                // The main queue assigns this per-process sequence. It identifies the lookup, not a person or message.
+                static NSUInteger sequence;
+                NSUInteger trace = ++sequence;
+                const char *appKind = [bundleID isEqual:@"com.tencent.xin"] ? "wechat" :
+                    ([bundleID.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? "douyin" : "other");
+                os_log(OS_LOG_DEFAULT, "IKAvatar request=%{public}lu app=%{public}s", (unsigned long)trace, appKind);
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
                            IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender",
-                           [IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo") isKindOfClass:NSDictionary.class],
+                           [contextInfo isKindOfClass:NSDictionary.class],
                            [IKPayloadField(content, @"userInfo") isKindOfClass:NSDictionary.class],
-                           [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class], senderField ?: @"none");
-                IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey,
+                           [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class], senderField ?: @"none",
+                           (unsigned long)trace, IKContextFieldSummary(contextInfo));
+                IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey, trace,
                                            attachmentRequest ? showAttachment : showSender);
             }
         }

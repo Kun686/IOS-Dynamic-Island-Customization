@@ -16,7 +16,11 @@ NS_ASSUME_NONNULL_BEGIN
 // 材质放在文字和控件的下方。状态只描述所选的渲染路径。
 FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @interface IKGlassSurface : UIView
+- (instancetype)initWithFrame:(CGRect)frame staticMaterial:(BOOL)staticMaterial;
 @property (nonatomic) CGFloat cornerLimit;
+@property (nonatomic) CGFloat tintPercent;
+@property (nonatomic) CGFloat refractionWidth;
+@property (nonatomic) BOOL geometryTransition;
 @property (nonatomic, readonly, nullable) NSString *materialStatus;
 - (void)stopGeometryAnimations;
 @end

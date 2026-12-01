@@ -34,6 +34,8 @@ struct Settings {
     var landscapeFlyStyle = 1  // 0 简洁 / 1 彗星 / 2 纸飞机 / 3 跳跳 / 4 每条随机 / 5 声波
     var landscapeFlyOpacity = 100.0
     var liquidGlass = false
+    var glassTintPercent = 12.0
+    var glassRefractionWidth = 6.0
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
     var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
@@ -72,10 +74,14 @@ struct Settings {
         landscapeFly = d["landscapeFly"] as? Bool ?? landscapeFly
         landscapeFlyStyle = d["landscapeFlyStyle"] as? Int ?? landscapeFlyStyle
         if !(0...5).contains(landscapeFlyStyle) { landscapeFlyStyle = 1 }
-        if let opacity = d["landscapeFlyOpacity"] as? Double, opacity.isFinite {
-            landscapeFlyOpacity = min(100, max(0, opacity))
+        func bounded(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+            guard let value = d[key] as? Double, value.isFinite else { return fallback }
+            return min(range.upperBound, max(range.lowerBound, value))
         }
+        landscapeFlyOpacity = bounded("landscapeFlyOpacity", 100, 0...100)
         liquidGlass = d["liquidGlass"] as? Bool ?? false
+        glassTintPercent = bounded("glassTintPercent", 12, 0...60)
+        glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...10)
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
@@ -84,9 +90,7 @@ struct Settings {
         hostLyricsEpoch = d["hostLyricsEpoch"] as? Int ?? hostLyricsEpoch
         glowBorder = d["glowBorder"] as? Bool ?? glowBorder
         glowBacklight = d["glowBacklight"] as? Bool ?? glowBacklight
-        if let radius = d["backlightRadius"] as? Double, radius.isFinite {
-            backlightRadius = min(48, max(16, radius))
-        }
+        backlightRadius = bounded("backlightRadius", 32, 16...48)
         if let preset = d["glowPreset"] as? Int, IKGlowPreset.all.indices.contains(preset) { glowPreset = preset }
         glowSeconds = max(2, min(12, d["glowSeconds"] as? Double ?? glowSeconds))
         notifDefaultsApplied = d["notifDefaultsApplied"] as? Bool ?? notifDefaultsApplied
@@ -133,6 +137,7 @@ struct Settings {
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
+            "glassTintPercent": glassTintPercent, "glassRefractionWidth": glassRefractionWidth,
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
             "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,
             "fitSystemIsland": fitSystemIsland,

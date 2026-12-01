@@ -155,18 +155,21 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.landscapeFly   = b(@"landscapeFly", YES);
     NSInteger flyStyle = [d[@"landscapeFlyStyle"] isKindOfClass:NSNumber.class] ? [d[@"landscapeFlyStyle"] integerValue] : 1;
     self.landscapeFlyStyle = flyStyle >= 0 && flyStyle <= 5 ? flyStyle : 1;
-    NSNumber *opacity = d[@"landscapeFlyOpacity"];
-    self.landscapeFlyOpacity = [opacity isKindOfClass:NSNumber.class] && isfinite(opacity.doubleValue)
-        ? clamp(opacity.doubleValue, 0, 100) : 100;
+    double (^bounded)(NSString *, double, double, double) = ^double(NSString *key, double fallback, double lo, double hi) {
+        NSNumber *value = d[key];
+        return [value isKindOfClass:NSNumber.class] && isfinite(value.doubleValue)
+            ? clamp(value.doubleValue, lo, hi) : fallback;
+    };
+    self.landscapeFlyOpacity = bounded(@"landscapeFlyOpacity", 100, 0, 100);
     self.liquidGlass = [d[@"liquidGlass"] isKindOfClass:NSNumber.class] && [d[@"liquidGlass"] boolValue];
+    self.glassTintPercent = bounded(@"glassTintPercent", 12, 0, 60);
+    self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 10);
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);
     self.glowBorder     = b(@"glowBorder", NO);
     self.glowBacklight  = b(@"glowBacklight", NO);
-    NSNumber *radius = d[@"backlightRadius"];
-    self.backlightRadius = [radius isKindOfClass:NSNumber.class] && isfinite(radius.doubleValue)
-        ? clamp(radius.doubleValue, 16, 48) : 32;
+    self.backlightRadius = bounded(@"backlightRadius", 32, 16, 48);
     NSInteger preset = (NSInteger)n(@"glowPreset", 0);
     self.glowPreset     = preset >= 0 && preset <= 5 ? preset : 0;
     self.glowSeconds    = clamp(n(@"glowSeconds", 5), 2, 12);

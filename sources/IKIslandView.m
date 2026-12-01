@@ -1,6 +1,13 @@
 #import "IKCoverLayout.h"
 #import "IKIslandView.h"
 
+static void IKGlassTextShadow(UILabel *label, BOOL glass) {
+    label.layer.shadowColor = UIColor.blackColor.CGColor;
+    label.layer.shadowOpacity = glass ? 0.85 : 0;
+    label.layer.shadowRadius = 3;
+    label.layer.shadowOffset = CGSizeMake(0, 0.75);
+}
+
 #pragma mark - 封面
 
 @interface IKCoverView ()
@@ -336,6 +343,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     if (animate && self.text.length) {
         UILabel *ghost = [UILabel new];
         ghost.font = self.font;
+        IKGlassTextShadow(ghost, self.baseLabel.layer.shadowOpacity > 0);
         ghost.text = self.text;
         ghost.lineBreakMode = self.baseLabel.lineBreakMode;
         ghost.textColor = self.highlightColor ?: self.textColor;
@@ -1087,6 +1095,7 @@ static const NSUInteger IKCasterCount = 3;
         if (!mask) {
             mask = [CAShapeLayer layer];
             mask.fillRule = kCAFillRuleEvenOdd;
+            mask.actions = @{@"path":NSNull.null, @"bounds":NSNull.null, @"position":NSNull.null};
             self.backlightBreather.layer.mask = mask;
         }
         mask.frame = self.backlightBreather.bounds;
@@ -1219,6 +1228,7 @@ static const NSUInteger IKCasterCount = 3;
         self.nativeCover.layer.cornerCurve = kCACornerCurveContinuous;
         [self insertSubview:self.nativeCover atIndex:0];
         self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
+        self.glassSurface.geometryTransition = self.resizingShell;
         [self insertSubview:self.glassSurface aboveSubview:self.nativeCover];
     } else {
         [self.glassSurface removeFromSuperview];
@@ -1228,9 +1238,10 @@ static const NSUInteger IKCasterCount = 3;
     }
     for (UILabel *label in @[self.appLabel, self.recordLabel, self.row1.baseLabel, self.row1.topLabel,
                               self.row2.baseLabel, self.row2.topLabel]) {
-        label.shadowColor = glass ? [UIColor colorWithWhite:0 alpha:0.68] : nil;
-        label.shadowOffset = CGSizeMake(0, 1);
+        IKGlassTextShadow(label, glass);
     }
+    IKGlassTextShadow(self.row1.ghost, glass);
+    IKGlassTextShadow(self.row2.ghost, glass);
     self.ring.layer.borderWidth = self.ringTrack.layer.borderWidth = glass ? 1 : 2;
     self.wedgeSize = CGSizeZero;
     self.contentAlpha = _contentAlpha;
@@ -1596,6 +1607,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 - (void)beginFollowingShell {
     if (self.resizingShell) return;
     self.resizingShell = YES;
+    self.glassSurface.geometryTransition = YES;
     self.drawnSize = (self.layer.presentationLayer ?: self.layer).bounds.size;
     self.drawnFit = self.drawnSize;
     self.sizeLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
@@ -1605,6 +1617,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 
 - (void)endFollowingShell {
     self.resizingShell = NO;
+    self.glassSurface.geometryTransition = NO;
     [self.sizeLink invalidate];
     self.sizeLink = nil;
     [UIView performWithoutAnimation:^{ [self layoutContentForSize:self.bounds.size]; }];
@@ -1896,10 +1909,14 @@ static CGImageRef IKFlySparkImage(void) {
 // 清理总会晚一点（留了 0.2 秒，主线程忙时更晚），这段时间里横幅已经在屏幕外，再给它补图没有意义（审查 #300）
 - (BOOL)isLive { return self.pending || (self.superview != nil && CACurrentMediaTime() < self.endsAt); }
 
-- (void)applyGlass:(BOOL)glass {
-    if (glass == (self.glassSurface != nil)) return;
+- (void)applyGlass:(BOOL)glass tintPercent:(CGFloat)tint {
+    if (glass == (self.glassSurface != nil)) {
+        self.glassSurface.tintPercent = tint;
+        return;
+    }
     if (glass) {
-        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
+        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds staticMaterial:YES];
+        self.glassSurface.tintPercent = tint;
         self.glassSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self insertSubview:self.glassSurface atIndex:0];
     } else {
@@ -1909,8 +1926,7 @@ static CGImageRef IKFlySparkImage(void) {
     self.backgroundColor = glass ? UIColor.clearColor : [UIColor colorWithWhite:0 alpha:0.78];
     self.layer.borderWidth = glass ? 0 : 0.5;
     for (UILabel *label in @[self.titleLabel, self.messageLabel]) {
-        label.shadowColor = glass ? UIColor.blackColor : nil;
-        label.shadowOffset = CGSizeMake(0, 1);
+        IKGlassTextShadow(label, glass);
     }
 }
 
@@ -2194,6 +2210,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
         _items = [NSMutableArray array];
         _waiting = [NSMutableArray array];
         _previousRandomIndex = NSNotFound;
+        _glassTintPercent = 12;
         // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
         _edgeMask = [CAGradientLayer layer];
         _edgeMask.startPoint = CGPointMake(0, 0.5);
@@ -2214,7 +2231,13 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 - (void)setLiquidGlass:(BOOL)glass {
     if (_liquidGlass == glass) return;
     _liquidGlass = glass;
-    for (IKFlyByItem *item in self.items) [item applyGlass:glass];
+    for (IKFlyByItem *item in self.items) [item applyGlass:glass tintPercent:self.glassTintPercent];
+}
+
+- (void)setGlassTintPercent:(CGFloat)tint {
+    if (_glassTintPercent == tint) return;
+    _glassTintPercent = tint;
+    for (IKFlyByItem *item in self.items) item.glassSurface.tintPercent = tint;
 }
 
 - (IKFlyStyle)nextItemStyle {
@@ -2272,7 +2295,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     item.endsAt = now + duration;
     // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
     item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
-    [item applyGlass:self.liquidGlass];
+    [item applyGlass:self.liquidGlass tintPercent:self.glassTintPercent];
     [self addSubview:item];
     [self.items addObject:item];
     CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
