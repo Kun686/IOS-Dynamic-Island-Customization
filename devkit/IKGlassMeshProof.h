@@ -1,4 +1,4 @@
-// Test the texture coordinates actually installed on the shipping backdrop layer.
+// Test the texture coordinates actually installed on the shipping deformation layer.
 // The optional PNG is a CPU rasterization of that mesh over a known stripe pattern.
 #import "IKGlassMesh.h"
 
@@ -12,7 +12,7 @@ static uint32_t stripePixel(CGFloat x, CGFloat y) {
 static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     UIView *lens = [glass valueForKey:@"lens"];
     id<IKGlassMesh> mesh = [lens.layer valueForKey:@"meshTransform"];
-    check([glass.materialStatus isEqual:@"meshConfigured"] && mesh.faceCount > 0, "install the legacy compositor mesh");
+    check([glass.materialStatus isEqual:@"sampledMesh"] && mesh.faceCount > 0, "install the legacy compositor mesh");
     CGRect frame = lens.frame, rect = glass.bounds;
     CGFloat band = MIN(glass.refractionWidth, MIN(rect.size.height, rect.size.width) / 4);
     const int scale = 3, margin = 24;

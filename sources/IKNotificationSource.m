@@ -918,13 +918,77 @@ static UIImage *IKInlineSenderPortrait(id payload, INImage **original, NSString 
     return nil;
 }
 
+static UIImage *IKEnvelopePortrait(NSString *app, id info, INImage **original, NSString **fieldShape) {
+    UIImage *image = nil;
+    if (![info isKindOfClass:NSDictionary.class]) return nil;
+    if ([app isEqual:@"com.ss.iphone.ugc.aweme"]) {
+        id avatar = info[@"apns_avatar_arg"];
+        if (![avatar isKindOfClass:NSDictionary.class]) return nil;
+        image = IKInlineSenderPortrait(@{@"sender":avatar}, original, fieldShape);
+        if (image) return image;
+        // Accept a data URI inside the dedicated portrait envelope. Ordinary
+        // links and identifiers are metadata, even when they look like paths.
+        id uri = avatar[@"url"];
+        if ([uri isKindOfClass:NSString.class] && [uri hasPrefix:@"data:image/"]) {
+            image = IKDeliveredAttachmentImage(IKInlinePortraitBytes(uri, @"avatar"));
+            if (image && fieldShape) *fieldShape = @"encodedData";
+        }
+        return image;
+    }
+    if ([app isEqual:@"com.tencent.xin"]) {
+        for (NSString *key in @[@"cgcontent", @"cbd"]) {
+            id envelope = info[key];
+            if (![envelope isKindOfClass:NSDictionary.class]) continue;
+            image = IKInlineSenderPortrait(envelope, original, fieldShape);
+            if (image) return image;
+        }
+    }
+    return nil;
+}
+
 static UIImage *IKDeliveredSenderPortrait(id bulletin, INImage **original, NSString **fieldShape) {
     id context = IKPayloadField(bulletin, @"context");
-    return IKInlineSenderPortrait(IKPayloadField(bulletin, @"communicationContext"), original, fieldShape)
-        ?: IKInlineSenderPortrait(IKPayloadField(context, @"userInfo"), original, fieldShape)
-        ?: IKInlineSenderPortrait(IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo"), original, fieldShape)
-        ?: IKInlineSenderPortrait(IKPayloadField(bulletin, @"userInfo"), original, fieldShape)
+    id info = IKPayloadField(context, @"userInfo");
+    id contentInfo = IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo");
+    id bulletinInfo = IKPayloadField(bulletin, @"userInfo");
+    UIImage *image = IKInlineSenderPortrait(IKPayloadField(bulletin, @"communicationContext"), original, fieldShape)
+        ?: IKInlineSenderPortrait(info, original, fieldShape)
+        ?: IKInlineSenderPortrait(contentInfo, original, fieldShape)
+        ?: IKInlineSenderPortrait(bulletinInfo, original, fieldShape)
         ?: IKInlineSenderPortrait(context, original, fieldShape);
+    if (image) return image;
+    NSString *app = IKString(bulletin, @"sectionID").lowercaseString;
+    return IKEnvelopePortrait(app, info, original, fieldShape)
+        ?: IKEnvelopePortrait(app, contentInfo, original, fieldShape)
+        ?: IKEnvelopePortrait(app, bulletinInfo, original, fieldShape);
+}
+
+// For the three known sub-dictionaries, identify image/data/link fields
+// without logging unknown keys (which can themselves be user identifiers).
+static NSString *IKPortraitEnvelopeSummary(NSString *app, id info) {
+    if (![info isKindOfClass:NSDictionary.class]) return @"-";
+    NSArray *envelopes = [app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? @[@"apns_avatar_arg"] :
+        ([app isEqual:@"com.tencent.xin"] ? @[@"cgcontent", @"cbd"] : @[]);
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *key in envelopes) {
+        NSDictionary *item = info[key];
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSMutableArray *fields = [NSMutableArray array];
+        for (NSString *field in @[@"avatar", @"avatarData", @"avatar_url", @"data", @"image", @"imageData",
+                                  @"sender", @"senderAvatar", @"senderImage", @"senderImageData", @"uri", @"url", @"url_list"]) {
+            id value = item[field];
+            if (!value) continue;
+            NSString *kind = IKPayloadFieldShape(value);
+            if ([value isKindOfClass:NSString.class]) {
+                if ([value hasPrefix:@"https://"]) kind = @"https";
+                else if ([value hasPrefix:@"data:image/"]) kind = @"inlineImage";
+            }
+            [fields addObject:[NSString stringWithFormat:@"%@=%@", field, kind]];
+        }
+        [result addObject:[NSString stringWithFormat:@"%@{%@;other=%lu}", key, [fields componentsJoinedByString:@","],
+                           (unsigned long)(item.count - fields.count)]];
+    }
+    return result.count ? [result componentsJoinedByString:@","] : @"-";
 }
 
 static NSURL *IKRemoteImageURLFromValue(id value, NSInteger depth) {
@@ -1413,13 +1477,13 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     ([bundleID.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? "douyin" : "other");
                 NSString *marker = [NSString stringWithFormat:@"IKAvatar request=%lu app=%s", (unsigned long)trace, appKind];
                 IKAvatarSystemLog(marker);
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@", bundleID, original != nil,
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@ portraitFields=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
                            IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender",
                            [contextInfo isKindOfClass:NSDictionary.class],
                            [IKPayloadField(content, @"userInfo") isKindOfClass:NSDictionary.class],
                            [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class], senderField ?: @"none",
-                           (unsigned long)trace, IKContextFieldSummary(contextInfo));
+                           (unsigned long)trace, IKContextFieldSummary(contextInfo), IKPortraitEnvelopeSummary(bundleID, contextInfo));
                 IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey, trace,
                                            attachmentRequest ? showAttachment : showSender);
             }

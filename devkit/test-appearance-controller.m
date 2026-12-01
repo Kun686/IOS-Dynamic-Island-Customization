@@ -22,7 +22,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *legacy = @{@"landscapeFlyStyle":@4, @"notifApps":@[@"example.chat"]};
     check([legacy writeToFile:IKPrefsPath atomically:YES], "prepare an old preference file");
     IKPrefs *prefs = IKPrefs.shared;
-    check(prefs.landscapeGlassTintPercent == 55 && prefs.glassTintPercent == 12, "default static banner is darker than the island");
+    check(prefs.landscapeGlassTintPercent == 55 && prefs.glassTintPercent == 3, "default static banner is darker than the island");
     check(prefs.backlightRadius == 32, "default radius for older settings");
     check(!prefs.liquidGlass && prefs.landscapeFlyOpacity == 100 && prefs.landscapeFlyStyle == 4,
           "load classic defaults and preserve the saved random selection");

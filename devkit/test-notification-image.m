@@ -578,7 +578,7 @@ int main(int argc, char **argv) { @autoreleasepool {
           "clearing the stage releases every record, including the latest one");
 
     NSDictionary *senderInfo = @{@"sender":@{@"avatar":bytes}, @"recipients":@[@{@"image":bytes}]};
-    FixtureBulletin *embedded = bulletin(nil, @{@"userInfo":senderInfo});
+    FixtureBulletin *embedded = bulletin(nil, @{@"userInfo":@{@"apns_avatar_arg":@{@"imageData":bytes}}});
     embedded.sectionID = @"com.ss.iphone.ugc.Aweme";
     NSUInteger count = presentations;
     [notifications handleBulletin:embedded feed:1 fresh:YES];
@@ -609,6 +609,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(!presentedAsSender, "a recipient portrait cannot stand in for the sender");
     UNMutableNotificationContent *message = [UNMutableNotificationContent new];
     message.userInfo = @{@"senderImage":dataURI};
+    check(IKDeliveredSenderPortrait(bulletin(message, nil), &directIntent, NULL).size.width == 160,
+          "preserve the generic UNNotificationContent sender field");
+    message.userInfo = @{@"cgcontent":@{@"senderImage":dataURI}};
     FixtureBulletin *withSender = bulletin(message, nil);
     withSender.bulletinID = empty.bulletinID;
     NSUInteger updates = acceptedUpdates;
@@ -617,7 +620,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(acceptedUpdates == updates + 1 && presentedAsSender && presentations == count + 2,
           "ignore recipient images and update the visible message once");
     [IKPrefs shared].wechatAutoAvatar = NO;
-    [notifications handleBulletin:bulletin(nil, @{@"userInfo":senderInfo}) feed:1 fresh:YES];
+    [notifications handleBulletin:bulletin(nil, @{@"userInfo":@{@"cbd":senderInfo}}) feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == count + 3; }, "present WeChat with automatic sender images disabled");
     check(!presentedAsSender, "the WeChat switch also covers inline sender images");
     [IKPrefs shared].wechatAutoAvatar = YES;
@@ -626,7 +629,15 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return presentations == count + 4 && presentedAsSender && presentedImage.size.width == 240; },
             "resolve an original SDK sender image delivered in context through IntentsUI");
 
-    NSDictionary *proxyFields = @{@"fixtureField":@"private fixture value", @"metadata":@{@"nestedPrivate":@1}};
+    FixtureBulletin *wrongApp = bulletin(nil, embedded.context);
+    check(!IKDeliveredSenderPortrait(wrongApp, &directIntent, NULL), "Douyin portrait envelope is scoped to its app");
+    FixtureBulletin *uriPortrait = bulletin(nil, @{@"userInfo":@{@"apns_avatar_arg":@{@"url":dataURI}}});
+    uriPortrait.sectionID = embedded.sectionID;
+    check(IKDeliveredSenderPortrait(uriPortrait, &directIntent, NULL).size.width == 160, "accept inline pixels in the portrait URL slot");
+    NSDictionary *linkOnly = @{@"url":@"https://example.test/private", @"recipients":@[@{@"avatar":bytes}]};
+    FixtureBulletin *noSender = bulletin(nil, @{@"userInfo":@{@"cbd":linkOnly}});
+    check(!IKDeliveredSenderPortrait(noSender, &directIntent, NULL), "ordinary URLs and recipients in a WeChat envelope cannot supply a portrait");
+    NSDictionary *proxyFields = @{@"fixtureField":@"private fixture value", @"cgcontent":linkOnly, @"metadata":@{@"nestedPrivate":@1}};
     FixtureBulletin *proxyOnly = bulletin(nil, @{@"userInfo":proxyFields});
     proxyOnly.communicationContext = @{@"contentURL":proxy};
     [notifications handleBulletin:proxyOnly feed:1 fresh:YES];
@@ -636,7 +647,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (NSString *line in [proxyLog componentsSeparatedByString:@"\n"]) {
         if ([line containsString:@"request=com.tencent.xin original=0 payload=- scheme=intents-remote-image-proxy"] &&
             [line containsString:@"contextInfo=1 contentInfo=0 bulletinInfo=0"] &&
-            [line containsString:@"contextFields=[fixtureField:str/9-32,metadata:dict/1-8]"]) loggedProxyFields = YES;
+            [line containsString:@"contextFields=[cgcontent:dict/1-8,fixtureField:str/9-32,metadata:dict/1-8]"] &&
+            [line containsString:@"portraitFields=cgcontent{url=https;other=1}"] &&
+            ![line containsString:@"example.test"]) loggedProxyFields = YES;
     }
     check(loggedProxyFields && ![proxyLog containsString:@"private fixture value"] && ![proxyLog containsString:@"nestedPrivate"],
           "record the field schema in the proxy-only device case without exposing values or nested keys");

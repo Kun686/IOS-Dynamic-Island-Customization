@@ -2,6 +2,7 @@
 #import "IKIslandView.h"
 
 static void IKGlassTextShadow(UILabel *label, BOOL glass) {
+    if (!label || label.layer.shadowOpacity == (glass ? 0.85f : 0)) return;
     label.layer.shadowColor = UIColor.blackColor.CGColor;
     label.layer.shadowOpacity = glass ? 0.85 : 0;
     label.layer.shadowRadius = 3;
@@ -247,6 +248,12 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @end
 
 @implementation IKLineView
+
+- (void)setNotificationShadow:(BOOL)enabled {
+    IKGlassTextShadow(self.baseLabel, enabled);
+    IKGlassTextShadow(self.topLabel, enabled);
+    IKGlassTextShadow(self.ghost, enabled);
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -889,6 +896,9 @@ static const NSUInteger IKCasterCount = 3;
     self.row2.textColor = c2;
     self.row2.highlightColor = h2;
     self.row2.truncates = truncates;
+    BOOL shadow = self.liquidGlass && self.textKind == IKTextKindNotif;
+    [self.row1 setNotificationShadow:shadow];
+    [self.row2 setNotificationShadow:shadow];
     self.appLabel.textColor = self.notifTitleColor ?: [UIColor colorWithWhite:1 alpha:0.66];
     self.ring.layer.borderColor = (self.ringColor ?: self.accent).CGColor;
 }
@@ -1230,18 +1240,16 @@ static const NSUInteger IKCasterCount = 3;
         self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
         self.glassSurface.geometryTransition = self.resizingShell;
         [self insertSubview:self.glassSurface aboveSubview:self.nativeCover];
+        if (_pressed) self.content.transform = CGAffineTransformIdentity;
     } else {
         [self.glassSurface removeFromSuperview];
         [self.nativeCover removeFromSuperview];
         self.glassSurface = nil;
         self.nativeCover = nil;
     }
-    for (UILabel *label in @[self.appLabel, self.recordLabel, self.row1.baseLabel, self.row1.topLabel,
-                              self.row2.baseLabel, self.row2.topLabel]) {
-        IKGlassTextShadow(label, glass);
-    }
-    IKGlassTextShadow(self.row1.ghost, glass);
-    IKGlassTextShadow(self.row2.ghost, glass);
+    IKGlassTextShadow(self.appLabel, glass);
+    IKGlassTextShadow(self.recordLabel, glass);
+    [self applyTextStyles];
     self.ring.layer.borderWidth = self.ringTrack.layer.borderWidth = glass ? 1 : 2;
     self.wedgeSize = CGSizeZero;
     self.contentAlpha = _contentAlpha;
@@ -1324,6 +1332,10 @@ static const NSUInteger IKCasterCount = 3;
 - (void)setPressed:(BOOL)pressed {
     if (_pressed == pressed) return;
     _pressed = pressed;
+    if (self.glassSurface) {
+        if (pressed) [self.glassSurface ripple];
+        return;
+    }
     UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
     if (pressed) {
         [UIView animateWithDuration:0.16 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:options animations:^{
@@ -1337,6 +1349,10 @@ static const NSUInteger IKCasterCount = 3;
 }
 
 - (void)playInteractionPulse {
+    if (self.glassSurface) {
+        [self.glassSurface ripple];
+        return;
+    }
     CAKeyframeAnimation *pulse = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
     pulse.values = @[@1, @0.975, @1];
     pulse.duration = 0.28;

@@ -24,7 +24,16 @@
 // The flat middle needs just one span. Reserve the vertices for the curved ends
 // and the steep outer part of the lens profile.
 static const CGFloat IKBandDepth[] = {0, 0.10, 0.25, 0.50, 0.75, 1};
-static const CGFloat IKBandOffset[] = {1, 0.867, 0.4, 0.0625, 0.0025, 0};
+
+// Snell's law on the slope of a rounded (quartic) rim. Bound the grazing
+// displacement to the band width; the centre faces the viewer head-on.
+static CGFloat IKRefractedOffset(CGFloat t) {
+    CGFloat u = 1 - t, u3 = u * u * u;
+    CGFloat incidence = atan2(u3, pow(1 - u3 * u, 0.75));
+    CGFloat transmitted = asin(sin(incidence) / 1.333);
+    CGFloat thickness = 2.65 * (1 - t * t * (3 - 2 * t));
+    return MIN(1, thickness * tan(incidence - transmitted));
+}
 
 static std::vector<CGFloat> IKMeshAxis(CGFloat length, CGFloat radius, CGFloat band) {
     std::vector<CGFloat> axis;
@@ -51,7 +60,9 @@ static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat
     NSUInteger i = 1;
     while (i < 5 && t > IKBandDepth[i]) i++;
     CGFloat fraction = (t - IKBandDepth[i - 1]) / (IKBandDepth[i] - IKBandDepth[i - 1]);
-    CGFloat delta = band * (IKBandOffset[i - 1] + fraction * (IKBandOffset[i] - IKBandOffset[i - 1]));
+    static const CGFloat offsets[] = {1, IKRefractedOffset(0.1), IKRefractedOffset(0.25),
+                                      IKRefractedOffset(0.5), IKRefractedOffset(0.75), 0};
+    CGFloat delta = band * (offsets[i - 1] + fraction * (offsets[i] - offsets[i - 1]));
     CGFloat nx = length > 0 ? x / length : (qx > qy ? 1 : 0);
     CGFloat ny = length > 0 ? y / length : (qx > qy ? 0 : 1);
     // Convex water-drop profile: the rim shows a point toward the inside
@@ -93,11 +104,14 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 @end
 
 @implementation IKGlassSurface {
-    HUDBackdropView *_lens;
+    // Warp a surface containing an untransformed backdrop. A mesh directly
+    // on a backdrop can deform its geometry without warping the sampled pixels.
+    UIView *_lens;
     UIVisualEffectView *_native;
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
+    CAShapeLayer *_caustic;
     CGSize _meshSize;
     CGFloat _meshRadius;
     BOOL _staticMaterial;
@@ -117,7 +131,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         _cornerLimit = CGFLOAT_MAX;
         _meshRadius = -1;
         _staticMaterial = staticMaterial;
-        _tintPercent = staticMaterial ? 55 : 12;
+        _tintPercent = staticMaterial ? 55 : 3;
         _refractionWidth = 6;
         _tint = [UIView new];
         [self addSubview:_tint];
@@ -131,6 +145,11 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         _edge.layer.cornerCurve = kCACornerCurveContinuous;
         _edge.layer.borderColor = UIColor.blackColor.CGColor;
         _edge.layer.borderWidth = 0.75;
+        _caustic = [CAShapeLayer layer];
+        _caustic.fillColor = nil;
+        _caustic.strokeColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
+        _caustic.actions = @{@"path":NSNull.null, @"lineWidth":NSNull.null};
+        if (!staticMaterial) [_edge.layer addSublayer:_caustic];
         _highlight.maskView = _edge;
         [self addSubview:_highlight];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -189,10 +208,13 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         } else {
             Class backdrop = HUDBackdropView.layerClass;
             Class factory = NSClassFromString(@"CAMeshTransform");
-            if (backdrop != CALayer.class && [backdrop instancesRespondToSelector:@selector(setMeshTransform:)] &&
+            if (backdrop != CALayer.class && [CALayer instancesRespondToSelector:@selector(setMeshTransform:)] &&
                 [factory respondsToSelector:@selector(meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:)]) {
                 @try {
-                    _lens = [HUDBackdropView new];
+                    HUDBackdropView *sample = [HUDBackdropView new];
+                    sample.opaque = NO;
+                    sample.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    _lens = [UIView new];
                     _lens.opaque = NO;
                     _lens.backgroundColor = UIColor.clearColor;
                     _lens.layer.actions = @{@"meshTransform":NSNull.null};
@@ -200,7 +222,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                         [_lens.layer setInverseMeshed:NO];
                     CAFilter *saturation = [CAFilter filterWithName:kCAFilterColorSaturate];
                     [saturation setValue:@1.015 forKey:@"inputAmount"];
-                    if (saturation) _lens.layer.filters = @[saturation];
+                    if (saturation) sample.layer.filters = @[saturation];
+                    [_lens addSubview:sample];
                     [self insertSubview:_lens atIndex:0];
                 } @catch (__unused NSException *exception) { _lens = nil; }
             }
@@ -211,12 +234,12 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
     _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
-    if (self.geometryTransition) _lens.hidden = YES;
+    if (!live) [self.layer removeAnimationForKey:@"ik.glass.ripple"];
     [self setNeedsLayout];
 }
 
 - (void)setTintPercent:(CGFloat)tint {
-    tint = isfinite(tint) ? MIN(60, MAX(0, tint)) : (_staticMaterial ? 55 : 12);
+    tint = isfinite(tint) ? MIN(60, MAX(0, tint)) : (_staticMaterial ? 55 : 3);
     if (_tintPercent == tint) return;
     _tintPercent = tint;
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:tint / 100];
@@ -228,16 +251,13 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _refractionWidth = width;
     _meshSize = CGSizeZero;
     [self setNeedsLayout];
+    if (self.window && !self.geometryTransition) [self ripple];
 }
 
 - (void)setGeometryTransition:(BOOL)transition {
     if (_geometryTransition == transition) return;
     _geometryTransition = transition;
-    if (!_lens) return;
-    if (transition) {
-        [_lens.layer removeAnimationForKey:@"ik.glass.resume"];
-        _lens.hidden = YES;
-    }
+    if (transition) [self ripple];
     [self setNeedsLayout];
 }
 
@@ -262,15 +282,19 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         }
     }
 #endif
-    if (_lens && !self.geometryTransition && shortSide > 0 && (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
+    _lens.frame = rect;
+    // Normalized coordinates stretch with the spring. Rebuild once at rest,
+    // or immediately if this is the first layout or the slider has changed.
+    if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_meshSize, CGSizeZero)) &&
+        (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
         CGFloat band = MIN(self.refractionWidth, shortSide / 4);
-        _lens.frame = rect;
         @try {
             id mesh = IKMakeGlassMesh(NSClassFromString(@"CAMeshTransform"), rect.size, radius, band);
             if (mesh) {
                 [_lens.layer setMeshTransform:mesh];
                 _meshSize = rect.size;
                 _meshRadius = radius;
+                [self reportMaterial:@"sampledMesh"];
             }
         } @catch (__unused NSException *exception) {}
         if (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius) {
@@ -280,23 +304,36 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
             [self reportMaterial:@"unavailable"];
         }
     }
-    if (_lens && !self.geometryTransition && shortSide > 0) {
-        if (_lens.hidden) {
-            _lens.hidden = NO;
-            if (!UIAccessibilityIsReduceMotionEnabled()) {
-                CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-                fade.fromValue = @0;
-                fade.toValue = @1;
-                fade.duration = 0.15;
-                [_lens.layer addAnimation:fade forKey:@"ik.glass.resume"];
-            }
-        }
-        [self reportMaterial:@"meshConfigured"];
-    }
     _tint.frame = rect;
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
+    if (_lens && shortSide > 0) {
+        CGFloat band = MIN(self.refractionWidth, shortSide / 4);
+        CGFloat depth = band * 0.38;
+        _caustic.lineWidth = MAX(0.5, band * 0.14);
+        _caustic.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, depth, depth)
+                                                  cornerRadius:MAX(0, radius - depth)].CGPath;
+    } else {
+        _caustic.path = nil;
+    }
+}
+
+- (void)ripple {
+    if ((!_lens && !_native) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
+    // Approximate an incompressible drop in screen space. The impulse changes
+    // its aspect ratio, then a damped spring restores the equilibrium shape.
+    CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
+    CALayer *shown = self.layer.presentationLayer;
+    CATransform3D start = shown && [self.layer animationForKey:@"ik.glass.ripple"]
+        ? shown.transform : CATransform3DMakeScale(1.0 / 0.955, 0.955, 1);
+    spring.fromValue = [NSValue valueWithCATransform3D:start];
+    spring.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    spring.mass = 1;
+    spring.stiffness = 280;
+    spring.damping = 15;
+    spring.duration = spring.settlingDuration;
+    [self.layer addAnimation:spring forKey:@"ik.glass.ripple"];
 }
 
 - (void)stopGeometryAnimations {

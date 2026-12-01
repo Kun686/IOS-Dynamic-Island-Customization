@@ -847,7 +847,7 @@ int main(void) { @autoreleasepool {
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
     BOOL native = [glass nativeEffect] != nil;
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"meshConfigured"], "select the system material when available");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"sampledMesh"], "select the system material when available");
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
     if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
@@ -860,26 +860,30 @@ int main(void) { @autoreleasepool {
     __block NSUInteger materialChanges = 0;
     id observer = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:legacy queue:nil
                                                               usingBlock:^(NSNotification *note) { materialChanges++; }];
+    UIView *carrier = [legacy valueForKey:@"lens"];
+    UIView *sample = carrier.subviews.firstObject;
+    check([sample isKindOfClass:HUDBackdropView.class] && [carrier.layer class] != [sample.layer class] &&
+          CGRectEqualToRect(sample.frame, carrier.bounds) && ![sample.layer valueForKey:@"meshTransform"],
+          "sample a full-size unwarped backdrop inside the deformation layer");
     legacy.geometryTransition = YES;
-    legacy.refractionWidth = 10;
     legacy.frame = CGRectMake(0, 0, 220, 50);
     [legacy layoutIfNeeded];
-    check([legacy.materialStatus isEqual:@"meshConfigured"] && [[legacy valueForKey:@"lens"] isHidden] &&
-          mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
-          "keep the old mesh offscreen throughout the size transition");
+    check(!carrier.hidden && mesh == [carrier.layer valueForKey:@"meshTransform"] &&
+          CGRectEqualToRect(sample.frame, carrier.bounds), "retain a visible lens while the shell is moving");
+    legacy.refractionWidth = 10;
+    [legacy layoutIfNeeded];
+    check(!carrier.hidden && mesh != [carrier.layer valueForKey:@"meshTransform"],
+          "apply the slider even before an interrupted resize completes");
     legacy.geometryTransition = NO;
     [legacy layoutIfNeeded];
-    check(![[legacy valueForKey:@"lens"] isHidden] && mesh != [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
-          "resume with the final size and current refraction setting");
-    CALayer *lensLayer = [[legacy valueForKey:@"lens"] layer];
-    CABasicAnimation *resume = (CABasicAnimation *)[lensLayer animationForKey:@"ik.glass.resume"];
-    check(UIAccessibilityIsReduceMotionEnabled() ? !resume :
-          (near(resume.duration, 0.15, 0.001) && [resume.fromValue isEqual:@0] && [resume.toValue isEqual:@1]),
-          "fade in only the restored lens and respect Reduce Motion");
-    legacy.geometryTransition = YES;
-    check(![lensLayer animationForKey:@"ik.glass.resume"], "cancel the fade when a second morph interrupts it");
-    legacy.geometryTransition = NO;
-    [legacy layoutIfNeeded];
+    [legacy ripple];
+    CASpringAnimation *spring = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
+    check(UIAccessibilityIsReduceMotionEnabled() ? spring == nil :
+          ([spring isKindOfClass:CASpringAnimation.class] && spring.duration > 0 && spring.duration < 2 &&
+           spring.damping * spring.damping < 4 * spring.stiffness * spring.mass),
+          "limit the underdamped surface impulse to its settling time");
+    [legacy stopGeometryAnimations];
+    check(![legacy.layer animationForKey:@"ik.glass.ripple"], "a cancelled transition releases its spring");
     check(materialChanges == 0, "resizing the active mesh emits no material change events");
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     verifyStripeRefraction(legacy, NO);
@@ -901,7 +905,7 @@ int main(void) { @autoreleasepool {
     check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release mesh backing for solid mode");
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];
-    check([legacy.materialStatus isEqual:@"meshConfigured"], "rebuild the legacy mesh after accessibility mode clears");
+    check([legacy.materialStatus isEqual:@"sampledMesh"], "rebuild the legacy mesh after accessibility mode clears");
     island.glowBorder = YES;
     island.glowBacklight = YES;
     [island layoutIfNeeded];
@@ -913,8 +917,25 @@ int main(void) { @autoreleasepool {
     UILabel *glassLabel = [island valueForKey:@"appLabel"];
     check(glassLabel.layer.shadowRadius == 3 && glassLabel.layer.shadowOpacity > 0.8 &&
           !foreground.layer.shadowOpacity, "contrast is on the individual text layer");
+    island.lyricLines = 2;
+    [island setNotifTitle:@"Sender" message:@"Message"];
+    UILabel *title = [island valueForKeyPath:@"row1.baseLabel"];
+    UILabel *lyric = [island valueForKeyPath:@"row2.baseLabel"];
+    UILabel *highlight = [island valueForKeyPath:@"row2.topLabel"];
+    check(title.layer.shadowOpacity > 0 && lyric.layer.shadowOpacity > 0, "keep the notification text readable");
+    [island setLyric:@"Line" title:@"Song" lineDuration:3 elapsed:1 playing:YES];
+    [island setLyric:@"Next" title:@"Song" lineDuration:3 elapsed:0 playing:YES];
+    UILabel *departing = [island valueForKeyPath:@"row2.ghost"];
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity && !highlight.layer.shadowOpacity &&
+          !departing.layer.shadowOpacity, "remove shadows from both music rows, karaoke and outgoing text");
+    [island setNotifTitle:@"Next sender" message:@"Message"];
+    [island setTitle:@"Song" subtitle:@"Artist" playing:YES];
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "plain music metadata also clears notification shadows");
+    island.pressed = YES;
+    check(CGAffineTransformIsIdentity(foreground.transform), "pressing glass keeps the text at its original size");
+    island.pressed = NO;
     [island beginFollowingShell];
-    check(glass.geometryTransition, "the production resize entry suspends the legacy mesh");
+    check(glass.geometryTransition, "the production resize entry starts the material transition");
     [island stopAnimations];
     check(!glass.geometryTransition, "interrupting a resize restores the material");
     island.outlineOnly = YES;
@@ -933,7 +954,7 @@ int main(void) { @autoreleasepool {
           "thermal pressure leaves thin glass without live sampling");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"meshConfigured"], "the lens returns when thermal pressure clears");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"sampledMesh"], "the lens returns when thermal pressure clears");
     island.liquidGlass = NO;
     check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
           [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");

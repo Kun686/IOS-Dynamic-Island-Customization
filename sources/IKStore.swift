@@ -34,7 +34,7 @@ struct Settings {
     var landscapeFlyStyle = 1  // 0 简洁 / 1 彗星 / 2 纸飞机 / 3 跳跳 / 4 每条随机 / 5 声波
     var landscapeFlyOpacity = 100.0
     var liquidGlass = false
-    var glassTintPercent = 12.0
+    var glassTintPercent = 3.0
     var landscapeGlassTintPercent = 55.0
     var glassRefractionWidth = 6.0
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
@@ -81,8 +81,9 @@ struct Settings {
         }
         landscapeFlyOpacity = bounded("landscapeFlyOpacity", 100, 0...100)
         liquidGlass = d["liquidGlass"] as? Bool ?? false
-        glassTintPercent = bounded("glassTintPercent", 12, 0...60)
-        landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", glassTintPercent == 12 ? 55 : glassTintPercent, 0...60)
+        let legacyTint = bounded("glassTintPercent", 12, 0...60)
+        glassTintPercent = bounded("glassTintPercent", 3, 0...60)
+        landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0...60)
         glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...10)
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics

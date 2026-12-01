@@ -23,6 +23,7 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @property (nonatomic) BOOL geometryTransition;
 @property (nonatomic, readonly, nullable) NSString *materialStatus;
 - (void)stopGeometryAnimations;
+- (void)ripple;
 @end
 
 NS_ASSUME_NONNULL_END

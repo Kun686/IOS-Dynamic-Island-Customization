@@ -471,7 +471,6 @@ struct GlassOpticsPreview: View {
                 Text("歌词预览")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)
-                    .shadow(color: .black.opacity(0.85), radius: 3, y: 0.75)
             }
             .frame(height: 86)
             .accessibilityHidden(true)
@@ -693,7 +692,7 @@ struct TransitionStage: View {
     var trigger: Int
     var accent: Color
     var liquidGlass = false
-    var glassTintPercent = 12.0
+    var glassTintPercent = 3.0
     var glassRefractionWidth = 6.0
 
     @State private var shown = true

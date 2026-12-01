@@ -12,7 +12,7 @@ struct AppearanceSettingsTest {
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")
         check(old.backlightRadius == 32, "default to a wider backlight for an old plist")
-        check(old.glassTintPercent == 12 && old.glassRefractionWidth == 6, "supply default optics for existing themes")
+        check(old.glassTintPercent == 3 && old.glassRefractionWidth == 6, "supply default optics for existing themes")
         check(old.landscapeGlassTintPercent == 55 && Settings(dict: ["glassTintPercent": 28.0]).landscapeGlassTintPercent == 28,
               "darken default banners and preserve an older customized tint")
         check(Settings(dict: ["glassTintPercent": 95.0, "glassRefractionWidth": 1.0]).glassTintPercent == 60 &&
@@ -42,6 +42,7 @@ struct AppearanceSettingsTest {
         check(Settings(dict: ["landscapeFlyOpacity": -20.0]).landscapeFlyOpacity == 0, "clamp negative opacity")
         check(Settings(dict: ["landscapeFlyOpacity": 120.0]).landscapeFlyOpacity == 100, "clamp excessive opacity")
         check(Settings(dict: ["landscapeFlyOpacity": Double.nan]).landscapeFlyOpacity == 100, "replace a nonfinite opacity")
+        check(Settings(dict: ["glassTintPercent": 9.0]).glassTintPercent == 9, "preserve the device tint after upgrading")
         let invalid = Settings(dict: ["landscapeFlyStyle": 20, "liquidGlass": ["bad"], "landscapeFlyOpacity": "bad"])
         check(invalid.landscapeFlyStyle == 1 && !invalid.liquidGlass && invalid.landscapeFlyOpacity == 100,
               "recover from malformed or unknown values")
