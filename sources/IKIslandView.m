@@ -688,6 +688,8 @@ typedef NS_ENUM(NSInteger, IKTextKind) {
 };
 
 @interface IKIslandView ()
+@property (nonatomic, strong) IKGlassSurface *glassSurface;
+@property (nonatomic, strong) UIView *nativeCover;
 @property (nonatomic, strong) UIView *content;       // 除黑色底以外的所有内容，可以单独淡出
 @property (nonatomic, strong) IKCoverView *cover;
 @property (nonatomic, strong) IKBarsView *barsView;
@@ -932,7 +934,7 @@ static const NSUInteger IKCasterCount = 3;
     for (NSUInteger i = 0; i < self.casters.count; i++) {
         // 几块背光从预设颜色里等间隔取色
         UIColor *c = colors[(i * colors.count) / self.casters.count];
-        self.casters[i].backgroundColor = c;
+        self.casters[i].backgroundColor = self.liquidGlass ? UIColor.clearColor : c;
         self.casters[i].layer.shadowColor = c.CGColor;
     }
     [CATransaction commit];
@@ -1072,6 +1074,7 @@ static const NSUInteger IKCasterCount = 3;
         x = MAX(inset, MIN(x, inset + span - w));
         caster.frame = CGRectMake(x, y, MAX(0, w), h);
         caster.layer.cornerRadius = h / 2;
+        caster.layer.shadowPath = self.liquidGlass ? [UIBezierPath bezierPathWithRoundedRect:caster.bounds cornerRadius:h / 2].CGPath : nil;
     }
 }
 
@@ -1164,10 +1167,44 @@ static const NSUInteger IKCasterCount = 3;
 
 - (void)setOutlineOnly:(BOOL)outlineOnly {
     _outlineOnly = outlineOnly;
-    self.backgroundColor = outlineOnly ? [UIColor clearColor] : [UIColor blackColor];
+    self.backgroundColor = outlineOnly || self.liquidGlass ? UIColor.clearColor : UIColor.blackColor;
+    self.opaque = !outlineOnly && !self.liquidGlass;
+    self.glassSurface.hidden = outlineOnly;
+    self.nativeCover.hidden = outlineOnly || CGRectIsEmpty(self.nativeIslandFrame);
     // 红色在白底和黑色的系统岛上都看得清
     self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.33 alpha:1].CGColor;
     self.layer.borderWidth = outlineOnly ? 1.5 : 0;
+}
+
+- (void)setLiquidGlass:(BOOL)glass {
+    if (_liquidGlass == glass) return;
+    _liquidGlass = glass;
+    if (glass) {
+        self.nativeCover = [UIView new];
+        self.nativeCover.backgroundColor = UIColor.blackColor;
+        self.nativeCover.userInteractionEnabled = NO;
+        self.nativeCover.layer.cornerCurve = kCACornerCurveContinuous;
+        [self insertSubview:self.nativeCover atIndex:0];
+        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
+        [self insertSubview:self.glassSurface aboveSubview:self.nativeCover];
+    } else {
+        [self.glassSurface removeFromSuperview];
+        [self.nativeCover removeFromSuperview];
+        self.glassSurface = nil;
+        self.nativeCover = nil;
+    }
+    self.content.layer.shadowOpacity = glass ? 0.88 : 0;
+    self.content.layer.shadowRadius = 1.5;
+    self.content.layer.shadowOffset = CGSizeMake(0, 0.75);
+    [self applyGlowColors];
+    self.outlineOnly = _outlineOnly;
+    [self setNeedsLayout];
+}
+
+- (void)setNativeIslandFrame:(CGRect)frame {
+    if (CGRectEqualToRect(_nativeIslandFrame, frame)) return;
+    _nativeIslandFrame = frame;
+    [self setNeedsLayout];
 }
 
 - (void)stopAnimations {
@@ -1185,6 +1222,8 @@ static const NSUInteger IKCasterCount = 3;
 
 // 环的几个视图和胶囊一起做形变动画。胶囊的动画被拿掉时它们的也要一起拿掉，否则会和胶囊错开
 - (void)removeRingAnimationsKeepingFades:(BOOL)keepFades {
+    [self.nativeCover.layer removeAllAnimations];
+    [self.glassSurface stopGeometryAnimations];
     NSMutableArray<UIView *> *views = [@[self.ringHolder, self.ringBox, self.ringTrack, self.ring, self.ringWedge,
                                          self.glowBorderView, self.glowMask, self.glowSpinner,
                                          self.backlight, self.backlightBreather] mutableCopy];
@@ -1441,6 +1480,16 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     CGFloat radius = [self shellRadiusForSize:size];
     self.layer.cornerRadius = radius;
     CGRect bounds = (CGRect){CGPointZero, size};
+    if (self.glassSurface) {
+        self.glassSurface.frame = bounds;
+        self.glassSurface.cornerLimit = radius;
+        [self.glassSurface layoutIfNeeded];
+        self.nativeCover.hidden = self.outlineOnly || CGRectIsEmpty(self.nativeIslandFrame);
+        if (!self.nativeCover.hidden && self.superview) {
+            self.nativeCover.frame = [self convertRect:self.nativeIslandFrame fromView:self.superview];
+            self.nativeCover.layer.cornerRadius = CGRectGetHeight(self.nativeCover.bounds) / 2;
+        }
+    }
     // 贴合原生岛又开着流光描边时不画进度环：环让到描边里面以后，正好压在系统沿原生岛轮廓画的那圈线上
     self.ringHolder.hidden = self.fitInset > 0 && self.glowBorder;
     self.ringHolder.frame = bounds;
@@ -1771,6 +1820,8 @@ static CGImageRef IKFlySparkImage(void) {
 @property (nonatomic, strong) CAEmitterLayer *sparkLayer;
 @property (nonatomic, strong) CALayer *planeLayer;          // 纸飞机
 @property (nonatomic, strong) CAShapeLayer *ropeLayer;
+@property (nonatomic, strong) CAShapeLayer *echoArc;
+@property (nonatomic, strong) IKGlassSurface *glassSurface;
 @end
 
 @implementation IKFlyByItem
@@ -1805,6 +1856,24 @@ static CGImageRef IKFlySparkImage(void) {
 // 清理总会晚一点（留了 0.2 秒，主线程忙时更晚），这段时间里横幅已经在屏幕外，再给它补图没有意义（审查 #300）
 - (BOOL)isLive { return self.pending || (self.superview != nil && CACurrentMediaTime() < self.endsAt); }
 
+- (void)applyGlass:(BOOL)glass {
+    if (glass == (self.glassSurface != nil)) return;
+    if (glass) {
+        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
+        self.glassSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self insertSubview:self.glassSurface atIndex:0];
+    } else {
+        [self.glassSurface removeFromSuperview];
+        self.glassSurface = nil;
+    }
+    self.backgroundColor = glass ? UIColor.clearColor : [UIColor colorWithWhite:0 alpha:0.78];
+    self.layer.borderWidth = glass ? 0 : 0.5;
+    for (UILabel *label in @[self.titleLabel, self.messageLabel]) {
+        label.shadowColor = glass ? UIColor.blackColor : nil;
+        label.shadowOffset = CGSizeMake(0, 1);
+    }
+}
+
 - (void)setTint:(UIColor *)tint {
     _tint = tint;
     [self applyTint];
@@ -1812,6 +1881,7 @@ static CGImageRef IKFlySparkImage(void) {
 
 - (void)applyTint {
     UIColor *tint = self.tint ?: self.titleLabel.textColor ?: [UIColor whiteColor];
+    if (self.echoArc) self.echoArc.strokeColor = IKFlyLighten(tint, 0.45).CGColor;
     if (self.style != IKFlyStyleComet) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1917,6 +1987,28 @@ static CGImageRef IKFlySparkImage(void) {
         self.ropeLayer = rope;
         self.planeLayer = plane;
         self.lead = IKFlyRopeLength + IKFlyPlaneWidth + 6;
+    } else if (self.style == IKFlyStyleEcho) {
+        // 从圆头向外发出三道声波。把整个波列裁在预留的尾部宽度内。
+        self.trail = 40;
+        CAReplicatorLayer *waves = [CAReplicatorLayer layer];
+        waves.frame = CGRectMake(w, 0, self.trail, h);
+        waves.masksToBounds = YES;
+        waves.instanceCount = 3;
+        waves.instanceDelay = 0.40;
+        [self.layer addSublayer:waves];
+        CAShapeLayer *arc = [CAShapeLayer layer];
+        arc.bounds = CGRectMake(0, 0, 12, 22);
+        arc.position = CGPointMake(6, h / 2);
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(1, 1)];
+        [path addQuadCurveToPoint:CGPointMake(1, 21) controlPoint:CGPointMake(14, 11)];
+        arc.path = path.CGPath;
+        arc.fillColor = nil;
+        arc.lineWidth = 1.5;
+        arc.lineCap = kCALineCapRound;
+        arc.opacity = 0;
+        [waves addSublayer:arc];
+        self.echoArc = arc;
     }
     [self applyTint];
 }
@@ -1946,7 +2038,24 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     pop.duration = 0.55;
     pop.beginTime = [self.iconView.layer convertTime:now fromLayer:nil] + untilSeen;
     [self.iconView.layer addAnimation:pop forKey:@"ik.pop"];
-    if (self.style == IKFlyStyleComet) {
+    if (self.style == IKFlyStyleEcho) {
+        CABasicAnimation *travel = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        travel.fromValue = @3;
+        travel.toValue = @34;
+        CABasicAnimation *expand = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        expand.fromValue = @0.38;
+        expand.toValue = @1.45;
+        CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        fade.values = @[@0, @0.9, @0];
+        fade.keyTimes = @[@0, @0.16, @1];
+        for (CAAnimation *part in @[travel, expand, fade]) part.duration = 1.2;
+        CAAnimationGroup *pulse = [CAAnimationGroup animation];
+        pulse.animations = @[travel, expand, fade];
+        pulse.duration = travel.duration;
+        pulse.repeatCount = HUGE_VALF;
+        pulse.beginTime = [self.echoArc convertTime:now fromLayer:nil];
+        [self.echoArc addAnimation:pulse forKey:@"ik.echo"];
+    } else if (self.style == IKFlyStyleComet) {
         // 光尾像火苗一样一伸一缩
         [self.tailLayer addAnimation:IKFlySwing(@"transform.scale.x", @0.8, @1.05, 0.42, 0) forKey:@"ik.flutter"];
         [self.tailLayer addAnimation:IKFlySwing(@"opacity", @0.7, @1, 0.42, 0) forKey:@"ik.glow"];
@@ -2032,6 +2141,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 @property (nonatomic) NSUInteger pumpGeneration;   // 清空一次加一：之前排好的定时任务看到编号变了就作废
 @property (nonatomic) NSUInteger stalePumpsIgnored; // 作废的定时任务到期后直接退出的次数
 @property (nonatomic) NSUInteger droppedCount;
+@property (nonatomic) NSUInteger previousRandomIndex;
 @end
 
 @implementation IKFlyByStage
@@ -2043,6 +2153,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
         self.backgroundColor = [UIColor clearColor];
         _items = [NSMutableArray array];
         _waiting = [NSMutableArray array];
+        _previousRandomIndex = NSNotFound;
         // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
         _edgeMask = [CAGradientLayer layer];
         _edgeMask.startPoint = CGPointMake(0, 0.5);
@@ -2057,7 +2168,25 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 
 // 认不出的值按简洁处理：不带任何装饰和小动作
 - (void)setStyle:(IKFlyStyle)style {
-    _style = style >= IKFlyStylePlain && style <= IKFlyStyleBounce ? style : IKFlyStylePlain;
+    _style = style >= IKFlyStylePlain && style <= IKFlyStyleEcho ? style : IKFlyStylePlain;
+}
+
+- (void)setLiquidGlass:(BOOL)glass {
+    if (_liquidGlass == glass) return;
+    _liquidGlass = glass;
+    for (IKFlyByItem *item in self.items) [item applyGlass:glass];
+}
+
+- (IKFlyStyle)nextItemStyle {
+    if (UIAccessibilityIsReduceMotionEnabled()) return IKFlyStylePlain;
+    if (self.style != IKFlyStyleRandom) return self.style;
+    static const IKFlyStyle choices[] = { IKFlyStyleComet, IKFlyStylePlane, IKFlyStyleBounce, IKFlyStyleEcho };
+    const uint32_t count = sizeof(choices) / sizeof(choices[0]);
+    NSUInteger previous = self.previousRandomIndex;
+    NSUInteger index = arc4random_uniform(previous == NSNotFound ? count : count - 1);
+    if (index >= previous) index++;
+    self.previousRandomIndex = index;
+    return choices[index];
 }
 
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
@@ -2103,6 +2232,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     item.endsAt = now + duration;
     // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
     item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
+    [item applyGlass:self.liquidGlass];
     [self addSubview:item];
     [self.items addObject:item];
     CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
@@ -2192,7 +2322,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     CGFloat widest = MIN(W * 0.62, 460);
     item.bounds = (CGRect){CGPointZero, [item layoutForMaxWidth:widest]};
     item.lane = -1;
-    item.style = self.style;
+    item.style = [self nextItemStyle];
     [item buildDecorations];
     // 舞台上没有别的横幅时才换速度：正在飞的和排队的始终同速
     if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);

@@ -18,6 +18,10 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (void)pumpAt:(CFTimeInterval)now;
 @end
 
+@interface IKGlassSurface (Testing)
+- (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal;
+@end
+
 // 文字（track）中心在岛坐标里的横坐标
 static CGFloat textCenter(UIView *row, UIView *track) {
     return CGRectGetMinX(row.frame) + CGRectGetMidX(track.frame);
@@ -772,6 +776,82 @@ int main(void) { @autoreleasepool {
     double beats = (beatB - beatA) / hop.duration;
     check(!chorus[3].pending && fabs(beats - round(beats)) < 1e-6, "banners that took off at different moments hop on the same beat");
     [fun removeAllItems];
+    fun.style = IKFlyStyleEcho;
+    IKFlyByItem *echo = [fun flyIcon:nil round:NO title:@"声波" message:@"现在出发" titleColor:nil messageColor:nil duration:7];
+    CAShapeLayer *arc = [echo valueForKey:@"echoArc"];
+    CAReplicatorLayer *waves = (CAReplicatorLayer *)arc.superlayer;
+    CABasicAnimation *flight = (CABasicAnimation *)[echo.layer animationForKey:@"ik.fly"];
+    check([waves isKindOfClass:CAReplicatorLayer.class] && waves.instanceCount == 3 &&
+          waves.instanceDelay > 0 && [arc animationForKey:@"ik.echo"], "launch three staggered sound waves");
+    check(waves.masksToBounds && near(CGRectGetMinX(waves.frame), echo.bounds.size.width, 0.01) &&
+          near(-[flight.toValue doubleValue] - echo.bounds.size.width / 2, waves.bounds.size.width, 0.01),
+          "reserve the entire clipped wave trail through the end of the flight");
+    CFTimeInterval endsAt = [[echo valueForKey:@"endsAt"] doubleValue];
+    fun.liquidGlass = YES;
+    check([echo.subviews.firstObject isKindOfClass:IKGlassSurface.class] && echo.live &&
+          [[echo valueForKey:@"endsAt"] doubleValue] == endsAt && [arc animationForKey:@"ik.echo"],
+          "switch an in-flight banner to glass without interrupting its flight or sound waves");
+    IKFlyByItem *queuedEcho = nil;
+    for (int i = 0; i < 3; i++) queuedEcho = [fun flyIcon:nil round:NO title:@"排队" message:nil titleColor:nil messageColor:nil duration:7];
+    check(queuedEcho.pending && ![queuedEcho valueForKey:@"glassSurface"], "a queued message retains no idle backdrop");
+    [fun pumpAt:[[echo valueForKey:@"clearsLaneAt"] doubleValue] + 0.01];
+    check(!queuedEcho.pending && [queuedEcho.subviews.firstObject isKindOfClass:IKGlassSurface.class], "apply the active material on takeoff");
+    fun.liquidGlass = NO;
+    check(![echo valueForKey:@"glassSurface"] && ![queuedEcho valueForKey:@"glassSurface"], "restore both classic banners in place");
+    [fun removeAllItems];
+    fun.style = IKFlyStyleRandom;
+    IKFlyStyle previous = IKFlyStylePlain;
+    for (int i = 0; i < 16; i++) {
+        IKFlyByItem *item = [fun flyIcon:nil round:NO title:nil message:@"随机" titleColor:nil messageColor:nil duration:7];
+        check(item.style != previous && item.style != IKFlyStyleRandom && item.style != IKFlyStylePlain,
+              "random chooses a concrete decoration and never repeats it consecutively");
+        previous = item.style;
+        [fun removeAllItems];
+    }
+
+    UIView *parent = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+    IKIslandView *island = [[IKIslandView alloc] initWithFrame:CGRectMake(45, 10, 300, 76)];
+    [parent addSubview:island];
+    UIView *foreground = [island valueForKey:@"content"];
+    check(![island valueForKey:@"glassSurface"] && [island.backgroundColor isEqual:UIColor.blackColor],
+          "classic appearance starts with a black shell and no live backdrop");
+    island.liquidGlass = YES;
+    island.nativeIslandFrame = CGRectMake(120, 14, 150, 36);
+    [island layoutIfNeeded];
+    IKGlassSurface *glass = [island valueForKey:@"glassSurface"];
+    UIView *occluder = [island valueForKey:@"nativeCover"];
+    check(glass && !glass.userInteractionEnabled && !island.opaque && CGRectEqualToRect(glass.frame, island.bounds) &&
+          [island.subviews indexOfObject:glass] < [island.subviews indexOfObject:foreground],
+          "glass occupies only the shell below the original sharp content");
+    check(!occluder.hidden && CGRectEqualToRect([island convertRect:occluder.frame toView:parent], island.nativeIslandFrame),
+          "cover the system activity in the original coordinate space");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [glass layoutIfNeeded];
+    HUDBackdropView *lens = [glass valueForKey:@"lens"];
+    check(lens && [[lens.layer valueForKey:@"zoom"] doubleValue] > 1 && lens.maskView.subviews.count > 0,
+          "the available compositor zooms only the masked background");
+    for (UIView *rim in lens.maskView.subviews)
+        check(!rim.backgroundColor && rim.layer.borderWidth <= 5 && near(rim.layer.cornerRadius, glass.layer.cornerRadius, 0.01),
+              "the refraction band leaves the centre open and follows the shell radius");
+    island.outlineOnly = YES;
+    check(glass.hidden && occluder.hidden, "calibration shows only the outline in glass mode");
+    island.nativeIslandFrame = CGRectZero;
+    island.outlineOnly = NO;
+    island.bounds = CGRectMake(0, 0, 120, 30);
+    [island layoutIfNeeded];
+    check(!glass.hidden && occluder.hidden && near(glass.layer.cornerRadius, 15, 0.01) &&
+          CGRectEqualToRect(lens.frame, island.bounds), "the hanging glass fits a compact shell without covering the system island");
+    [glass updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check(![glass valueForKey:@"lens"] && CGColorGetAlpha(glass.backgroundColor.CGColor) == 1,
+          "Reduce Transparency releases the backdrop and uses a solid surface");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    check(![glass valueForKey:@"lens"] && CGColorGetAlpha(glass.backgroundColor.CGColor) < 1,
+          "thermal pressure leaves thin glass without live sampling");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    check([glass valueForKey:@"lens"] != nil, "the lens returns when thermal pressure clears");
+    island.liquidGlass = NO;
+    check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
+          [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");
     NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
     return 0;
 } }

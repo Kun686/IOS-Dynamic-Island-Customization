@@ -154,7 +154,11 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.recordIndicator = b(@"recordIndicator", YES);
     self.landscapeFly   = b(@"landscapeFly", YES);
     NSInteger flyStyle = [d[@"landscapeFlyStyle"] isKindOfClass:NSNumber.class] ? [d[@"landscapeFlyStyle"] integerValue] : 1;
-    self.landscapeFlyStyle = flyStyle >= 0 && flyStyle <= 4 ? flyStyle : 1;
+    self.landscapeFlyStyle = flyStyle >= 0 && flyStyle <= 5 ? flyStyle : 1;
+    NSNumber *opacity = d[@"landscapeFlyOpacity"];
+    self.landscapeFlyOpacity = [opacity isKindOfClass:NSNumber.class] && isfinite(opacity.doubleValue)
+        ? clamp(opacity.doubleValue, 0, 100) : 100;
+    self.liquidGlass = [d[@"liquidGlass"] isKindOfClass:NSNumber.class] && [d[@"liquidGlass"] boolValue];
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);

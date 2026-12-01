@@ -86,6 +86,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
 @property (nonatomic, strong) UIView *miniHolder;
+@property (nonatomic, strong) IKGlassSurface *miniGlass;
 
 @property (nonatomic) BOOL notifActive;
 @property (nonatomic) NSUInteger notifToken;
@@ -405,13 +406,9 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     // 飞过整个屏幕用的时间：比岛上的停留时长多 2 秒（要从一头走到另一头），5 到 12 秒
     NSTimeInterval duration = MAX(5, MIN(12, p.notifDuration + 2));
     // 飞过时的动画：设置里选的那一种；选“随机”时每条消息抽一种，不和上一条重样
-    NSInteger style = p.landscapeFlyStyle;
-    if (style == 4) {
-        static NSInteger last = 0;
-        style = last ? 1 + (last + arc4random_uniform(2)) % 3 : 1 + arc4random_uniform(3);
-        last = style;
-    }
-    self.flyStage.style = (IKFlyStyle)style;   // 认不出的值舞台按简洁处理
+    self.flyStage.style = (IKFlyStyle)p.landscapeFlyStyle;
+    self.flyStage.alpha = p.landscapeFlyOpacity / 100;
+    self.flyStage.liquidGlass = p.liquidGlass;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色
@@ -1132,6 +1129,8 @@ static NSInteger IKStateKind(IKState state) {
     // 关掉了“横屏时消息飞过屏幕”、通知总开关或运行开关，或者已经不是横屏：还在飞的和排队的一起收掉
     if (self.flyStage) {
         IKPrefs *flyPrefs = [IKPrefs shared];
+        self.flyStage.alpha = flyPrefs.landscapeFlyOpacity / 100;
+        self.flyStage.liquidGlass = flyPrefs.liquidGlass;
         if (![self fliesInLandscape] || !flyPrefs.enabled || !flyPrefs.notifEnabled) [self.flyStage removeAllItems];
     }
     if (!self.island) return;
@@ -1200,6 +1199,12 @@ static NSInteger IKStateKind(IKState state) {
     // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
     BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
     self.island.coversCutout = (p.placement != 0) && !hanging;
+    self.island.liquidGlass = p.liquidGlass;
+    if (p.liquidGlass) {
+        IKSystemIslandState system = [self systemIslandState];
+        CGRect native = system.known ? system.frame : CGRectInset(cutoutForText, -MAX(0, (frame.size.width - cutoutForText.size.width) / 2), 0);
+        self.island.nativeIslandFrame = self.island.coversCutout ? native : CGRectZero;
+    }
     self.island.cover.image = m.artwork;
     self.miniCover.image = m.artwork;
     self.miniCover.accent = p.accent;
@@ -1249,6 +1254,16 @@ static NSInteger IKStateKind(IKState state) {
     BOOL showMini = (target == IKStateNotif) && musicOn && (p.placement != 0)
         && CGRectGetMaxX(mini) <= [self screenWidth] - 4;
     self.miniHolder.layer.cornerRadius = cutout.size.height / 2;
+    if (p.liquidGlass && showMini && !self.miniGlass) {
+        self.miniGlass = [[IKGlassSurface alloc] initWithFrame:self.miniHolder.bounds];
+        self.miniGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.miniHolder insertSubview:self.miniGlass belowSubview:self.miniCover];
+        self.miniHolder.backgroundColor = UIColor.clearColor;
+    } else if (!p.liquidGlass && self.miniGlass) {
+        [self.miniGlass removeFromSuperview];
+        self.miniGlass = nil;
+        self.miniHolder.backgroundColor = UIColor.blackColor;
+    }
     self.miniCover.frame = CGRectInset(CGRectMake(0, 0, cutout.size.height, cutout.size.height), 5, 5);
     if (self.miniHolder.alpha == 0) self.miniHolder.frame = mini;
     void (^settleMini)(void) = ^{

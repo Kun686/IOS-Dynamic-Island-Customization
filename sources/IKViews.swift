@@ -377,20 +377,25 @@ struct NotifyView: View {
                         Text("彗星").tag(1)
                         Text("纸飞机").tag(2)
                         Text("跳跳").tag(3)
+                        Text("声波").tag(5)
                         Text("每条随机").tag(4)
                         Text("简洁").tag(0)
                     }
                     .pickerStyle(.menu)
-                    IKFlyPreview(style: store.s.landscapeFlyStyle, titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
+                    SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
+                              range: 0...100, step: 5, unit: "%")
+                    IKFlyPreview(style: store.s.landscapeFlyStyle, opacity: store.s.landscapeFlyOpacity, liquidGlass: store.s.liquidGlass,
+                                 titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
                                  messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
                         .frame(height: 62)
+                        .background { if store.s.liquidGlass { GlassPreviewPattern() } }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.black)
                 }
             } header: {
                 Text("显示")
             } footer: {
-                Text("颜色会即时应用到标题、应用名和通知正文。\n横屏时岛不显示。打开“横屏时消息飞过屏幕”后，来消息时一条半透明的小横幅从屏幕上方从右往左飞过，靠近两侧时渐渐透明，不接收触摸，不挡游戏和视频的操作；关掉则横屏时不提示。\n彗星：横幅发着光，身后拖一条光尾和几粒星屑，颜色取自图标。纸飞机：一架小纸飞机用细线牵着横幅飞。跳跳：一路小跳着过去，落地时压扁一下。上面的黑条是预览。")
+                Text("横屏消息从右向左飞过，两端渐隐。声波会从消息尾部传出三道弧线。不透明度同时作用于文字、图标和动效，0% 时整条横幅不可见。")
             }
 
             Section {
@@ -1141,6 +1146,13 @@ struct AppearanceView: View {
 
     var body: some View {
         Form {
+            Section("灵动岛主题") {
+                Picker("主题", selection: $store.s.liquidGlass) {
+                    Text("经典黑").tag(false)
+                    Text("液态玻璃").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
             glowSection
             transitionSection
             placementSection
@@ -1201,7 +1213,8 @@ struct AppearanceView: View {
 
     private var transitionSection: some View {
         Section {
-            TransitionStage(style: store.s.transitionStyle, trigger: demoTick, accent: Color(hex: store.s.accent))
+            TransitionStage(style: store.s.transitionStyle, trigger: demoTick, accent: Color(hex: store.s.accent),
+                            liquidGlass: store.s.liquidGlass)
                 .ikStageRow()
             ForEach(styles.indices, id: \.self) { i in
                 let item = styles[i]
@@ -1384,6 +1397,8 @@ struct AboutView: View {
 // “飞过时的动画”的预览：一小条黑底的舞台，每隔几秒放一条示例消息飞过去。换样式时马上重放
 struct IKFlyPreview: UIViewRepresentable {
     var style: Int
+    var opacity: Double
+    var liquidGlass: Bool
     var titleColor: UIColor
     var messageColor: UIColor
 
@@ -1424,8 +1439,7 @@ struct IKFlyPreview: UIViewRepresentable {
         }
 
         private func fly() {
-            // “每条随机”在预览里按顺序轮着放，三种都看得到
-            stage.style = IKFlyStyle(rawValue: style == 4 ? 1 + count % 3 : style) ?? .plain
+            stage.style = IKFlyStyle(rawValue: style) ?? .plain
             let sample = Host.samples[count % Host.samples.count]
             count += 1
             let item = stage.flyIcon(UIImage(systemName: "message.fill")?.withTintColor(.systemGreen, renderingMode: .alwaysOriginal),
@@ -1438,6 +1452,8 @@ struct IKFlyPreview: UIViewRepresentable {
     func makeUIView(context: Context) -> Host { Host() }
 
     func updateUIView(_ view: Host, context: Context) {
+        view.stage.alpha = CGFloat(opacity / 100)
+        view.stage.liquidGlass = liquidGlass
         let changed = view.style != style || view.titleColor != titleColor || view.messageColor != messageColor
         view.style = style
         view.titleColor = titleColor
@@ -1449,10 +1465,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "横屏消息飞过时的动画：彗星（发光、光尾和星屑，颜色取自图标）、纸飞机（小纸飞机牵着横幅飞）、跳跳（一路小跳），也可以每条随机；应用通知 → 显示 里选，带预览",
-        "播放器插件加了启动保护：连续两次加载途中或一开始工作就退出，下一次插件不再工作，播放器照常打开（要换成这一版的插件才有）",
+        "外观与动画加入液态玻璃主题，放大边缘背景并保留清晰文字，也可随时切回经典黑",
+        "横屏通知新增声波动画，整条横幅的不透明度可在应用通知里调节和预览",
+        "支持通知载荷直接提供的发送者头像，首次显示和同一条消息补图时都可使用",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.17", "加入彗星、纸飞机和跳跳动画，播放器插件支持启动保护"),
         ("0.7.15", "横屏时消息飞过屏幕：所有横幅同速、三行排队；先到的横幅也能补图；关开关或转屏时收掉"),
         ("0.7.10", "从通知的代理地址识别图片服务，区分取图结果与跳过原因；保护悬浮窗免于重复尝试上次中断的图片服务调用"),
         ("0.7.9", "封面按通知附件显示，图片代理返回 6002 时尝试已识别的 Intents 图片服务"),

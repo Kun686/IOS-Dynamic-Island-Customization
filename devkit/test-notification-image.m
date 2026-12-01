@@ -508,6 +508,43 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[notifications valueForKey:@"earlierPresentations"] count] == 0 && ![notifications valueForKey:@"updateDeliveredImage"],
           "clearing the stage releases every record, including the latest one");
 
+    NSDictionary *senderInfo = @{@"sender":@{@"avatar":bytes}, @"recipients":@[@{@"image":bytes}]};
+    FixtureBulletin *embedded = bulletin(nil, @{@"userInfo":senderInfo});
+    embedded.sectionID = @"com.ss.iphone.ugc.Aweme";
+    NSUInteger count = presentations;
+    [notifications handleBulletin:embedded feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 1; }, "present a bulletin with embedded sender data");
+    check(presentedAsSender && presentedImage.size.width == 160, "use sender bytes delivered in bulletin context");
+
+    FixtureBulletin *empty = bulletin(nil, nil);
+    [notifications handleBulletin:empty feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 2; }, "present a new WeChat bulletin");
+    FixtureBulletin *revision = bulletin(nil, @{@"userInfo":@{@"recipients":@[@{@"image":bytes}]}});
+    revision.bulletinID = empty.bulletinID;
+    [notifications observer:nil modifyBulletin:revision];
+    __block BOOL drained = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+    waitFor(^BOOL{ return drained; }, "finish the recipient-only revision");
+    check(!presentedAsSender, "a recipient portrait cannot stand in for the sender");
+    UNMutableNotificationContent *message = [UNMutableNotificationContent new];
+    message.userInfo = @{@"senderImage":bytes};
+    FixtureBulletin *withSender = bulletin(message, nil);
+    withSender.bulletinID = empty.bulletinID;
+    NSUInteger updates = acceptedUpdates;
+    [notifications observer:nil modifyBulletin:withSender];
+    waitFor(^BOOL{ return acceptedUpdates > updates; }, "apply the sender bytes from updated notification content");
+    check(acceptedUpdates == updates + 1 && presentedAsSender && presentations == count + 2,
+          "ignore recipient images and update the visible message once");
+    [IKPrefs shared].wechatAutoAvatar = NO;
+    [notifications handleBulletin:bulletin(nil, @{@"userInfo":senderInfo}) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 3; }, "present WeChat with automatic sender images disabled");
+    check(!presentedAsSender, "the WeChat switch also covers inline sender images");
+    [IKPrefs shared].wechatAutoAvatar = YES;
+    NSDictionary *sdkImage = @{@"userInfo":@{@"senderImage":[INImage imageWithImageData:bytes]}};
+    [notifications handleBulletin:bulletin(nil, sdkImage) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 4 && presentedAsSender && presentedImage.size.width == 240; },
+            "resolve an original SDK sender image delivered in context through IntentsUI");
+
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

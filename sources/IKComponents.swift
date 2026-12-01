@@ -386,7 +386,41 @@ struct Disc: View {
 
 enum PreviewMode: Hashable { case idle, music, notif }
 
-// 岛的预览。画在深色舞台上（调用处加 ikStageRow），里面的颜色都是岛自己的颜色，不跟随系统外观
+private struct GlassPreviewSurface: UIViewRepresentable {
+    var radius: CGFloat
+    func makeUIView(context: Context) -> IKGlassSurface { IKGlassSurface() }
+    func updateUIView(_ view: IKGlassSurface, context: Context) { view.cornerLimit = radius }
+}
+
+private extension View {
+    @ViewBuilder func islandBackground(glass: Bool, radius: CGFloat = 36) -> some View {
+        if glass { background(GlassPreviewSurface(radius: radius)) }
+        else { background(Color.black) }
+    }
+}
+
+// 给材质预览一张有细节的底图，方便对照边缘和中心。
+@available(iOS 15.0, *)
+struct GlassPreviewPattern: View {
+    var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size)
+            context.fill(Path(rect), with: .linearGradient(Gradient(colors: [
+                Color(red: 0.11, green: 0.19, blue: 0.30),
+                Color(red: 0.24, green: 0.40, blue: 0.44)
+            ]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            var lines = Path()
+            for x in stride(from: -size.height, through: size.width, by: 18) {
+                lines.move(to: CGPoint(x: x, y: 0))
+                lines.addLine(to: CGPoint(x: x + size.height, y: size.height))
+            }
+            context.stroke(lines, with: .color(.white.opacity(0.21)), lineWidth: 2)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// 岛的预览。里面的颜色都是岛自己的颜色，不跟随系统外观
 @available(iOS 16.0, *)
 struct IslandPreview: View {
     var mode: PreviewMode
@@ -410,7 +444,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 12)
                     .frame(maxWidth: s.placement == 1 ? 240 : 88)
                     .frame(height: 38)
-                    .background(Color.black)
+                    .islandBackground(glass: s.liquidGlass)
                     .clipShape(pill)
                     .ikGlow(s, shape: pill)
                 } else if s.defaultMusicView == 2 {
@@ -432,7 +466,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 14)
                     .frame(maxWidth: 320)
                     .frame(height: 76)
-                    .background(Color.black)
+                    .islandBackground(glass: s.liquidGlass)
                     .clipShape(pill)
                     .ikGlow(s, shape: pill)
                 } else {
@@ -443,6 +477,7 @@ struct IslandPreview: View {
         }
         .frame(height: 96)
         .padding(.horizontal, 12)
+        .background { if s.liquidGlass { GlassPreviewPattern() } }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: mode)
     }
 }
@@ -509,7 +544,7 @@ struct LyricCapsulePreview: View {
         }
         .frame(maxWidth: 320)
         .frame(height: two ? 76 : 58)
-        .background(Color.black)
+        .islandBackground(glass: s.liquidGlass)
         .clipShape(pill)
         .ikGlow(s, shape: pill)
         .accessibilityHidden(true)
@@ -558,7 +593,7 @@ struct HangCapsulePreview: View {
                 .frame(width: 230, height: 30)
             }
         }
-        .background(Color.black)
+        .islandBackground(glass: s.liquidGlass)
         .clipShape(Capsule())
         .ikGlow(s, shape: Capsule())
         .accessibilityHidden(true)
@@ -597,6 +632,7 @@ struct TransitionStage: View {
     var style: Int
     var trigger: Int
     var accent: Color
+    var liquidGlass = false
 
     @State private var shown = true
     @State private var run = 0
@@ -648,7 +684,7 @@ struct TransitionStage: View {
             .padding(.horizontal, 10)
             .opacity(tucked ? 0 : 1)
             .frame(width: tucked ? 112 : 248, height: tucked ? 26 : 54)
-            .background(Color.black)
+            .islandBackground(glass: liquidGlass)
             .clipShape(Capsule())
             .scaleEffect(!shown && style == 3 ? 0.6 : 1)
             .opacity(!shown && inPlace ? 0 : 1)
@@ -659,6 +695,7 @@ struct TransitionStage: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 112, alignment: .top)
+        .background { if liquidGlass { GlassPreviewPattern() } }
         .padding(.top, 10)
         .task(id: trigger) {
             guard trigger != 0 else { return }

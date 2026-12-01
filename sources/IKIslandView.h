@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "HUDBackdropView.h"
 
 typedef NS_ENUM(NSInteger, IKState) {
     IKStateHidden = 0,
@@ -24,6 +25,9 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 
 // 黑色胶囊。覆盖模式下盖在开孔上，内容只放在开孔两侧和下方
 @interface IKIslandView : UIView
+@property (nonatomic) BOOL liquidGlass;
+// 原生岛在父视图坐标系中的占位。玻璃覆盖原生岛时遮住系统自己的封面和音柱。
+@property (nonatomic) CGRect nativeIslandFrame;
 @property (nonatomic) IKState state;
 @property (nonatomic) NSInteger lyricLines;
 @property (nonatomic) NSInteger lyricAlignment;   // 0 左、1 中（按整个胶囊的中线）、2 右、3 自定义
@@ -128,6 +132,8 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
     IKFlyStyleComet = 1,   // 彗星：横幅发着光，身后拖一条渐隐的光尾，带几粒星屑
     IKFlyStylePlane = 2,   // 纸飞机：一架小纸飞机用细线牵着横幅飞，飞机和横幅各自轻轻起伏
     IKFlyStyleBounce = 3,  // 跳跳：一路小跳着过去，落地时压扁一下、图标晃一晃；同时在场的几条一起跳
+    IKFlyStyleRandom = 4,  // 保留旧偏好里的“每条随机”
+    IKFlyStyleEcho = 5,    // 声波：横幅尾部送出逐渐舒展、消失的弧线
 };
 
 @interface IKFlyByItem : UIView
@@ -144,6 +150,7 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
 // 横屏时岛不显示，消息改成从屏幕上方飞过（用户 #278）：从右边进、左边出，匀速；
 // 舞台带一层左右渐变的遮罩，所以每一条靠近两侧边缘时是渐渐透明的。舞台不接收触摸，不挡游戏和视频的操作
 @interface IKFlyByStage : UIView
+@property (nonatomic) BOOL liquidGlass;
 // 之后新来的横幅用哪种动画（默认 IKFlyStylePlain）。已经在飞的和排队的不变
 @property (nonatomic) IKFlyStyle style;
 // 按屏幕方向摆好舞台。container 没有跟着屏幕转（宽 < 高）时舞台自己转 90°，里面的坐标按横屏算
