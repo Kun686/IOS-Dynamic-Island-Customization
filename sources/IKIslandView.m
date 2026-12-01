@@ -2195,10 +2195,10 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 @interface IKFlyByStage ()
 @property (nonatomic, strong) CAGradientLayer *edgeMask;
 @property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *items;     // 在飞的
-@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *waiting;   // 排队等空行的，先到先飞
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *waiting;   // 等头像或空行，同时就绪的按到达顺序起飞
 @property (nonatomic) CGFloat speed;             // 在飞的和排队的共用的速度（pt/秒）
-@property (nonatomic) BOOL pumpScheduled;
-@property (nonatomic) NSUInteger pumpGeneration;   // 清空一次加一：之前排好的定时任务看到编号变了就作废
+@property (nonatomic) CFTimeInterval scheduledPumpTime;   // 单调时钟，0 表示没有待执行的唤醒
+@property (nonatomic) NSUInteger pumpGeneration;   // 清空或把唤醒提前时，使旧任务作废
 @property (nonatomic) NSUInteger stalePumpsIgnored; // 作废的定时任务到期后直接退出的次数
 @property (nonatomic) NSUInteger droppedCount;
 @property (nonatomic) NSUInteger previousRandomIndex;
@@ -2333,11 +2333,14 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 - (NSArray<IKFlyByItem *> *)launchWaitingAt:(CFTimeInterval)now {
     NSMutableArray<IKFlyByItem *> *launched = nil;
     while (self.waiting.count) {
-        if (self.waiting.firstObject.portraitDeadline > now) break;
         NSInteger lane = [self freeLaneAt:now];
         if (lane < 0) break;
-        IKFlyByItem *next = self.waiting.firstObject;
-        [self.waiting removeObjectAtIndex:0];
+        NSUInteger index = [self.waiting indexOfObjectPassingTest:^BOOL(IKFlyByItem *item, NSUInteger i, BOOL *stop) {
+            return item.portraitDeadline <= now;
+        }];
+        if (index == NSNotFound) break;
+        IKFlyByItem *next = self.waiting[index];
+        [self.waiting removeObjectAtIndex:index];
         [self launch:next lane:lane at:now];
         if (!launched) launched = [NSMutableArray array];
         [launched addObject:next];
@@ -2358,20 +2361,24 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 }
 
 - (void)schedulePump {
-    if (self.pumpScheduled) return;
     CFTimeInterval soonest = HUGE_VAL;
     for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
-    soonest = MAX(soonest, self.waiting.firstObject.portraitDeadline);
-    self.pumpScheduled = YES;
+    CFTimeInterval earliestReady = HUGE_VAL;
+    for (IKFlyByItem *item in self.waiting) earliestReady = MIN(earliestReady, item.portraitDeadline);
+    CFTimeInterval now = CACurrentMediaTime();
+    soonest = MAX(MAX(soonest, earliestReady), now + 0.05);
+    if (self.scheduledPumpTime && self.scheduledPumpTime <= soonest) return;
+    if (self.scheduledPumpTime) self.pumpGeneration++;
+    self.scheduledPumpTime = soonest;
     NSUInteger generation = self.pumpGeneration;
     __weak typeof(self) weak = self;
     // 等到最早空出来的那一行的放行时刻（绝对时刻，按现在离它还有多久来排）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, soonest - CACurrentMediaTime()) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         typeof(self) stage = weak;
-        // 这期间舞台被清空过：这个任务是给上一批算的时间，作废（清空时已经把 pumpScheduled 复位，新一批会自己再排）
+        // 已清空舞台或已有更早的唤醒时，旧回调不能覆盖当前任务。
         if (!stage) return;
         if (stage.pumpGeneration != generation) { stage.stalePumpsIgnored++; return; }
-        stage.pumpScheduled = NO;
+        stage.scheduledPumpTime = 0;
         [stage pumpAt:CACurrentMediaTime()];
     });
 }
@@ -2416,19 +2423,25 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     // 它们的回调留到这个方法最后：新来的这条和它们用的是同一个 now，中间不插别的事（审查 #300）
     NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
     item.portraitDeadline = awaitingPortrait ? now + 0.45 : 0;
-    NSInteger lane = (awaitingPortrait || self.waiting.count) ? -1 : [self freeLaneAt:now];
+    NSInteger lane = awaitingPortrait ? -1 : [self freeLaneAt:now];
     if (lane >= 0) {
         [self launch:item lane:lane at:now];
     } else {
         item.pending = YES;
         [self.waiting addObject:item];
         if (self.waiting.count > IKFlyQueueLimit) {
-            // 队满：丢掉排得最久的那条，新消息优先
-            IKFlyByItem *dropped = self.waiting.firstObject;
-            dropped.pending = NO;
+            IKFlyByItem *oldest = self.waiting.firstObject;
             [self.waiting removeObjectAtIndex:0];
-            self.droppedCount++;
-            if (self.itemEnded) self.itemEnded(dropped);
+            NSInteger spareLane = [self freeLaneAt:now];
+            if (spareLane >= 0) {
+                // 等头像的消息已占满队列。用现有图标起飞，保留迟到补图的机会。
+                [self launch:oldest lane:spareLane at:now];
+                launched = [(launched ?: @[]) arrayByAddingObject:oldest];
+            } else {
+                oldest.pending = NO;
+                self.droppedCount++;
+                if (self.itemEnded) self.itemEnded(oldest);
+            }
         }
         [self schedulePump];
     }
@@ -2447,7 +2460,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     [self.waiting removeAllObjects];
     // 之前排好的“等空行”定时任务是按被清掉的那一批算的：作废，免得新一批的排队被它挡住
     self.pumpGeneration++;
-    self.pumpScheduled = NO;
+    self.scheduledPumpTime = 0;
     if (self.itemEnded) for (IKFlyByItem *item in ended) self.itemEnded(item);
 }
 

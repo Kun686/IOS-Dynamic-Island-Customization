@@ -1585,7 +1585,8 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender
                                                      awaitingPortrait:autoAvatar && (appIcon || imageIsAttachment) && linkAllowed];
-        NSString *target = UIInterfaceOrientationIsLandscape(ctl.orientation) ? @"landscape" : @"portrait";
+        NSString *target = notificationToken >= IKFlyTokenBase ? @"landscape" : @"portrait";
+        if (![ctl isCurrentNotificationToken:notificationToken]) target = @"skipped";
         IKNotifLog(@"头像展示 target=%@ token=%lu initial=%@ linkAllowed=%d", target,
                    (unsigned long)notificationToken, avatarFrom, linkAllowed);
 

@@ -33,9 +33,47 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (id)displacementFilter { return nil; }
 @end
 
+@interface IKFilterWithoutInputKeys : NSObject @end
+@implementation IKFilterWithoutInputKeys
+- (NSArray *)inputKeys { return @[]; }
+@end
+
+@interface IKUnadvertisedMapGlass : IKLegacyGlass @end
+@implementation IKUnadvertisedMapGlass
+- (id)displacementFilter { return [IKFilterWithoutInputKeys new]; }
+@end
+
+// Some compositors accept the setter and silently discard the filter.
+@interface IKDiscardingFilterLayer : CALayer @end
+@implementation IKDiscardingFilterLayer
+- (void)setFilters:(NSArray *)filters { [super setFilters:nil]; }
+@end
+
+@interface IKDiscardingFilterView : HUDBackdropView @end
+@implementation IKDiscardingFilterView
++ (Class)layerClass { return IKDiscardingFilterLayer.class; }
+@end
+
 #import "IKGlassDisplacementProof.h"
 
 static void verifyRimBands(void) {
+    IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    check(![unadvertised valueForKey:@"lens"], "a filter with no advertised inputs cannot select the displacement path");
+    [unadvertised layoutIfNeeded];
+    check([unadvertised.materialStatus isEqual:@"rimResample"] && [unadvertised.fallbackReason isEqual:@"mapKeysMissing"],
+          "empty filter metadata selects the configured rim path and preserves its reason");
+    IKLegacyGlass *ignored = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [ignored updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [[ignored valueForKey:@"lens"] removeFromSuperview];
+    IKDiscardingFilterView *discarding = [IKDiscardingFilterView new];
+    [ignored setValue:discarding forKey:@"lens"];
+    [ignored insertSubview:discarding atIndex:0];
+    ignored.refractionWidth = 7;
+    [ignored layoutIfNeeded];
+    check([ignored.materialStatus isEqual:@"rimResample"] && [ignored.fallbackReason isEqual:@"mapReadback"] &&
+          !discarding.superview, "a setter silently ignored by the installed layer falls back after readback");
+
     IKMissingMapGlass *surface = [[IKMissingMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [surface layoutIfNeeded];
@@ -536,6 +574,43 @@ int main(void) { @autoreleasepool {
     [landscapeContainer addSubview:flat];
     [flat layoutInContainer:landscapeContainer orientation:UIInterfaceOrientationLandscapeRight];
     check(CGAffineTransformIsIdentity(flat.transform) && near(flat.bounds.size.width, 932, 0.01), "a container that already rotated is used as is");
+    IKFlyByItem *(^banner)(BOOL) = ^IKFlyByItem *(BOOL wait) {
+        return [flat flyIcon:nil round:NO title:@"Sender" message:@"Message" titleColor:nil messageColor:nil
+                    duration:7 awaitingPortrait:wait];
+    };
+    IKFlyByItem *held = banner(YES);
+    IKFlyByItem *ready = banner(NO);
+    check(held.pending && !ready.pending && ready.superview == flat, "a ready newcomer uses a free lane beside a waiting portrait");
+    IKFlyByItem *earlyPortrait = banner(YES);
+    [flat updateIcon:[UIImage systemImageNamed:@"person.fill"] round:YES forItem:earlyPortrait];
+    check(held.pending && !earlyPortrait.pending && earlyPortrait.superview == flat,
+          "a later queued portrait can take off when its own image arrives");
+    IKFlyByItem *thirdReady = banner(NO);
+    IKFlyByItem *fourthReady = banner(NO);
+    check(!thirdReady.pending && fourthReady.pending, "an eligible item still observes lane spacing");
+    [ready setValue:@0 forKey:@"clearsLaneAt"];
+    [flat pumpAt:CACurrentMediaTime()];
+    check(held.pending && !fourthReady.pending && fourthReady.lane == ready.lane, "a released lane selects the oldest eligible item");
+    CFTimeInterval due = [[held valueForKey:@"portraitDeadline"] doubleValue];
+    [thirdReady setValue:@(due) forKey:@"clearsLaneAt"];
+    [flat pumpAt:due];
+    check(!held.pending && held.lane == thirdReady.lane, "the original waiting portrait becomes eligible at its own deadline");
+    [flat removeAllItems];
+    IKFlyByItem *oldestPortrait = banner(YES);
+    for (int i = 0; i < 6; i++) banner(YES);
+    check(!oldestPortrait.pending && oldestPortrait.superview == flat && flat.droppedCount == 0 &&
+          [[flat valueForKey:@"waiting"] count] == 6, "use a spare lane before evicting a waiting portrait at capacity");
+    [flat removeAllItems];
+    for (int i = 0; i < 3; i++) banner(NO);
+    CFTimeInterval laneOpens = CACurrentMediaTime() + 0.2;
+    for (IKFlyByItem *item in [flat valueForKey:@"items"]) [item setValue:@(laneOpens) forKey:@"clearsLaneAt"];
+    IKFlyByItem *head = banner(YES);
+    IKFlyByItem *following = banner(NO);
+    check(head.pending && following.pending && near([[flat valueForKey:@"scheduledPumpTime"] doubleValue], laneOpens, 0.01),
+          "an eligible arrival moves the wake-up to the earliest lane opening");
+    [flat pumpAt:laneOpens];
+    check(head.pending && !following.pending, "the earlier wake-up serves the ready banner");
+    [flat removeAllItems];
     CAGradientLayer *edge = (CAGradientLayer *)stage.layer.mask;
     check(!stage.userInteractionEnabled && [edge isKindOfClass:CAGradientLayer.class] && edge.locations.count == 4 &&
           near(edge.frame.size.width, 932, 0.01) && near(edge.startPoint.y, edge.endPoint.y, 1e-6),
@@ -595,17 +670,17 @@ int main(void) { @autoreleasepool {
     NSMutableArray<IKFlyByItem *> *batchOne = [NSMutableArray array];
     for (int i = 0; i < 5; i++)
         [batchOne addObject:[stage flyIcon:nil round:NO title:@"批次一" message:longText titleColor:nil messageColor:nil duration:12]];
-    check(batchOne[3].pending && batchOne[4].pending && [[stage valueForKey:@"pumpScheduled"] boolValue],
+    check(batchOne[3].pending && batchOne[4].pending && [[stage valueForKey:@"scheduledPumpTime"] doubleValue],
           "two banners wait and a wake-up is scheduled for them");
     NSUInteger generation = [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue];
     [stage removeAllItems];
-    check(![[stage valueForKey:@"pumpScheduled"] boolValue] && [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue] == generation + 1 &&
+    check(![[stage valueForKey:@"scheduledPumpTime"] doubleValue] && [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue] == generation + 1 &&
           endedItems.count == 5, "clearing cancels the stale wake-up and reports each banner as ended once");
     [endedItems removeAllObjects];
     NSMutableArray<IKFlyByItem *> *batchTwo = [NSMutableArray array];
     for (int i = 0; i < 5; i++)
         [batchTwo addObject:[stage flyIcon:nil round:NO title:@"批次二" message:@"短" titleColor:nil messageColor:nil duration:5]];
-    check(batchTwo[3].pending && [[stage valueForKey:@"pumpScheduled"] boolValue] && launchedFromQueue.count == 0,
+    check(batchTwo[3].pending && [[stage valueForKey:@"scheduledPumpTime"] doubleValue] && launchedFromQueue.count == 0,
           "the new batch gets its own wake-up instead of waiting behind the cancelled one");
     // 三行都已经空出来了（把在飞的三条标成尾巴早已进场），这时又来一条
     for (int i = 0; i < 3; i++) [batchTwo[i] setValue:@0 forKey:@"clearsLaneAt"];
@@ -640,7 +715,7 @@ int main(void) { @autoreleasepool {
     for (int i = 0; i < 4; i++) [slow addObject:[live flyIcon:nil round:NO title:@"第二批" message:longText titleColor:nil messageColor:nil duration:12]];
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.2, false);
     check([[live valueForKey:@"stalePumpsIgnored"] unsignedIntegerValue] == 1 && slow[3].pending && queueLaunches == 0 &&
-          [[live valueForKey:@"pumpScheduled"] boolValue], "the cancelled wake-up comes due and exits without touching the new batch");
+          [[live valueForKey:@"scheduledPumpTime"] doubleValue], "the cancelled wake-up comes due and exits without touching the new batch");
     [live removeAllItems];
     endedCount = 0;
     // 一条短横幅自己飞完：从舞台上拿掉，只报一次结束
@@ -663,7 +738,7 @@ int main(void) { @autoreleasepool {
     CGFloat timedSpeed = [[live valueForKey:@"speed"] doubleValue];
     CFTimeInterval tookOffAt = [[timed[3] valueForKey:@"clearsLaneAt"] doubleValue] - (timed[3].bounds.size.width + 36) / timedSpeed;
     check(queueLaunches == 1 && !timed[3].pending && timed[3].lane == 0 && timed[3].superview == live &&
-          [[live valueForKey:@"waiting"] count] == 0 && ![[live valueForKey:@"pumpScheduled"] boolValue],
+          [[live valueForKey:@"waiting"] count] == 0 && ![[live valueForKey:@"scheduledPumpTime"] doubleValue],
           "when its lane frees up the waiting banner takes off on its own");
     // 它起飞的时刻不早于前一条的尾巴进场并留出间隔的时刻，也不是提前算好的将来时刻
     check(tookOffAt >= [[timed[0] valueForKey:@"clearsLaneAt"] doubleValue] - 0.001 && tookOffAt <= CACurrentMediaTime(),

@@ -228,7 +228,6 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     if (bands.count == 4) {
         _rimBands = [bands copy];
         for (UIView *view in bands) [self insertSubview:view belowSubview:_tint];
-        [self reportMaterial:@"rimResample"];
     } else {
         [self reportMaterial:@"unavailable"];
     }
@@ -240,6 +239,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     const CGFloat edges[] = {0, 0.10, 0.25, 0.50, 1};
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    BOOL accepted = YES;
     @try {
         for (NSUInteger i = 0; i < _rimBands.count; i++) {
             CGFloat outer = edges[i] * band, inner = edges[i + 1] * band;
@@ -259,16 +259,28 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
             [filter setValue:@(sy) forKey:@"inputScale"];
             [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
             view.layer.filters = @[filter];
+            CAFilter *installed = view.layer.filters.firstObject;
+            double installedScale = [[installed valueForKey:@"inputScale"] doubleValue];
+            double installedAspect = [[installed valueForKey:@"inputAspectRatio"] doubleValue];
+            if (!(fabs(installedScale - sy) < 0.00001 && fabs(installedAspect - sx / sy) < 0.00001)) {
+                accepted = NO;
+                break;
+            }
         }
+    } @catch (__unused NSException *exception) {
+        accepted = NO;
+    } @finally {
+        [CATransaction commit];
+    }
+    if (accepted) {
         _mapSize = rect.size;
         _opticalRadius = radius;
-    } @catch (__unused NSException *exception) {
+        [self reportMaterial:@"rimResample"];
+    } else {
         for (UIView *view in _rimBands) [view removeFromSuperview];
         _rimBands = nil;
         _fallbackReason = @"rimParameters";
         [self reportMaterial:@"unavailable"];
-    } @finally {
-        [CATransaction commit];
     }
 }
 
@@ -297,10 +309,10 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
             NSString *reason = @"mapFilter";
             @try {
                 CAFilter *filter = [self displacementFilter];
-                if (filter) reason = @"mapInputs";
                 NSArray *keys = [filter respondsToSelector:@selector(inputKeys)] ? filter.inputKeys : nil;
-                BOOL canApply = !keys.count || ([keys containsObject:@"inputMaskImage"] &&
-                    [keys containsObject:@"inputOffset"] && [keys containsObject:@"inputAmount"]);
+                if (filter) reason = keys.count ? @"mapInputs" : @"mapKeysMissing";
+                BOOL canApply = [keys containsObject:@"inputMaskImage"] &&
+                    [keys containsObject:@"inputOffset"] && [keys containsObject:@"inputAmount"];
                 if (filter && HUDBackdropView.layerClass != CALayer.class && canApply) {
                     _displacement = filter;
                     _lens = [HUDBackdropView new];
@@ -375,25 +387,32 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
         CGFloat band = MIN(self.refractionWidth, shortSide / 4);
         CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band);
+        NSString *failure = map ? @"mapApply" : @"mapAllocation";
         @try {
             if (map) {
                 _lens.layer.contentsScale = scale;
                 [_displacement setValue:(__bridge id)map forKey:@"inputMaskImage"];
-                [_displacement setValue:[NSValue valueWithCGPoint:CGPointMake(band * scale, band * scale)] forKey:@"inputOffset"];
+                NSValue *offset = [NSValue valueWithCGPoint:CGPointMake(band * scale, band * scale)];
+                [_displacement setValue:offset forKey:@"inputOffset"];
                 [_displacement setValue:@1 forKey:@"inputAmount"];
                 _lens.layer.filters = @[_displacement];
-                _mapSize = rect.size;
-                _opticalRadius = radius;
-                _mapScale = scale;
-                [self reportMaterial:@"displacementConfigured"];
+                CAFilter *installed = _lens.layer.filters.firstObject;
+                failure = @"mapReadback";
+                if ([installed valueForKey:@"inputMaskImage"] == (__bridge id)map &&
+                    [[installed valueForKey:@"inputOffset"] isEqual:offset] &&
+                    [[installed valueForKey:@"inputAmount"] isEqual:@1]) {
+                    _mapSize = rect.size;
+                    _opticalRadius = radius;
+                    _mapScale = scale;
+                    failure = nil;
+                    [self reportMaterial:@"displacementConfigured"];
+                }
             }
         } @catch (__unused NSException *exception) {
-            _mapSize = CGSizeZero;
+            failure = failure ?: @"mapApply";
         }
         if (map) CGImageRelease(map);
-        if (!map || !CGSizeEqualToSize(_mapSize, rect.size)) {
-            [self installRimBandsForReason:map ? @"mapApply" : @"mapAllocation"];
-        }
+        if (failure) [self installRimBandsForReason:failure];
     }
     _tint.frame = rect;
     _highlight.frame = rect;
@@ -401,6 +420,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     _edge.layer.cornerRadius = radius;
     CGFloat band = MIN(self.refractionWidth, shortSide / 4);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
+    _rimGlint.hidden = _rimShade.hidden = !_lens && !_rimBands;
     if ((_lens || _rimBands) && shortSide > 0) {
         CGFloat depth = band * 0.38;
         _caustic.lineWidth = MAX(0.5, band * 0.14);

@@ -661,6 +661,17 @@ static void testNativeSync(void) {
           [report containsString:@"windowLevel applied=2147483000 context=1234"] && [report containsString:@"player files unreadable errno=1"],
           "island geometry, window level and denied reads are exported");
     check([report containsString:@"key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1"], "the karaoke flag is exported");
+    [noisy appendString:@"11-29 12:01:00 glass material=rimResample reason=mapKeysMissing parameters=readback visual=unverified\n"
+                        @"11-29 12:01:01 glass material=rimResample reason=mapReadback parameters=readback visual=unverified\n"
+                        @"11-29 12:01:02 glass material=rimResample reason=mapReadback parameters=readback visual=untrusted-detail\n"
+                        @"11-29 12:01:03 glass material=rimResample reason=mapReadback parameters=readback visual=unverified\n"];
+    for (int i = 0; i < 42; i++) [noisy appendString:@"11-29 12:01:03 record yield reason=tap\n"];
+    [noisy writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"12:01:03 glass material=rimResample reason=mapReadback parameters=readback visual=unverified"] &&
+          ![report containsString:@"12:01:01 glass material=rimResample"] &&
+          ![report containsString:@"untrusted-detail"] && ![report containsString:@"reason=mapKeysMissing"],
+          "the latest material reason remains available after forty events, using only known fields");
 }
 
 int main(int argc, const char **argv) { @autoreleasepool {

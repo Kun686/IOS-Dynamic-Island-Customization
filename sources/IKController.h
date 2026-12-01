@@ -4,6 +4,9 @@ extern NSString *const IKSystemIslandDidChangeNotification;
 // 一条横屏横幅不再显示（飞完、队满被丢、被清空）时发出，userInfo 里 token 是它的编号。通知源据此解除这条通知的补图关联
 #define IKNotificationPresentationDidEndNotification @"IKNotificationPresentationDidEnd"
 
+// 飞行横幅和岛上的通知使用独立的令牌范围。补图和展示日志沿用创建时的路由。
+static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
+
 // 系统岛此刻的实际位置，来自 SpringBoard 的 SBSSystemApertureLayoutMonitor。
 // 覆盖模式用它决定胶囊至少要多宽；系统岛展开（长按、来电等）时胶囊让开。
 // 系统里没有这个类，或者连接被拒绝时，frames 一直是 nil，控制器改按最宽的情况留宽度

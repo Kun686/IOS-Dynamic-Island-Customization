@@ -1,0 +1,101 @@
+"""Attribute a player's Invalid Page fault using only a user-exported Apple .ips."""
+
+import argparse
+import json
+import re
+from pathlib import Path, PurePosixPath
+
+
+PLAYERS = {"com.tencent.qqmusic": "QQ 音乐", "com.netease.cloudmusic": "网易云音乐"}
+MAX_BYTES = 16 * 1024 * 1024
+REGION = re.compile(r"^[ \t]*--->[^\n]*?\b((?:0x)?[\da-f]+)-((?:0x)?[\da-f]+)[ \t]+(.*)$", re.I | re.M)
+
+
+def image_name(value):
+    if isinstance(value, str):
+        name = PurePosixPath(value).name
+        if re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9_. +-]{0,99}", name):
+            return name
+    return None
+
+
+def fault_address(report):
+    exception = report.get("exception") or {}
+    codes = exception.get("rawCodes")
+    if isinstance(codes, list) and len(codes) == 2 and type(codes[1]) is int and codes[1] > 0:
+        return codes[1]
+    codes = exception.get("codes")
+    if isinstance(codes, str):
+        match = re.fullmatch(r"\s*0x[\da-f]+\s*,\s*(0x[\da-f]+)\s*", codes, re.I)
+        if match:
+            return int(match[1], 16)
+    return None
+
+
+def inspect_report(path):
+    if not path.is_file():
+        raise ValueError("regular file required")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("report too large")
+    text = data.decode("utf-8-sig").strip()
+    header, end = json.JSONDecoder().raw_decode(text)
+    remainder = text[end:].strip()
+    report = json.loads(remainder) if remainder else header
+    if not isinstance(header, dict) or not isinstance(report, dict):
+        raise ValueError("invalid report")
+    bundle = (report.get("bundleInfo") or {}).get("CFBundleIdentifier") or header.get("bundleID")
+    player = PLAYERS.get(bundle.lower()) if isinstance(bundle, str) else None
+    if not player:
+        raise ValueError("unrecognized player")
+    term = report.get("termination") or {}
+    if term.get("namespace") != "CODESIGNING" or term.get("code") != 2:
+        return f"{player}：报告没有记录 CODESIGNING / 2。"
+
+    address = fault_address(report)
+    prefix = f"{player}：CODESIGNING / 2（Invalid Page）。"
+    if not address:
+        return prefix + "缺少故障地址，无法定位文件。"
+    matches = set()
+    for image in report.get("usedImages") or []:
+        if not isinstance(image, dict):
+            continue
+        base, size = image.get("base"), image.get("size")
+        if type(base) is int and type(size) is int and base <= address < base + size:
+            name = image_name(image.get("path")) or image_name(image.get("name"))
+            if name:
+                matches.add(name)
+    # Apple's arrow marks the faulting VM region. Only accept an explicit file
+    # on that same row and independently verify its half-open address range.
+    region_info = report.get("vmRegionInfo") or report.get("vmregioninfo") or ""
+    for region in REGION.finditer(region_info):
+        if int(region[1], 16) <= address < int(region[2], 16):
+            path_match = re.search(r"\s(/[^\n]*?)\s*$", region[3])
+            if path_match:
+                name = image_name(path_match[1])
+                if name:
+                    matches.add(name)
+    if len(matches) == 1:
+        return prefix + "故障地址位于 " + matches.pop() + "。"
+    if matches:
+        return prefix + "多个具名映射冲突，无法唯一定位文件。"
+    return prefix + "故障地址未匹配到具名映射，无法定位文件。"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reports", nargs="+", type=Path, metavar="FILE.ips")
+    errors = False
+    for index, path in enumerate(parser.parse_args().reports, 1):
+        try:
+            result = inspect_report(path)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            result = "无法读取为受支持的播放器崩溃报告。"
+            errors = True
+        print(f"报告 {index}　{result}")
+    return 2 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

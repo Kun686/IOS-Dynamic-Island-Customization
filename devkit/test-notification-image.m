@@ -23,7 +23,7 @@ static NSUInteger checks, presentations, activeNotificationToken, acceptedUpdate
 static NSMutableSet<NSNumber *> *flyingTokens;
 static NSMutableDictionary<NSNumber *, UIImage *> *flyImages;
 static UIImage *presentedImage;
-static BOOL presentedAsSender, requestedPortraitWait;
+static BOOL presentedAsSender, requestedPortraitWait, fixtureIslandRoute;
 
 @implementation IKPrefs
 @synthesize wechatLinkedAvatar = _wechatLinkedAvatar, douyinAvatarHost = _douyinAvatarHost;
@@ -54,6 +54,7 @@ static BOOL presentedAsSender, requestedPortraitWait;
     presentedAsSender = isSender;
     requestedPortraitWait = awaitingPortrait;
     activeNotificationToken = ++presentations;
+    if (!fixtureIslandRoute && UIInterfaceOrientationIsLandscape(self.orientation)) activeNotificationToken += IKFlyTokenBase;
     return activeNotificationToken;
 }
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
@@ -867,6 +868,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     linked.pending(bytes, 200, nil);
     waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "deliver the offline Douyin thumbnail");
     check(presentedAsSender && presentedImage.size.width == 160, "show the decoded Douyin sender in the original notification");
+    fixtureIslandRoute = YES;
+    shown = presentations;
+    [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == shown + 1; }, "direct invocation routes to the island with a landscape orientation");
+    networkLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    NSString *actualTarget = [NSString stringWithFormat:@"头像展示 target=portrait token=%lu source=payloadLink display=applied",
+                              (unsigned long)activeNotificationToken];
+    check([networkLog containsString:actualTarget], "diagnostic target follows the presentation token even when orientation differs");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

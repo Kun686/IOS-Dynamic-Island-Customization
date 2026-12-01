@@ -224,9 +224,12 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 
 - (void)glassMaterialChanged:(NSNotification *)note {
     IKGlassSurface *surface = note.object;
-    if (surface.superview == self.island && surface.materialStatus)
-        [IKPrefs log:[NSString stringWithFormat:@"glass material=%@%@", surface.materialStatus,
-                      surface.fallbackReason ? [@" reason=" stringByAppendingString:surface.fallbackReason] : @""]];
+    NSString *mode = surface.materialStatus;
+    if (surface.superview != self.island || !mode) return;
+    BOOL sampled = [mode isEqual:@"rimResample"] || [mode isEqual:@"displacementConfigured"];
+    [IKPrefs log:[NSString stringWithFormat:@"glass material=%@%@%@", mode,
+                  surface.fallbackReason ? [@" reason=" stringByAppendingString:surface.fallbackReason] : @"",
+                  sampled ? @" parameters=readback visual=unverified" : @""]];
 }
 
 - (void)musicChanged {
@@ -370,10 +373,6 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 }
 
 #pragma mark 横屏：消息飞过屏幕
-
-// 飞过屏幕的消息用单独的一段编号，和岛上通知的编号（notifToken）互不影响：
-// 横屏前岛上还有一条没到时间的通知时，它的收起不能被这边打乱
-static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 
 - (BOOL)fliesInLandscape {
     return [IKPrefs shared].landscapeFly && UIInterfaceOrientationIsLandscape(self.orientation);

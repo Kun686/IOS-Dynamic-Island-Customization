@@ -1237,7 +1237,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
         "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|notif fly orientation=[0-4] lane=(?:[0-2](?: from=queue)?|queued dropped=[0-9]{1,3})|notif fly skipped reason=emptyStage"
         "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
-        "|glass material=(classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|nativeClear|reduced|thermal|unavailable)(?: reason=(?:mapFilter|mapInputs|mapSetup|mapAllocation|mapApply|rimParameters))?"
+        "|glass material=((?:classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|nativeClear|reduced|thermal|unavailable)(?: reason=(?:mapFilter|mapKeysMissing|mapInputs|mapSetup|mapAllocation|mapApply|mapReadback|rimParameters))?(?: parameters=readback visual=unverified)?)"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"
         "|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?"
@@ -1245,16 +1245,22 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     NSRegularExpression *events = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
     NSMutableArray<NSString *> *entries = [NSMutableArray array];
     NSString *lastMaterial = nil;
+    NSString *lastMaterialLine = nil;
     for (NSTextCheckingResult *match in log ? [events matchesInString:log options:0 range:NSMakeRange(0,log.length)] : nil) {
         NSRange mode = [match rangeAtIndex:1];
         if (mode.location != NSNotFound) {
             NSString *material = [log substringWithRange:mode];
-            if ([material isEqual:lastMaterial]) continue;
+            // Keep the newest timestamp for a repeated configuration without
+            // spending more history slots on it.
+            if ([material isEqual:lastMaterial]) [entries removeObject:lastMaterialLine];
             lastMaterial = material;
+            lastMaterialLine = [log substringWithRange:match.range];
         }
         if (entries.count == 40) [entries removeObjectAtIndex:0];
         [entries addObject:[log substringWithRange:match.range]];
     }
+    if (lastMaterialLine && ![entries containsObject:lastMaterialLine])
+        [parts addObject:[@"玻璃材质上次记录 " stringByAppendingString:lastMaterialLine]];
     [parts addObject:entries.count ? @"悬浮窗最近的播放与切换记录" : @"悬浮窗尚无可导出的播放或切换记录。"];
     [parts addObjectsFromArray:entries];
     return [parts componentsJoinedByString:@"\n"];

@@ -101,6 +101,15 @@ int main(int argc, char **argv) { @autoreleasepool {
         check(![controller updateNotificationImage:portrait isSender:YES token:cancelled] &&
               ![controller isCurrentNotificationToken:second], "rotation cancels pending and flying portrait targets");
     }
+    check([@{@"landscapeFly":@NO, @"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES],
+          "set up landscape opt-out");
+    [prefs reload];
+    controller.orientation = UIInterfaceOrientationLandscapeLeft;
+    controller.suspended = YES; // HUDRootViewController applies both values when rotating.
+    check(![controller shouldTakeBundle:@"example.chat"], "ordinary notifications are not intercepted when landscape fly is off");
+    controller.suspended = NO;
+    NSUInteger direct = [controller showNotificationWithBundle:@"example.chat" appName:@"A" title:@"T" message:@"M" avatar:portrait];
+    check(direct < IKFlyTokenBase && [controller isCurrentNotificationToken:direct], "direct island presentations preserve the actual route in the token");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }
