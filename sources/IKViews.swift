@@ -384,8 +384,12 @@ struct NotifyView: View {
                     .pickerStyle(.menu)
                     SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
                               range: 0...100, step: 5, unit: "%")
+                    if store.s.liquidGlass {
+                        SliderRow(title: "横幅玻璃底色", value: $store.s.landscapeGlassTintPercent,
+                                  range: 0...60, step: 1, format: "%.0f", unit: "%")
+                    }
                     IKFlyPreview(style: store.s.landscapeFlyStyle, opacity: store.s.landscapeFlyOpacity, liquidGlass: store.s.liquidGlass,
-                                 glassTintPercent: store.s.glassTintPercent,
+                                 glassTintPercent: store.s.landscapeGlassTintPercent,
                                  titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
                                  messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
                         .frame(height: 62)
@@ -1481,11 +1485,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "玻璃主题可对照原背景并调整底色深浅，兼容模式的折射边带可调",
-        "加强玻璃文字阴影，横屏飞行横幅使用静态玻璃",
-        "新增通知头像取证信息。微信和抖音仅提供系统图片代理时，好友头像仍在排查",
+        "通知图片的请求和结果可以在一次 USB 采样中对照。微信和抖音的代理头像仍在排查",
+        "胶囊变形结束后折射渐显，玻璃状态只在材质切换时记录",
+        "横屏玻璃横幅可单独调整底色深浅，默认加深以衬托白字",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.20", "新增玻璃对照预览、底色和折射边带调节，记录通知图片请求的字段类型"),
         ("0.7.19", "使用轮廓网格折射，呼吸背光范围可调至 16–48 pt"),
         ("0.7.18", "加入液态玻璃主题、横屏声波和横幅不透明度调节"),
         ("0.7.17", "加入彗星、纸飞机和跳跳动画，播放器插件支持启动保护"),

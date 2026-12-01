@@ -20,10 +20,27 @@
 #ifndef IKNotifLogPath
 #define IKNotifLogPath @"/var/mobile/Library/IslandKit/notif.log"
 #endif
+#ifndef IKAvatarSystemLog
+#define IKAvatarSystemLog(line) os_log(OS_LOG_DEFAULT, "%{public}@", (line))
+#endif
 
 static NSString *const IKIntentsProxyScheme = @"intents-remote-image-proxy";
 static NSString *const IKIntentsImageServiceIdentifier = @"com.apple.Intents.INImageServiceConnection";
 static NSString *const IKStorageServiceQueryKey = @"storageServiceIdentifier";
+
+// The USB reader recognizes this fixed schema. Error userInfo and notification values stay out of the system marker.
+static void IKAvatarResult(NSUInteger trace, NSString *stage, NSString *status, NSError *error, NSUInteger source) {
+    static NSSet<NSString *> *domains;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        domains = [NSSet setWithObjects:INIntentErrorDomain, NSPOSIXErrorDomain, NSCocoaErrorDomain, NSOSStatusErrorDomain,
+                   NSMachErrorDomain, NSURLErrorDomain, @"IslandKitAvatar", nil];
+    });
+    NSString *domain = error ? ([domains containsObject:error.domain] ? error.domain : @"other") : @"-";
+    NSString *line = [NSString stringWithFormat:@"IKAvatar result=%lu stage=%@ status=%@ domain=%@ code=%ld source=%lu",
+                      (unsigned long)trace, stage, status, domain, (long)error.code, (unsigned long)source];
+    IKAvatarSystemLog(line);
+}
 
 static NSString *IKNotificationVersion(void) {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
@@ -559,7 +576,7 @@ static NSString *IKIntentsImageServiceAttemptMarker(void) {
     return [[IKNotifLogPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:name];
 }
 
-static id IKReadProxyFromIntentsImageService(id proxy, NSString *source, NSString **status) {
+static id IKReadProxyFromIntentsImageService(id proxy, NSString *source, NSString **status, NSError **serviceError) {
     NSString *marker = nil;
     BOOL marked = NO, invoked = NO;
     @try {
@@ -597,6 +614,7 @@ static id IKReadProxyFromIntentsImageService(id proxy, NSString *source, NSStrin
         invoked = YES;
         id image = ((id (*)(id, SEL, id, NSError *__autoreleasing *))objc_msgSend)(proxy, retrieve, service, &error);
         if (error) {
+            if (serviceError) *serviceError = error;
             *status = [@"error " stringByAppendingString:IKImageErrorChain(error)];
         } else if (image && image != proxy) {
             *status = @"returnedImage";
@@ -615,7 +633,8 @@ static id IKReadProxyFromIntentsImageService(id proxy, NSString *source, NSStrin
     return nil;
 }
 
-static id IKReadProxyFromAdvertisedService(id proxy, NSArray<NSURLQueryItem *> *items, NSString **status) {
+static id IKReadProxyFromAdvertisedService(id proxy, NSArray<NSURLQueryItem *> *items, NSString **status, NSError **serviceError) {
+    if (serviceError) *serviceError = nil;
     NSString *identifier = nil, *source = nil;
     for (NSURLQueryItem *item in items) {
         if (![item.name isEqualToString:IKStorageServiceQueryKey]) continue;
@@ -644,27 +663,36 @@ static id IKReadProxyFromAdvertisedService(id proxy, NSArray<NSURLQueryItem *> *
         *status = [NSString stringWithFormat:@"skipped reason=unsupportedServiceIdentifier serviceSource=%@", source];
         return nil;
     }
-    id image = IKReadProxyFromIntentsImageService(proxy, source, status);
+    id image = IKReadProxyFromIntentsImageService(proxy, source, status, serviceError);
     *status = [*status stringByAppendingFormat:@" serviceSource=%@", source];
     return image;
 }
 
 static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *senderKey, NSUInteger trace, void (^reply)(UIImage *, NSString *)) {
     UIImage *local = suppliedImage ? nil : IKImageFromRemoteURL(url);
-    if (local) { reply(local, @"local"); return; }
-    if (!suppliedImage && ![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) return;
+    if (local) { IKAvatarResult(trace, @"local", @"ok", nil, trace); reply(local, @"local"); return; }
+    if (!suppliedImage && ![url.scheme.lowercaseString isEqual:IKIntentsProxyScheme]) {
+        IKAvatarResult(trace, @"input", @"unsupported", nil, trace);
+        return;
+    }
     id proxy = suppliedImage;
     @try {
         if (!proxy) proxy = [INImage imageWithURL:url];
     } @catch (__unused NSException *e) {}
-    if (!proxy) { IKNotifLog(@"头像阶段 create=unavailable trace=%lu", (unsigned long)trace); return; }
+    if (!proxy) {
+        IKAvatarResult(trace, @"input", @"unavailable", nil, trace);
+        IKNotifLog(@"头像阶段 create=unavailable trace=%lu", (unsigned long)trace);
+        return;
+    }
     IKLogINImageMethodsOnce(proxy);
     __block BOOL delivered = NO;
     __block BOOL timedOut = NO;
     __block BOOL publicDone = NO, proxyDone = NO;
+    __block NSUInteger sourceTrace = trace;
     void (^finish)(UIImage *, NSString *) = ^(UIImage *image, NSString *stage) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (delivered) return;
+            IKAvatarResult(trace, stage, image ? @"ok" : @"empty", nil, [stage isEqual:@"publicFetch"] ? trace : sourceTrace);
             if ([stage isEqual:@"publicFetch"]) publicDone = YES;
             else proxyDone = YES;
             if (image) {
@@ -680,17 +708,20 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
         SEL resolve = NSSelectorFromString(@"_proxiedImageWithError:");
         if (!IKCanResolveProxy(proxy, resolve)) {
             proxyDone = YES;
+            IKAvatarResult(trace, @"default", @"unavailable", nil, trace);
             IKNotifLog(@"头像阶段 resolve=unavailable trace=%lu", (unsigned long)trace);
             return;
         }
         // The main queue owns the two real outstanding service calls. A UI timeout cannot release one.
         typedef void (^ResultHandler)(id, UIImage *, NSError *, BOOL, BOOL, NSUInteger);
-        static NSMutableDictionary<id<NSCopying>,ResultHandler> *pending;
+        static NSMutableDictionary<id<NSCopying>,NSDictionary *> *pending;
         if (!pending) pending = [NSMutableDictionary dictionary];
         id<NSCopying> key = senderKey && url ? (id)@[senderKey,url] : (id)NSUUID.UUID;
         ResultHandler replyToLatest = ^(id result, UIImage *concrete, NSError *error, BOOL sameProxy, BOOL usedService, NSUInteger lookupTrace) {
-            if (lookupTrace != trace)
+            if (lookupTrace != trace) {
+                IKAvatarResult(trace, @"default", @"shared", nil, lookupTrace);
                 IKNotifLog(@"头像阶段 resolve=shared trace=%lu sourceTrace=%lu", (unsigned long)trace, (unsigned long)lookupTrace);
+            }
             if (delivered) return;
             if (error || !result || sameProxy) {
                 proxyDone = YES;
@@ -701,17 +732,27 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
                 IKFetchIntentsImage(result, ^(UIImage *decoded) { finish(decoded, usedService ? @"serviceFetch" : @"resolvedFetch"); });
             }
         };
-        IKAvatarAdmission admission = IKAwaitAvatar(pending,key,replyToLatest);
-        if (admission == IKAvatarJoined) { IKNotifLog(@"头像阶段 resolve=joined trace=%lu", (unsigned long)trace); return; }
+        NSNumber *original = pending[key][@"source"] ?: @(trace);
+        sourceTrace = original.unsignedIntegerValue;
+        IKAvatarAdmission admission = IKAwaitAvatar(pending, key, @{@"source":original, @"reply":[replyToLatest copy]});
+        if (admission == IKAvatarJoined) {
+            IKAvatarResult(trace, @"default", @"joined", nil, sourceTrace);
+            IKNotifLog(@"头像阶段 resolve=joined trace=%lu", (unsigned long)trace);
+            return;
+        }
         if (admission == IKAvatarBusy) {
             proxyDone = YES;
+            IKAvatarResult(trace, @"default", @"busy", nil, trace);
             IKNotifLog(@"头像阶段 resolve=busy publicOnly=1 trace=%lu", (unsigned long)trace);
             return;
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
             NSError *error = nil;
             id result = IKReadProxyImage(proxy, resolve, &error);
+            NSString *outcome = error ? @"error" : (!result ? @"empty" : (result == proxy ? @"sameProxy" : @"returnedImage"));
+            IKAvatarResult(trace, @"default", outcome, error, trace);
             NSString *serviceStatus = nil;
+            NSError *serviceError = nil;
             BOOL usedService = NO;
             if ([error.domain isEqual:INIntentErrorDomain] && error.code == INIntentErrorImageStorageFailed) {
                 serviceStatus = @"skipped reason=defaultReturnedObject";
@@ -720,13 +761,18 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
                     // may belong to another image.
                     NSArray<NSURLQueryItem *> *items = IKProxyQueryItems(suppliedImage ? IKValue(proxy, @"_URLRepresentation") : url);
                     if (!items && suppliedImage) items = IKProxyQueryItems(IKValue(proxy, @"imageURL"));
-                    id serviceImage = IKReadProxyFromAdvertisedService(proxy, items, &serviceStatus);
+                    id serviceImage = IKReadProxyFromAdvertisedService(proxy, items, &serviceStatus, &serviceError);
                     if (serviceImage) {
                         result = serviceImage;
                         error = nil;
                         usedService = YES;
                     }
                 }
+            }
+            if (serviceStatus) {
+                // The first word is the internal outcome; the rest can include NSError key names.
+                NSString *status = [serviceStatus componentsSeparatedByString:@" "].firstObject;
+                IKAvatarResult(trace, @"service", status, serviceError, trace);
             }
             UIImage *concrete = nil;
             if (result && result != proxy) {
@@ -743,7 +789,8 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
                 if (error) IKNotifLog(@"头像阶段 resolve=error %@ trace=%lu", IKImageErrorChain(error), (unsigned long)trace);
                 if (serviceStatus) IKNotifLog(@"头像阶段 serviceResolve=%@ defaultCode=%ld trace=%lu", serviceStatus,
                                               (long)INIntentErrorImageStorageFailed, (unsigned long)trace);
-                ResultHandler handler = pending[key];
+                ResultHandler handler = pending[key][@"reply"];
+                if (handler != replyToLatest) proxyDone = YES;
                 [pending removeObjectForKey:key];
                 if (handler) handler(result,concrete,error,sameProxy,usedService,trace);
             });
@@ -752,6 +799,7 @@ static void IKResolveNotificationImage(id suppliedImage, NSURL *url, NSArray *se
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (!delivered && (!publicDone || !proxyDone)) {
             timedOut = YES;
+            IKAvatarResult(trace, @"wait", @"timeout", nil, sourceTrace);
             IKNotifLog(@"头像阶段 timeout=5s waitingPublic=%d waitingProxy=%d trace=%lu", !publicDone, !proxyDone, (unsigned long)trace);
         }
     });
@@ -1363,7 +1411,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 NSUInteger trace = ++sequence;
                 const char *appKind = [bundleID isEqual:@"com.tencent.xin"] ? "wechat" :
                     ([bundleID.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? "douyin" : "other");
-                os_log(OS_LOG_DEFAULT, "IKAvatar request=%{public}lu app=%{public}s", (unsigned long)trace, appKind);
+                NSString *marker = [NSString stringWithFormat:@"IKAvatar request=%lu app=%s", (unsigned long)trace, appKind];
+                IKAvatarSystemLog(marker);
                 IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
                            IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender",

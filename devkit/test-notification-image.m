@@ -7,6 +7,14 @@
 #import "IKPrefs.h"
 
 static NSString *logFile;
+static NSMutableSet<NSString *> *systemEvents;
+static void recordSystemEvent(NSString *line) {
+    @synchronized (systemEvents) { [systemEvents addObject:line]; }
+}
+static BOOL sawSystemEvent(NSString *line) {
+    @synchronized (systemEvents) { return [systemEvents containsObject:line]; }
+}
+#define IKAvatarSystemLog(line) recordSystemEvent(line)
 #define IKNotifLogPath logFile
 #import "../sources/IKNotificationSource.m"
 
@@ -90,6 +98,7 @@ static BOOL presentedAsSender;
 @property(nonatomic, copy) NSString *fixtureService;
 @property(nonatomic, copy) NSURL *fixtureProxyURL;
 @property(nonatomic, strong) UIImage *fixtureImage;
+@property(nonatomic, strong) NSError *fixtureServiceError;
 @property(nonatomic) NSUInteger serviceCalls;
 @property(nonatomic, strong) dispatch_semaphore_t defaultGate;
 @end
@@ -103,6 +112,7 @@ static BOOL presentedAsSender;
 }
 - (id)retrieveProxiedImageSynchronouslyUsingService:(id)service error:(NSError **)error {
     self.serviceCalls++;
+    if (self.fixtureServiceError) { *error = self.fixtureServiceError; return nil; }
     return [IKValue(service, @"serviceIdentifier") isEqual:self.fixtureService] ? self.fixtureImage : nil;
 }
 @end
@@ -143,6 +153,7 @@ static FixtureBulletin *bulletin(id content, NSDictionary *context) {
 }
 
 int main(int argc, char **argv) { @autoreleasepool {
+    systemEvents = [NSMutableSet set];
     if (argc != 2) return 2;
     NSURL *directory = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
     logFile = [directory URLByAppendingPathComponent:@"notif.log"].path;
@@ -270,6 +281,9 @@ int main(int argc, char **argv) { @autoreleasepool {
             [line containsString:[@"contextFields=" stringByAppendingString:IKContextFieldSummary(fields)]]) loggedSchema = YES;
     check(loggedSchema && ![requestLog containsString:@"privateNestedName"] && ![requestLog containsString:@"123456789"],
           "write the redacted schema on the real image request line");
+    check(sawSystemEvent(@"IKAvatar request=1 app=wechat") &&
+          sawSystemEvent(@"IKAvatar result=1 stage=publicFetch status=ok domain=- code=0 source=1"),
+          "pair the real bulletin request and public image delivery in system telemetry");
 
     [notifications handleBulletin:bulletin(nil, payload) feed:1 fresh:YES];
     [notifications handleBulletin:bulletin(content, nil) feed:1 fresh:YES];
@@ -422,7 +436,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             accessorProxy.fixtureImage = inlineImage;
             NSString *status = nil;
             NSString *accessor = klass == FixtureProxyWithUnderscoredService.class ? @"_storageServiceIdentifier" : @"storageServiceIdentifier";
-            check(IKReadProxyFromAdvertisedService(accessorProxy, nil, &status) == inlineImage &&
+            check(IKReadProxyFromAdvertisedService(accessorProxy, nil, &status, nil) == inlineImage &&
                   [status isEqual:[@"returnedImage serviceSource=" stringByAppendingString:accessor]] &&
                   accessorProxy.serviceCalls == 1, "use each accessor as a fallback when a proxy provides no service URL");
         }
@@ -430,11 +444,20 @@ int main(int argc, char **argv) { @autoreleasepool {
         check([NSFileManager.defaultManager createDirectoryAtPath:serviceMarker withIntermediateDirectories:NO attributes:nil error:nil],
               "simulate a service call that did not finish");
         NSString *status = nil;
-        check(!IKReadProxyFromAdvertisedService(knownService, serviceItems, &status) &&
+        check(!IKReadProxyFromAdvertisedService(knownService, serviceItems, &status, nil) &&
               [status isEqual:@"skipped reason=unfinishedServiceAttempt serviceSource=url"] &&
               knownService.serviceCalls == 1 && [NSFileManager.defaultManager fileExistsAtPath:serviceMarker],
               "leave an unfinished marker in place and skip further direct service calls");
         check([NSFileManager.defaultManager removeItemAtPath:serviceMarker error:nil], "remove the fixture marker");
+        knownService.fixtureServiceError = [NSError errorWithDomain:INIntentErrorDomain code:6004
+                                                           userInfo:@{NSLocalizedDescriptionKey:@"private fixture detail"}];
+        IKResolveNotificationImage(knownService, nil, nil, 51, ^(UIImage *image, NSString *route) {
+            check(NO, "a failed fallback cannot deliver an image");
+        });
+        waitFor(^BOOL{
+            return sawSystemEvent(@"IKAvatar result=51 stage=default status=error domain=IntentsErrorDomain code=6002 source=51") &&
+                   sawSystemEvent(@"IKAvatar result=51 stage=service status=error domain=IntentsErrorDomain code=6004 source=51");
+        }, "correlate both errors via system telemetry alone and omit error descriptions");
     }
     FixtureProxyWithService *unknownService = class_createInstance(FixtureProxyWithService.class, 0);
     unknownService.fixtureService = knownService.fixtureService;
@@ -450,23 +473,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(unknownService.serviceCalls == 0, "do not open a different service when the URL takes precedence");
 
     unknownService.defaultGate = dispatch_semaphore_create(0);
-    for (NSUInteger request = 70; request <= 71; request++)
+    for (NSUInteger request = 70; request <= 72; request++)
         IKResolveNotificationImage(unknownService, unknownService.fixtureProxyURL, @[@"fixture-thread"], request,
                                    ^(UIImage *image, NSString *stage) { check(NO, "a shared failed lookup cannot supply pixels"); });
     waitFor(^BOOL{
         NSString *entries = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
-        return [entries containsString:@"resolve=joined trace=71"];
+        return [entries containsString:@"resolve=joined trace=72"];
     }, "identify the request that joined an outstanding lookup");
     dispatch_semaphore_signal(unknownService.defaultGate);
     waitFor(^BOOL{
         NSString *entries = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
-        return [entries containsString:@"resolve=shared trace=71 sourceTrace=70"] &&
+        return [entries containsString:@"resolve=shared trace=72 sourceTrace=70"] &&
                [entries containsString:@"resolve=error domain=IntentsErrorDomain code=6002 keys=[] trace=70"] &&
                [entries containsString:@"reason=unsupportedServiceIdentifier serviceSource=url defaultCode=6002 trace=70"];
     }, "associate both lookup results with their originating request and link the later recipient");
+    check(sawSystemEvent(@"IKAvatar result=71 stage=default status=joined domain=- code=0 source=70") &&
+          sawSystemEvent(@"IKAvatar result=72 stage=default status=joined domain=- code=0 source=70") &&
+          sawSystemEvent(@"IKAvatar result=72 stage=default status=shared domain=- code=0 source=70") &&
+          sawSystemEvent(@"IKAvatar result=70 stage=service status=skipped domain=- code=0 source=70"),
+          "link a joined request to the original service result in the USB recording");
 
     NSString *skipped = nil;
-    check(!IKReadProxyFromAdvertisedService(unknownService, IKProxyQueryItems(repeated), &skipped) &&
+    check(!IKReadProxyFromAdvertisedService(unknownService, IKProxyQueryItems(repeated), &skipped, nil) &&
           [skipped isEqual:@"skipped reason=ambiguousServiceIdentifier serviceSource=url"],
           "reject a repeated storage service key");
     FixtureProxyImage *missingService = class_createInstance(FixtureProxyImage.class, 0);

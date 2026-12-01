@@ -117,7 +117,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         _cornerLimit = CGFLOAT_MAX;
         _meshRadius = -1;
         _staticMaterial = staticMaterial;
-        _tintPercent = 12;
+        _tintPercent = staticMaterial ? 55 : 12;
         _refractionWidth = 6;
         _tint = [UIView new];
         [self addSubview:_tint];
@@ -211,15 +211,12 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
     _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
-    if (_lens && self.geometryTransition) {
-        _lens.hidden = YES;
-        [self reportMaterial:@"transition"];
-    }
+    if (self.geometryTransition) _lens.hidden = YES;
     [self setNeedsLayout];
 }
 
 - (void)setTintPercent:(CGFloat)tint {
-    tint = isfinite(tint) ? MIN(60, MAX(0, tint)) : 12;
+    tint = isfinite(tint) ? MIN(60, MAX(0, tint)) : (_staticMaterial ? 55 : 12);
     if (_tintPercent == tint) return;
     _tintPercent = tint;
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:tint / 100];
@@ -238,8 +235,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _geometryTransition = transition;
     if (!_lens) return;
     if (transition) {
+        [_lens.layer removeAnimationForKey:@"ik.glass.resume"];
         _lens.hidden = YES;
-        [self reportMaterial:@"transition"];
     }
     [self setNeedsLayout];
 }
@@ -284,7 +281,16 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         }
     }
     if (_lens && !self.geometryTransition && shortSide > 0) {
-        _lens.hidden = NO;
+        if (_lens.hidden) {
+            _lens.hidden = NO;
+            if (!UIAccessibilityIsReduceMotionEnabled()) {
+                CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+                fade.fromValue = @0;
+                fade.toValue = @1;
+                fade.duration = 0.15;
+                [_lens.layer addAnimation:fade forKey:@"ik.glass.resume"];
+            }
+        }
         [self reportMaterial:@"meshConfigured"];
     }
     _tint.frame = rect;

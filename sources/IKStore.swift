@@ -35,6 +35,7 @@ struct Settings {
     var landscapeFlyOpacity = 100.0
     var liquidGlass = false
     var glassTintPercent = 12.0
+    var landscapeGlassTintPercent = 55.0
     var glassRefractionWidth = 6.0
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
@@ -81,6 +82,7 @@ struct Settings {
         landscapeFlyOpacity = bounded("landscapeFlyOpacity", 100, 0...100)
         liquidGlass = d["liquidGlass"] as? Bool ?? false
         glassTintPercent = bounded("glassTintPercent", 12, 0...60)
+        landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", glassTintPercent == 12 ? 55 : glassTintPercent, 0...60)
         glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...10)
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
@@ -137,7 +139,8 @@ struct Settings {
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
-            "glassTintPercent": glassTintPercent, "glassRefractionWidth": glassRefractionWidth,
+            "glassTintPercent": glassTintPercent, "landscapeGlassTintPercent": landscapeGlassTintPercent,
+            "glassRefractionWidth": glassRefractionWidth,
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
             "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,
             "fitSystemIsland": fitSystemIsland,

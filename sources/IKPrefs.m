@@ -163,6 +163,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.landscapeFlyOpacity = bounded(@"landscapeFlyOpacity", 100, 0, 100);
     self.liquidGlass = [d[@"liquidGlass"] isKindOfClass:NSNumber.class] && [d[@"liquidGlass"] boolValue];
     self.glassTintPercent = bounded(@"glassTintPercent", 12, 0, 60);
+    self.landscapeGlassTintPercent = bounded(@"landscapeGlassTintPercent", self.glassTintPercent == 12 ? 55 : self.glassTintPercent, 0, 60);
     self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 10);
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);

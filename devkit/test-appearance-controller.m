@@ -22,12 +22,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *legacy = @{@"landscapeFlyStyle":@4, @"notifApps":@[@"example.chat"]};
     check([legacy writeToFile:IKPrefsPath atomically:YES], "prepare an old preference file");
     IKPrefs *prefs = IKPrefs.shared;
+    check(prefs.landscapeGlassTintPercent == 55 && prefs.glassTintPercent == 12, "default static banner is darker than the island");
     check(prefs.backlightRadius == 32, "default radius for older settings");
     check(!prefs.liquidGlass && prefs.landscapeFlyOpacity == 100 && prefs.landscapeFlyStyle == 4,
           "load classic defaults and preserve the saved random selection");
 
     NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
-                             @"glassTintPercent":@38, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
+                             @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
     check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
     [prefs reload];
     UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
@@ -43,7 +44,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
     IKFlyByItem *item = [[stage valueForKey:@"items"] firstObject];
     check(item.live && item.token == token && item.style == IKFlyStyleEcho, "launch the requested sound waves");
-    check([[item valueForKey:@"glassSurface"] tintPercent] == 38, "the banner inherits the selected tint");
+    check([[item valueForKey:@"glassSurface"] tintPercent] == 22, "the banner inherits its independent tint");
     check(stage.liquidGlass && fabs(stage.alpha - 0.35) < 0.001 && !stage.userInteractionEnabled,
           "apply the stage opacity and material while passing touches through");
 

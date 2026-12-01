@@ -416,7 +416,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     self.flyStage.style = (IKFlyStyle)p.landscapeFlyStyle;
     self.flyStage.alpha = p.landscapeFlyOpacity / 100;
     self.flyStage.liquidGlass = p.liquidGlass;
-    self.flyStage.glassTintPercent = p.glassTintPercent;
+    self.flyStage.glassTintPercent = p.landscapeGlassTintPercent;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
                                     titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
     // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色
@@ -1139,7 +1139,7 @@ static NSInteger IKStateKind(IKState state) {
         IKPrefs *flyPrefs = [IKPrefs shared];
         self.flyStage.alpha = flyPrefs.landscapeFlyOpacity / 100;
         self.flyStage.liquidGlass = flyPrefs.liquidGlass;
-        self.flyStage.glassTintPercent = flyPrefs.glassTintPercent;
+        self.flyStage.glassTintPercent = flyPrefs.landscapeGlassTintPercent;
         if (![self fliesInLandscape] || !flyPrefs.enabled || !flyPrefs.notifEnabled) [self.flyStage removeAllItems];
     }
     if (!self.island) return;

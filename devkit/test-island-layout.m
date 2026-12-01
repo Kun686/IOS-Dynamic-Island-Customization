@@ -857,17 +857,31 @@ int main(void) { @autoreleasepool {
     id mesh = [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"];
     [legacy setNeedsLayout]; [legacy layoutIfNeeded];
     check(mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"], "reuse the mesh at an unchanged size");
+    __block NSUInteger materialChanges = 0;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:legacy queue:nil
+                                                              usingBlock:^(NSNotification *note) { materialChanges++; }];
     legacy.geometryTransition = YES;
     legacy.refractionWidth = 10;
     legacy.frame = CGRectMake(0, 0, 220, 50);
     [legacy layoutIfNeeded];
-    check([legacy.materialStatus isEqual:@"transition"] && [[legacy valueForKey:@"lens"] isHidden] &&
+    check([legacy.materialStatus isEqual:@"meshConfigured"] && [[legacy valueForKey:@"lens"] isHidden] &&
           mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
           "keep the old mesh offscreen throughout the size transition");
     legacy.geometryTransition = NO;
     [legacy layoutIfNeeded];
     check(![[legacy valueForKey:@"lens"] isHidden] && mesh != [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"],
           "resume with the final size and current refraction setting");
+    CALayer *lensLayer = [[legacy valueForKey:@"lens"] layer];
+    CABasicAnimation *resume = (CABasicAnimation *)[lensLayer animationForKey:@"ik.glass.resume"];
+    check(UIAccessibilityIsReduceMotionEnabled() ? !resume :
+          (near(resume.duration, 0.15, 0.001) && [resume.fromValue isEqual:@0] && [resume.toValue isEqual:@1]),
+          "fade in only the restored lens and respect Reduce Motion");
+    legacy.geometryTransition = YES;
+    check(![lensLayer animationForKey:@"ik.glass.resume"], "cancel the fade when a second morph interrupts it");
+    legacy.geometryTransition = NO;
+    [legacy layoutIfNeeded];
+    check(materialChanges == 0, "resizing the active mesh emits no material change events");
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
     verifyStripeRefraction(legacy, NO);
     legacy.refractionWidth = 2;
     [legacy layoutIfNeeded];

@@ -2210,7 +2210,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
         _items = [NSMutableArray array];
         _waiting = [NSMutableArray array];
         _previousRandomIndex = NSNotFound;
-        _glassTintPercent = 12;
+        _glassTintPercent = 55;
         // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
         _edgeMask = [CAGradientLayer layer];
         _edgeMask.startPoint = CGPointMake(0, 0.5);

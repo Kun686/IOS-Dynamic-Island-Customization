@@ -38,6 +38,7 @@
 @property (nonatomic) double landscapeFlyOpacity;    // 整条横幅的不透明度，0…100
 @property (nonatomic) BOOL liquidGlass;
 @property (nonatomic) CGFloat glassTintPercent;
+@property (nonatomic) CGFloat landscapeGlassTintPercent;
 @property (nonatomic) CGFloat glassRefractionWidth;
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
