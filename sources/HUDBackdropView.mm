@@ -85,6 +85,9 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 @implementation IKGlassSurface {
     HUDBackdropView *_lens;
     CAFilter *_displacement;
+    NSArray<HUDBackdropView *> *_rimBands;
+    CAGradientLayer *_rimGlint;
+    CAGradientLayer *_rimShade;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
     UIView *_tint;
@@ -94,6 +97,21 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CGSize _mapSize;
     CGFloat _opticalRadius;
     BOOL _staticMaterial;
+}
+
+// A directional reflection and a separate dark grazing edge. Both are
+// masked to the shell; changing their width never tints the centre.
+static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
+    CAGradientLayer *light = [CAGradientLayer layer];
+    light.startPoint = direction;
+    light.endPoint = CGPointMake(1 - direction.x, 1 - direction.y);
+    light.colors = @[(id)color.CGColor, (id)[color colorWithAlphaComponent:0].CGColor];
+    light.locations = @[@0, @0.62];
+    CAShapeLayer *stroke = [CAShapeLayer layer];
+    stroke.fillColor = nil;
+    stroke.strokeColor = UIColor.blackColor.CGColor;
+    light.mask = stroke;
+    return light;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -131,6 +149,12 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         if (!staticMaterial) [_edge.layer addSublayer:_caustic];
         _highlight.maskView = _edge;
         [self addSubview:_highlight];
+        if (!staticMaterial) {
+            _rimGlint = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.18, 0));
+            _rimShade = IKRimLight([UIColor colorWithWhite:0 alpha:0.14], CGPointMake(0.82, 1));
+            [self.layer addSublayer:_rimShade];
+            [self.layer addSublayer:_rimGlint];
+        }
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(environmentChanged:) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(environmentChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
@@ -168,9 +192,92 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     return nil;
 }
 
+- (CAFilter *)displacementFilter {
+    return [CAFilter filterWithType:@"displacementMap"];
+}
+
+// The older compositor can rescale a live backdrop even on systems without
+// displacementMap. Each band samples the backdrop at a different scale;
+// disjoint masks leave the flat centre untouched.
+- (void)installRimBandsForReason:(NSString *)reason {
+    _fallbackReason = reason;
+    [_lens removeFromSuperview];
+    _lens = nil;
+    _displacement = nil;
+    _mapSize = CGSizeZero;
+    NSMutableArray *bands = [NSMutableArray array];
+    @try {
+        if (HUDBackdropView.layerClass != CALayer.class) {
+            for (NSUInteger i = 0; i < 4; i++) {
+                CAFilter *filter = [CAFilter filterWithName:kCAFilterLanczosResize];
+                if (!filter) break;
+                [filter setValue:@1 forKey:@"inputScale"];
+                [filter setValue:@1 forKey:@"inputAspectRatio"];
+                HUDBackdropView *view = [HUDBackdropView new];
+                view.opaque = NO;
+                CAShapeLayer *mask = [CAShapeLayer layer];
+                mask.fillRule = kCAFillRuleEvenOdd;
+                view.layer.mask = mask;
+                view.layer.filters = @[filter];
+                [bands addObject:view];
+            }
+        }
+    } @catch (__unused NSException *exception) {
+        [bands removeAllObjects];
+    }
+    if (bands.count == 4) {
+        _rimBands = [bands copy];
+        for (UIView *view in bands) [self insertSubview:view belowSubview:_tint];
+        [self reportMaterial:@"rimResample"];
+    } else {
+        [self reportMaterial:@"unavailable"];
+    }
+}
+
+- (void)layoutRimBands:(CGRect)rect radius:(CGFloat)radius band:(CGFloat)band {
+    if (!_rimBands.count || (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius)) return;
+    // Concentrate two bands on the steepest part of the surface.
+    const CGFloat edges[] = {0, 0.10, 0.25, 0.50, 1};
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try {
+        for (NSUInteger i = 0; i < _rimBands.count; i++) {
+            CGFloat outer = edges[i] * band, inner = edges[i + 1] * band;
+            HUDBackdropView *view = _rimBands[i];
+            view.frame = rect;
+            CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
+            mask.frame = view.bounds;
+            UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, outer, outer)
+                                                             cornerRadius:MAX(0, radius - outer)];
+            [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, inner, inner)
+                                                        cornerRadius:MAX(0, radius - inner)]];
+            mask.path = ring.CGPath;
+            CGFloat offset = band * IKRefractedOffset((edges[i] + edges[i + 1]) * 0.5);
+            CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
+            CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
+            CAFilter *filter = view.layer.filters.firstObject;
+            [filter setValue:@(sy) forKey:@"inputScale"];
+            [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
+            view.layer.filters = @[filter];
+        }
+        _mapSize = rect.size;
+        _opticalRadius = radius;
+    } @catch (__unused NSException *exception) {
+        for (UIView *view in _rimBands) [view removeFromSuperview];
+        _rimBands = nil;
+        _fallbackReason = @"rimParameters";
+        [self reportMaterial:@"unavailable"];
+    } @finally {
+        [CATransaction commit];
+    }
+}
+
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
     BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateSerious;
     if (!live) {
+        for (UIView *band in _rimBands) [band removeFromSuperview];
+        _rimBands = nil;
+        _fallbackReason = nil;
         [_native removeFromSuperview];
         [_lens removeFromSuperview];
         _native = nil;
@@ -179,18 +286,22 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         _mapSize = CGSizeZero;
         _opticalRadius = -1;
         [self reportMaterial:reduced ? @"reduced" : (_staticMaterial ? @"staticBanner" : @"thermal")];
-    } else if (!_native && !_lens) {
+    } else if (!_native && !_lens && !_rimBands) {
+        _fallbackReason = nil;
         UIVisualEffect *effect = [self nativeEffect];
         if (effect) {
             _native = [[UIVisualEffectView alloc] initWithEffect:effect];
             [self insertSubview:_native atIndex:0];
             [self reportMaterial:@"nativeClear"];
         } else {
+            NSString *reason = @"mapFilter";
             @try {
-                CAFilter *filter = [CAFilter filterWithType:@"displacementMap"];
-                NSArray *keys = filter.inputKeys;
-                if (HUDBackdropView.layerClass != CALayer.class && [keys containsObject:@"inputMaskImage"] &&
-                    [keys containsObject:@"inputOffset"] && [keys containsObject:@"inputAmount"]) {
+                CAFilter *filter = [self displacementFilter];
+                if (filter) reason = @"mapInputs";
+                NSArray *keys = [filter respondsToSelector:@selector(inputKeys)] ? filter.inputKeys : nil;
+                BOOL canApply = !keys.count || ([keys containsObject:@"inputMaskImage"] &&
+                    [keys containsObject:@"inputOffset"] && [keys containsObject:@"inputAmount"]);
+                if (filter && HUDBackdropView.layerClass != CALayer.class && canApply) {
                     _displacement = filter;
                     _lens = [HUDBackdropView new];
                     _lens.opaque = NO;
@@ -198,17 +309,19 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                     [self insertSubview:_lens atIndex:0];
                 }
             } @catch (__unused NSException *exception) {
+                reason = @"mapSetup";
                 [_lens removeFromSuperview];
                 _displacement = nil;
                 _lens = nil;
             }
-            if (!_lens) [self reportMaterial:@"unavailable"];
+            if (!_lens) [self installRimBandsForReason:reason];
         }
     }
     self.backgroundColor = reduced ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.clearColor;
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
     _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
+    _rimGlint.hidden = _rimShade.hidden = !live || _native != nil;
     if (!live) [self.layer removeAnimationForKey:@"ik.glass.ripple"];
     [self setNeedsLayout];
 }
@@ -279,30 +392,39 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         }
         if (map) CGImageRelease(map);
         if (!map || !CGSizeEqualToSize(_mapSize, rect.size)) {
-            [_lens removeFromSuperview];
-            _lens = nil;
-            _displacement = nil;
-            _mapSize = CGSizeZero;
-            [self reportMaterial:@"unavailable"];
+            [self installRimBandsForReason:map ? @"mapApply" : @"mapAllocation"];
         }
     }
     _tint.frame = rect;
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
-    if (_lens && shortSide > 0) {
-        CGFloat band = MIN(self.refractionWidth, shortSide / 4);
+    CGFloat band = MIN(self.refractionWidth, shortSide / 4);
+    if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
+    if ((_lens || _rimBands) && shortSide > 0) {
         CGFloat depth = band * 0.38;
         _caustic.lineWidth = MAX(0.5, band * 0.14);
         _caustic.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, depth, depth)
                                                   cornerRadius:MAX(0, radius - depth)].CGPath;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (CAGradientLayer *light in @[_rimGlint, _rimShade]) {
+            CGFloat width = light == _rimGlint ? MAX(0.5, band * 0.18) : MAX(0.75, band * 0.28);
+            light.frame = rect;
+            CAShapeLayer *mask = (CAShapeLayer *)light.mask;
+            mask.frame = light.bounds;
+            mask.lineWidth = width;
+            mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(light.bounds, width / 2, width / 2)
+                                                    cornerRadius:MAX(0, radius - width / 2)].CGPath;
+        }
+        [CATransaction commit];
     } else {
         _caustic.path = nil;
     }
 }
 
 - (void)ripple {
-    if ((!_lens && !_native) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
+    if ((!_lens && !_native && !_rimBands) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
     CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
     if (w <= 0 || h <= 0 || [self.layer animationForKey:@"ik.glass.ripple"]) return;
     // The enclosing island clips its children. Alternate inward displacements

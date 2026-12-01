@@ -118,10 +118,15 @@ static BOOL IKNetProviderName(id value) {
 }
 
 // 日志只记播放器、提供方、结果、句数和时长差，不记歌名、歌手和歌词
-static NSString *IKNetLogLine(NSString *bid, NSString *provider, NSString *result, NSUInteger lines, id delta) {
+static NSString *IKNetLogLine(NSString *bid, NSString *provider, NSString *result, NSUInteger lines, id delta, NSString *reason) {
     BOOL known = [delta isKindOfClass:NSNumber.class] && [delta doubleValue] >= 0 && [delta doubleValue] < 1000;
-    return [NSString stringWithFormat:@"net lyrics app=%@ provider=%@ result=%@ lines=%lu dt=%@", bid, provider, result,
+    NSString *line = [NSString stringWithFormat:@"net lyrics app=%@ provider=%@ result=%@ lines=%lu dt=%@", bid, provider, result,
             (unsigned long)MIN(lines, (NSUInteger)9999), known ? [NSString stringWithFormat:@"%.1f", [delta doubleValue]] : @"-"];
+    if (([result isEqual:@"miss"] || [result isEqual:@"error"]) &&
+        [@[@"no-match", @"no-lyrics", @"no-timeline", @"lyric-mismatch", @"instrumental", @"api",
+           @"http", @"network", @"bad-response", @"bad-request"] containsObject:reason ?: @""])
+        return [line stringByAppendingFormat:@" reason=%@", reason];
+    return line;
 }
 
 // The network provider's result belongs only to this in-memory playback session.
@@ -712,7 +717,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
     }
     for (NSDictionary *a in result.attempts) {
         if (IKNetProviderName(a[@"provider"]))
-            [IKPrefs log:IKNetLogLine(bid, a[@"provider"], a[@"status"], [a[@"lines"] unsignedIntegerValue], a[@"dt"])];
+            [IKPrefs log:IKNetLogLine(bid, a[@"provider"], a[@"status"], [a[@"lines"] unsignedIntegerValue], a[@"dt"], a[@"reason"])];
     }
     if (![result.status isEqual:@"hit"]) return;   // 继续显示车载单句
     self.netTimeline = IKNetTimelinePacket(bid, track, result);
@@ -1232,11 +1237,11 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
         "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|notif fly orientation=[0-4] lane=(?:[0-2](?: from=queue)?|queued dropped=[0-9]{1,3})|notif fly skipped reason=emptyStage"
         "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
-        "|glass material=(classic|mesh|meshConfigured|sampledMesh|displacementConfigured|nativeClear|reduced|thermal|unavailable)"
+        "|glass material=(classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|nativeClear|reduced|thermal|unavailable)(?: reason=(?:mapFilter|mapInputs|mapSetup|mapAllocation|mapApply|rimParameters))?"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"
         "|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?"
-        "|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d))$";
+        "|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d)(?: reason=(?:no-match|no-lyrics|no-timeline|lyric-mismatch|instrumental|api|http|network|bad-response|bad-request))?)$";
     NSRegularExpression *events = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
     NSMutableArray<NSString *> *entries = [NSMutableArray array];
     NSString *lastMaterial = nil;

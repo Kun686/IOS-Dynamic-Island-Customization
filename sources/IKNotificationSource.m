@@ -987,10 +987,8 @@ static NSString *IKPayloadDNSHost(NSURLComponents *parts) {
 }
 
 // Only the two fields seen on the device have sender-image semantics here.
-static NSURL *IKPortraitLink(id bulletin, NSString *bundle) {
-    BOOL wechat = [bundle isEqual:@"com.tencent.xin"];
-    if (!wechat && ![bundle.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"]) return nil;
-    id info = IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo");
+static NSURL *IKPortraitLinkInInfo(id info, BOOL wechat) {
+    if (![info isKindOfClass:NSDictionary.class]) return nil;
     id value = wechat ? IKPayloadField(info, @"url") :
         IKPayloadField(IKPayloadField(info, @"apns_avatar_arg"), @"avatar_url");
     NSURLComponents *parts = IKPayloadLink(value);
@@ -1002,6 +1000,15 @@ static NSURL *IKPortraitLink(id bulletin, NSString *bundle) {
         if ([host hasSuffix:suffix]) return nil;
     parts.fragment = nil;
     return parts.URL;
+}
+
+static NSURL *IKPortraitLink(id bulletin, NSString *bundle) {
+    BOOL wechat = [bundle.lowercaseString isEqual:@"com.tencent.xin"];
+    if (!wechat && ![bundle.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"]) return nil;
+    // Different feeds can wrap the same app payload in different bulletin fields.
+    return IKPortraitLinkInInfo(IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo"), wechat)
+        ?: IKPortraitLinkInInfo(IKPayloadField(IKPayloadField(bulletin, @"content"), @"userInfo"), wechat)
+        ?: IKPortraitLinkInInfo(IKPayloadField(bulletin, @"userInfo"), wechat);
 }
 
 static BOOL IKPortraitLinkEnabled(NSURL *url, NSString *app) {
@@ -1231,8 +1238,6 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                 for (IKApplyPortrait callback in callbacks) {
                     if (callback(image)) applied = YES;
                 }
-            }
-            if (applied) {
                 NSUInteger cost = CGImageGetBytesPerRow(image.CGImage) * CGImageGetHeight(image.CGImage);
                 [IKAvatarCache() setObject:@[image, @(NSProcessInfo.processInfo.systemUptime + 300)]
                                     forKey:key cost:cost];
@@ -1572,12 +1577,17 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
         BOOL imageIsAttachment = [@[@"notificationAttachment", @"primaryAttachment", @"additionalAttachments"] containsObject:avatarFrom];
         BOOL appIcon = !avatar || [avatarFrom isEqual:@"applicationIcon"] || [avatarFrom isEqual:@"customAppIcon"];
         BOOL avatarIsSender = !appIcon && !imageIsAttachment;
+        BOOL linkAllowed = IKPortraitLinkEnabled(candidate, bundleID);
         NSUInteger notificationToken = [ctl showNotificationWithBundle:bundleID
                                                                 appName:appName ?: bundleID
                                                                   title:title.length ? title : subtitle
                                                                 message:message
                                                                  avatar:avatar
-                                                         avatarIsSender:avatarIsSender];
+                                                         avatarIsSender:avatarIsSender
+                                                     awaitingPortrait:autoAvatar && (appIcon || imageIsAttachment) && linkAllowed];
+        NSString *target = UIInterfaceOrientationIsLandscape(ctl.orientation) ? @"landscape" : @"portrait";
+        IKNotifLog(@"头像展示 target=%@ token=%lu initial=%@ linkAllowed=%d", target,
+                   (unsigned long)notificationToken, avatarFrom, linkAllowed);
 
         [self keepPresentedAsEarlier];
         self.presentedSection = bundleID;
@@ -1609,7 +1619,11 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                 BOOL accepted = [source loadPortraitAtURL:url app:bundleID apply:^BOOL(UIImage *image) {
                     if (![url isEqual:lastLink] || senderApplied || ![ctl isCurrentNotificationToken:notificationToken]) return NO;
                     BOOL applied = [ctl updateNotificationImage:image isSender:YES token:notificationToken];
-                    if (applied) linkedApplied = YES;
+                    if (applied) {
+                        linkedApplied = YES;
+                        IKNotifLog(@"头像展示 target=%@ token=%lu source=payloadLink display=applied", target,
+                                   (unsigned long)notificationToken);
+                    }
                     return applied;
                 }];
                 if (!accepted) lastLink = nil;

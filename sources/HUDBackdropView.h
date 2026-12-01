@@ -22,6 +22,7 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @property (nonatomic) CGFloat refractionWidth;
 @property (nonatomic) BOOL geometryTransition;
 @property (nonatomic, readonly, nullable) NSString *materialStatus;
+@property (nonatomic, readonly, nullable) NSString *fallbackReason;
 - (void)stopGeometryAnimations;
 - (void)ripple;
 @end

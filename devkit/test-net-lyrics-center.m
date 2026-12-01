@@ -186,8 +186,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     // 3. 匹配不到：保持车载单句
     play(@{@"Title":@"查无此歌", @"Artist":@"某人", @"Duration":@200, @"ElapsedTime":@1, @"QueueIndex":@3});
     pump(0.6);
-    check(logged(@"net lyrics app=com.tencent.QQMusic provider=qq result=miss lines=0 dt=-") &&
-          logged(@"net lyrics app=com.tencent.QQMusic provider=netease result=miss lines=0 dt=-"), "miss logged for both providers");
+    check(logged(@"net lyrics app=com.tencent.QQMusic provider=qq result=miss lines=0 dt=- reason=no-match") &&
+          logged(@"net lyrics app=com.tencent.QQMusic provider=netease result=miss lines=0 dt=- reason=no-match"), "miss logged for both providers");
     play(@{@"Title":@"查无此歌", @"Artist":@"第一句", @"Duration":@200, @"ElapsedTime":@3, @"QueueIndex":@3});
     pump(0.3);
     check(!m.lyricsBridgeActive && [m.reportedLyric isEqual:@"第一句"], "car single line keeps showing after a miss");
@@ -318,10 +318,13 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSString *log = @"11-28 20:00:00 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4\n"
                     @"11-28 20:00:01 net lyrics app=com.netease.cloudmusic provider=netease result=cached lines=14 dt=-\n"
                     @"11-28 20:00:02 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4 title=晴天\n"
+                    @"11-28 20:00:04 net lyrics app=com.tencent.QQMusic provider=qq result=miss lines=0 dt=0.0 reason=no-lyrics\n"
+                    @"11-28 20:00:05 net lyrics app=com.tencent.QQMusic provider=qq result=miss lines=0 dt=0.0 reason=privateField\n"
                     @"11-28 20:00:03 net lyrics app=com.tencent.QQMusic provider=kugou result=hit lines=1 dt=0.0\n";
     [log writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSString *report = [IKMusicCenter playbackDiagnosticReport];
     check([report containsString:@"20:00:00 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4"] &&
+          [report containsString:@"dt=0.0 reason=no-lyrics"] && ![report containsString:@"privateField"] &&
           [report containsString:@"result=cached lines=14 dt=-"] && ![report containsString:@"晴天"] && ![report containsString:@"kugou"],
           "diagnostic export keeps only the fixed net lyrics format");
     NSUInteger netLines = 0;

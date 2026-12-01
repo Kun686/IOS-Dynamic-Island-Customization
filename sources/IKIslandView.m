@@ -1871,6 +1871,7 @@ static CGImageRef IKFlySparkImage(void) {
 @property (nonatomic, strong) UILabel *messageLabel;
 @property (nonatomic) NSInteger lane;
 @property (nonatomic) BOOL pending;
+@property (nonatomic) CFTimeInterval portraitDeadline;
 @property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
 @property (nonatomic) CFTimeInterval endsAt;         // 这一条飞出左边屏幕外的时刻（起飞时刻 + 飞行时间）；没起飞时是 0
 @property (nonatomic) IKFlyStyle style;
@@ -2332,6 +2333,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 - (NSArray<IKFlyByItem *> *)launchWaitingAt:(CFTimeInterval)now {
     NSMutableArray<IKFlyByItem *> *launched = nil;
     while (self.waiting.count) {
+        if (self.waiting.firstObject.portraitDeadline > now) break;
         NSInteger lane = [self freeLaneAt:now];
         if (lane < 0) break;
         IKFlyByItem *next = self.waiting.firstObject;
@@ -2359,6 +2361,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     if (self.pumpScheduled) return;
     CFTimeInterval soonest = HUGE_VAL;
     for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
+    soonest = MAX(soonest, self.waiting.firstObject.portraitDeadline);
     self.pumpScheduled = YES;
     NSUInteger generation = self.pumpGeneration;
     __weak typeof(self) weak = self;
@@ -2375,6 +2378,21 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
 
 - (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
               titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration {
+    return [self flyIcon:icon round:round title:title message:message titleColor:titleColor messageColor:messageColor
+                duration:duration awaitingPortrait:NO];
+}
+
+- (void)updateIcon:(UIImage *)image round:(BOOL)round forItem:(IKFlyByItem *)item {
+    [item setIcon:image round:round];
+    if (round && item.pending && item.portraitDeadline > 0) {
+        item.portraitDeadline = 0;
+        [self pumpAt:CACurrentMediaTime()];
+    }
+}
+
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration
+        awaitingPortrait:(BOOL)awaitingPortrait {
     CGFloat W = self.bounds.size.width;
     if (W <= 0) return nil;
     IKFlyByItem *item = [IKFlyByItem new];
@@ -2397,7 +2415,8 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     // 否则有空行时新消息还得跟着排，队满时甚至会丢掉本来可以起飞的那条（审查 #289）。
     // 它们的回调留到这个方法最后：新来的这条和它们用的是同一个 now，中间不插别的事（审查 #300）
     NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
-    NSInteger lane = self.waiting.count ? -1 : [self freeLaneAt:now];
+    item.portraitDeadline = awaitingPortrait ? now + 0.45 : 0;
+    NSInteger lane = (awaitingPortrait || self.waiting.count) ? -1 : [self freeLaneAt:now];
     if (lane >= 0) {
         [self launch:item lane:lane at:now];
     } else {

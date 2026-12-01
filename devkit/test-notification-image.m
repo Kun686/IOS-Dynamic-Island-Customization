@@ -23,7 +23,7 @@ static NSUInteger checks, presentations, activeNotificationToken, acceptedUpdate
 static NSMutableSet<NSNumber *> *flyingTokens;
 static NSMutableDictionary<NSNumber *, UIImage *> *flyImages;
 static UIImage *presentedImage;
-static BOOL presentedAsSender;
+static BOOL presentedAsSender, requestedPortraitWait;
 
 @implementation IKPrefs
 @synthesize wechatLinkedAvatar = _wechatLinkedAvatar, douyinAvatarHost = _douyinAvatarHost;
@@ -37,6 +37,7 @@ static BOOL presentedAsSender;
 @end
 
 @implementation IKController
+@synthesize orientation = _orientation;
 + (instancetype)shared {
     static IKController *controller;
     if (!controller) controller = [IKController new];
@@ -48,9 +49,10 @@ static BOOL presentedAsSender;
 }
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
-                         avatarIsSender:(BOOL)isSender {
+                         avatarIsSender:(BOOL)isSender awaitingPortrait:(BOOL)awaitingPortrait {
     presentedImage = avatar;
     presentedAsSender = isSender;
+    requestedPortraitWait = awaitingPortrait;
     activeNotificationToken = ++presentations;
     return activeNotificationToken;
 }
@@ -72,6 +74,7 @@ static BOOL presentedAsSender;
 
 @interface FixtureBulletin : NSObject
 @property(nonatomic, copy) NSString *sectionID, *bulletinID, *title, *message;
+@property(nonatomic, copy) NSDictionary *userInfo;
 @property(nonatomic, copy) NSDictionary *context;
 @property(nonatomic, copy) NSDictionary *communicationContext;
 @property(nonatomic, strong) id content;
@@ -723,7 +726,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSUInteger shown = presentations;
     [linked handleBulletin:wechat feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == shown + 1; }, "show the original notification with network disabled");
-    check(!linked.requests, "a candidate by itself makes no request");
+    check(!linked.requests && !requestedPortraitWait, "an unauthorized candidate neither fetches nor delays the banner");
     prefs.wechatLinkedAvatar = YES;
     prefs.wechatAutoAvatar = NO;
     check(!IKPortraitLinkEnabled(IKPortraitLink(wechat, wx), wx), "WeChat master setting overrides link consent");
@@ -759,7 +762,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(!presentedAsSender, "a superseded notification never receives the late portrait");
     for (NSNumber *status in @[@302, @403, @200]) {
         NSUInteger before = linked.requests;
-        [linked handleBulletin:packet(wx, [wxLink stringByAppendingString:@"&variant=2"]) feed:1 fresh:YES];
+        [linked handleBulletin:packet(wx, [wxLink stringByAppendingString:@"&variant=negative"]) feed:1 fresh:YES];
         waitFor(^BOOL{ return linked.requests == before + 1; }, "start a negative response fixture");
         linked.pending(status.integerValue == 200 ? [NSMutableData dataWithLength:IKNetLyricsMaxBytes+1] : bytes,
                        status.integerValue, nil);
@@ -773,7 +776,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSUInteger reads = linked.requests, shownBeforeBinding = presentations;
     [linked handleBulletin:bound feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == shownBeforeBinding + 1; }, "present manual portrait");
-    check(presentedAsSender && linked.requests == reads, "manual portrait takes precedence without a request");
+    check(presentedAsSender && !requestedPortraitWait && linked.requests == reads, "manual portrait takes precedence without a request or delay");
     [linked.fixtureStore removeImageForBundle:wx title:bound.title];
     FixtureBulletin *late = packet(wx, [wxLink stringByAppendingString:@"&variant=late"]);
     [linked handleBulletin:late feed:1 fresh:YES];
@@ -827,12 +830,43 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(linked.requests == full + 1, "a revision can retry after a slot becomes available");
     linked.pending(bytes, 200, nil);
     waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish the retry");
+    IKController.shared.orientation = UIInterfaceOrientationLandscapeLeft;
+    NSString *alternate = [wxLink stringByAppendingString:@"&variant=wrapper"];
+    FixtureBulletin *contentFeed = bulletin(@{@"userInfo":@{@"url":alternate}}, @{@"userInfo":@{@"url":@"sslocal://navigation"}});
+    NSUInteger wrappedReads = linked.requests;
+    [linked handleBulletin:contentFeed feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == wrappedReads + 1; }, "a landscape feed can deliver the link on content.userInfo");
+    check(requestedPortraitWait, "authorized link from content requests the landscape portrait grace period");
+    activeNotificationToken = 0;
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "a late image completes after its banner leaves");
+    FixtureBulletin *nextFeed = bulletin(nil, nil);
+    nextFeed.userInfo = @{@"url":alternate};
+    presented = presentations;
+    [linked handleBulletin:nextFeed feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == presented + 1; }, "receive the next bulletin with top-level userInfo");
+    check(presentedAsSender && linked.requests == wrappedReads + 1, "an authorized late success is reusable without a second request");
     NSString *networkLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    NSString *displayLine = [NSString stringWithFormat:@"头像展示 target=landscape token=%lu source=payloadLink display=applied",
+                             (unsigned long)activeNotificationToken];
+    check([networkLog containsString:displayLine], "identify the landscape target and the token that accepted the portrait");
     check([networkLog containsString:@"source=payloadLink http=200 display=applied"] &&
           [networkLog containsString:@"source=payloadLink cache=memory display=applied"] &&
           [networkLog containsString:@"source=payloadLink display=skipped reason=concurrencyLimit"] &&
           ![networkLog containsString:@"private-test"] && ![networkLog containsString:@"synthetic-avatar"],
           "log the outcome without revealing the avatar URL");
+    prefs.douyinAvatarHost = @"images.example.test";
+    IKController.shared.orientation = UIInterfaceOrientationLandscapeRight;
+    FixtureBulletin *dyRight = packet(aweme, dyLink);
+    dyRight.userInfo = dyRight.context[@"userInfo"];
+    dyRight.context = nil;
+    NSUInteger seen = linked.requests;
+    [linked handleBulletin:dyRight feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == seen + 1; }, "landscape Douyin finds the authorized link in bulletin userInfo");
+    check(requestedPortraitWait && !presentedAsSender, "a Douyin sender receives the same wait as WeChat");
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "deliver the offline Douyin thumbnail");
+    check(presentedAsSender && presentedImage.size.width == 160, "show the decoded Douyin sender in the original notification");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

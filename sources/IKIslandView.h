@@ -143,7 +143,7 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
 // 彗星的光、光尾和星屑的颜色。nil 时用标题的颜色
 @property (nonatomic, strong) UIColor *tint;
 @property (nonatomic, readonly) NSInteger lane;      // 第几行（0 起）；还在排队时是 -1
-@property (nonatomic, readonly) BOOL pending;        // 三行都占着，排队等空行
+@property (nonatomic, readonly) BOOL pending;        // 等头像或空行，尚未起飞
 @property (nonatomic, readonly, getter=isLive) BOOL live;   // 在排队或者在飞：晚到的头像还能换上去
 @property (nonatomic) NSUInteger token;              // 控制器给这条消息的编号，舞台不用它
 - (void)setIcon:(UIImage *)icon round:(BOOL)round;
@@ -163,6 +163,10 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
 // 舞台没有宽度（还没摆好）时返回 nil
 - (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
               titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration;
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration
+        awaitingPortrait:(BOOL)awaitingPortrait;
+- (void)updateIcon:(UIImage *)image round:(BOOL)round forItem:(IKFlyByItem *)item;
 - (void)removeAllItems;
 @property (nonatomic, readonly) NSUInteger droppedCount;   // 因为队满被丢掉的条数（累计）
 // 排队的横幅真正起飞时调用（直接起飞的不调用，flyIcon 的返回值已经说明了）

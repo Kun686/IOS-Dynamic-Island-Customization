@@ -44,6 +44,10 @@ extern NSString *const IKSystemIslandDidChangeNotification;
                            message:(NSString *)message
                             avatar:(UIImage *)avatar
                     avatarIsSender:(BOOL)avatarIsSender;
+// A landscape item can wait briefly for a known, authorized sender link before entering the screen.
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait;
 // 更新当前通知的图片，保持原有停留时间和入场动画。
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token;
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token;

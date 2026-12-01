@@ -28,7 +28,57 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (UIVisualEffect *)nativeEffect { return nil; }
 @end
 
+@interface IKMissingMapGlass : IKLegacyGlass @end
+@implementation IKMissingMapGlass
+- (id)displacementFilter { return nil; }
+@end
+
 #import "IKGlassDisplacementProof.h"
+
+static void verifyRimBands(void) {
+    IKMissingMapGlass *surface = [[IKMissingMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [surface layoutIfNeeded];
+    NSArray<UIView *> *bands = [surface valueForKey:@"rimBands"];
+    check([surface.materialStatus isEqual:@"rimResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
+          bands.count == 4, "missing displacement filter selects four live sampling bands");
+    CGFloat previousWidthScale = 0;
+    for (NSNumber *width in @[@2, @10]) {
+        surface.refractionWidth = width.doubleValue;
+        [surface layoutIfNeeded];
+        CGFloat previous = CGFLOAT_MAX;
+        for (UIView *band in bands) {
+            CAShapeLayer *mask = (CAShapeLayer *)band.layer.mask;
+            check([band isKindOfClass:HUDBackdropView.class] && band.layer.filters.count == 1 &&
+                  [mask.fillRule isEqual:kCAFillRuleEvenOdd], "each backdrop owns one filter and one ring mask");
+            check(!CGPathContainsPoint(mask.path, NULL, CGPointMake(120, 30), true), "the centre remains clear");
+            CGFloat scale = [[band.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+            check(scale >= 1 && scale < previous, "sample displacement decays from outside to inside");
+            previous = scale;
+        }
+        for (NSUInteger i = 0; i < 20; i++) {
+            CGPoint point = CGPointMake(120, width.doubleValue * (i + 0.5) / 20);
+            NSUInteger matches = 0;
+            for (UIView *band in bands)
+                matches += CGPathContainsPoint(((CAShapeLayer *)band.layer.mask).path, NULL, point, true);
+            check(matches == 1, "every rim sample belongs to exactly one band");
+        }
+        CGFloat top = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+        check(top > previousWidthScale, "widening the rim increases its outer displacement");
+        previousWidthScale = top;
+    }
+    surface.bounds = CGRectMake(0, 0, 320, 90);
+    [surface layoutIfNeeded];
+    CGFloat resized = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    check(resized > 1 && resized < previousWidthScale && CGRectEqualToRect(bands.firstObject.frame, surface.bounds),
+          "resize recalculates optical scale for the same point displacement");
+    [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check(![surface valueForKey:@"rimBands"] && !bands.firstObject.superview, "solid mode releases all backdrop bands");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [surface layoutIfNeeded];
+    check([surface.materialStatus isEqual:@"rimResample"] && [[surface valueForKey:@"rimBands"] count] == 4,
+          "restore the live rim after accessibility mode clears");
+}
 
 // 文字（track）中心在岛坐标里的横坐标
 static CGFloat textCenter(UIView *row, UIView *track) {
@@ -850,6 +900,7 @@ int main(void) { @autoreleasepool {
     check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "select the system material when available");
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
     if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
+    verifyRimBands();
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];

@@ -225,7 +225,8 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 - (void)glassMaterialChanged:(NSNotification *)note {
     IKGlassSurface *surface = note.object;
     if (surface.superview == self.island && surface.materialStatus)
-        [IKPrefs log:[@"glass material=" stringByAppendingString:surface.materialStatus]];
+        [IKPrefs log:[NSString stringWithFormat:@"glass material=%@%@", surface.materialStatus,
+                      surface.fallbackReason ? [@" reason=" stringByAppendingString:surface.fallbackReason] : @""]];
 }
 
 - (void)musicChanged {
@@ -391,7 +392,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 }
 
 - (NSUInteger)flyNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName title:(NSString *)title
-                                message:(NSString *)message icon:(UIImage *)icon round:(BOOL)round {
+                                message:(NSString *)message icon:(UIImage *)icon round:(BOOL)round awaitingPortrait:(BOOL)awaitingPortrait {
     if (!self.flyStage) {
         self.flyStage = [IKFlyByStage new];
         self.flyItems = [NSMapTable strongToWeakObjectsMapTable];
@@ -418,7 +419,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
     self.flyStage.liquidGlass = p.liquidGlass;
     self.flyStage.glassTintPercent = p.landscapeGlassTintPercent;
     IKFlyByItem *item = [self.flyStage flyIcon:icon round:round title:(title.length ? title : appName) message:message
-                                    titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration];
+                                    titleColor:p.notifTitleColor messageColor:p.notifMessageColor duration:duration awaitingPortrait:awaitingPortrait];
     // 彗星的光用图标里最醒目的颜色（微信是绿的）；图标没有鲜艳的颜色时用标题的颜色
     item.tint = [self dominantColorOfImage:icon];
     NSUInteger token = IKFlyTokenBase + (++self.flyCount);
@@ -441,13 +442,20 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                              title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                      avatarIsSender:(BOOL)avatarIsSender {
+    return [self showNotificationWithBundle:bundleID appName:appName title:title message:message avatar:avatar
+                              avatarIsSender:avatarIsSender awaitingPortrait:NO];
+}
+
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait {
     UIImage *icon = avatar;
     if (!icon && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
         icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
     }
     // 横屏：岛不显示，消息从屏幕上方飞过
     if ([self fliesInLandscape])
-        return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender];
+        return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
     self.notifBundle = bundleID;
     self.notifAppName = appName;
     self.notifTitle = title.length ? title : appName;
@@ -476,7 +484,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
         // 还在飞的那一条：晚到的头像或图片直接换上
         IKFlyByItem *item = [self flyItemForToken:token];
         if (!image || !item) return NO;
-        [item setIcon:image round:isSender];
+        [self.flyStage updateIcon:image round:isSender forItem:item];
         item.tint = [self dominantColorOfImage:image];
         return YES;
     }

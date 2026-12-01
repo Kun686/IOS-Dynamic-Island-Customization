@@ -1448,7 +1448,7 @@ struct IKFlyPreview: UIViewRepresentable {
         var messageColor = UIColor(white: 1, alpha: 0.8)
         private var timer: Timer?
         private var count = 0
-        private static let samples = [("小明", "今晚一起吃饭吗？"), ("妈妈", "到家了说一声"), ("群聊", "周末去爬山")]
+        private static let samples = [("小明", "今晚一起吃饭吗？", "person.crop.circle.fill"), ("妈妈", "到家了说一声", "person.crop.circle.fill"), ("群聊", "周末去爬山", "person.2.circle.fill")]
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1481,8 +1481,8 @@ struct IKFlyPreview: UIViewRepresentable {
             stage.style = IKFlyStyle(rawValue: style) ?? .plain
             let sample = Host.samples[count % Host.samples.count]
             count += 1
-            let item = stage.flyIcon(UIImage(systemName: "message.fill")?.withTintColor(.systemGreen, renderingMode: .alwaysOriginal),
-                                     round: false, title: sample.0, message: sample.1,
+            let item = stage.flyIcon(UIImage(systemName: sample.2)?.withTintColor(.systemGreen, renderingMode: .alwaysOriginal),
+                                     round: true, title: sample.0, message: sample.1,
                                      titleColor: titleColor, messageColor: messageColor, duration: 4)
             item?.tint = .systemGreen
         }
@@ -1505,11 +1505,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "明确主包和播放器插件的兼容条件，以及用系统进度同步歌词的方法",
-        "同一头像链接可在内存中复用，合并同时到达的请求",
-        "缩小玻璃按压回弹幅度，让边缘更贴近封面和进度环",
+        "横屏横幅会短暂等候已授权的头像，飞行中仍可补图",
+        "旧系统缺少位移滤镜时尝试分层折射边带，保持胶囊中心透明",
+        "导出播放诊断可查看联网歌词匹配失败的原因",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.25", "明确播放器兼容范围，复用通知头像并调整玻璃回弹"),
         ("0.7.24", "加入微信和抖音头像链接，移除文字底条，调整旧系统玻璃折射"),
         ("0.7.23", "加入头像字段诊断、歌词局部底色和按压回弹"),
         ("0.7.22", "去除玻璃音乐文字阴影，调整水滴折射和竖屏默认底色"),

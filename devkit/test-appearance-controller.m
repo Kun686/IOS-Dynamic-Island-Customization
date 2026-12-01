@@ -10,6 +10,10 @@ static NSString *fixtureDirectory;
 #define IKPrefsPath [fixtureDirectory stringByAppendingPathComponent:@"appearance.plist"]
 #import "../sources/IKPrefs.m"
 
+@interface IKFlyByStage (Fixture)
+- (void)pumpAt:(CFTimeInterval)time;
+@end
+
 static NSUInteger checks;
 static void check(BOOL ok, const char *message) {
     if (!ok) { fprintf(stderr, "FAIL %s\n", message); exit(1); }
@@ -58,6 +62,45 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller refresh];
     check(!item.live && ![[controller valueForKey:@"island"] liquidGlass],
           "clear the banner on rotation and restore the classic island");
+    UIImage *appIcon = [UIImage systemImageNamed:@"app.fill"];
+    UIImage *portrait = [UIImage systemImageNamed:@"person.crop.circle.fill"];
+    check(appIcon && portrait, "create distinct local images");
+    for (NSNumber *orientation in @[@(UIInterfaceOrientationLandscapeLeft), @(UIInterfaceOrientationLandscapeRight)]) {
+        controller.orientation = (UIInterfaceOrientation)orientation.integerValue;
+        NSUInteger (^present)(void) = ^NSUInteger{
+            return [controller showNotificationWithBundle:@"com.tencent.xin" appName:@"Chat" title:@"Sender"
+                                                  message:@"Message" avatar:appIcon avatarIsSender:NO awaitingPortrait:YES];
+        };
+        NSUInteger first = present();
+        IKFlyByItem *waiting = [[stage valueForKey:@"waiting"] firstObject];
+        check(waiting.token == first && waiting.pending && [controller isCurrentNotificationToken:first],
+              "landscape creates an addressable item before the portrait arrives");
+        check([controller updateNotificationImage:portrait isSender:YES token:first] && !waiting.pending &&
+              [waiting.layer animationForKey:@"ik.fly"], "a portrait releases the same banner into a free lane");
+        UIImageView *icon = [waiting valueForKey:@"iconView"];
+        check(icon.image == portrait && CGRectGetWidth(icon.bounds) > 0 &&
+              icon.layer.cornerRadius == CGRectGetWidth(icon.bounds) / 2, "launch with a circular sender portrait");
+
+        NSUInteger second = present();
+        IKFlyByItem *later = [[stage valueForKey:@"waiting"] firstObject];
+        double deadline = [[later valueForKey:@"portraitDeadline"] doubleValue];
+        check(later.token == second && deadline > CACurrentMediaTime() && deadline <= CACurrentMediaTime() + 0.45,
+              "each authorized link has a bounded wait");
+        [stage pumpAt:deadline - 0.01];
+        check(later.pending, "an early pump keeps the item queued");
+        [stage pumpAt:deadline + 0.01];
+        UIImageView *secondIcon = [later valueForKey:@"iconView"];
+        check(!later.pending && later.live && secondIcon.image == appIcon, "timeout flies with the app icon");
+        double end = [[later valueForKey:@"endsAt"] doubleValue];
+        check([controller updateNotificationImage:portrait isSender:YES token:second] &&
+              secondIcon.image == portrait && [[later valueForKey:@"endsAt"] doubleValue] == end &&
+              icon.image == portrait, "late image changes only its own banner without restarting the flight");
+
+        NSUInteger cancelled = present();
+        controller.orientation = UIInterfaceOrientationPortrait;
+        check(![controller updateNotificationImage:portrait isSender:YES token:cancelled] &&
+              ![controller isCurrentNotificationToken:second], "rotation cancels pending and flying portrait targets");
+    }
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }
