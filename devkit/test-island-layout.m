@@ -877,18 +877,32 @@ int main(void) { @autoreleasepool {
     legacy.geometryTransition = NO;
     [legacy layoutIfNeeded];
     [legacy ripple];
-    CASpringAnimation *spring = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
-    check(UIAccessibilityIsReduceMotionEnabled() ? spring == nil :
-          ([spring isKindOfClass:CASpringAnimation.class] && spring.duration > 0 && spring.duration < 2 &&
-           spring.damping * spring.damping < 4 * spring.stiffness * spring.mass),
-          "limit the underdamped surface impulse to its settling time");
+    CAKeyframeAnimation *wave = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
+    BOOL insideShell = YES;
+    CGFloat minX = 1, minY = 1;
+    for (NSValue *value in wave.values) {
+        CATransform3D scale = value.CATransform3DValue;
+        insideShell &= scale.m11 <= 1 && scale.m22 <= 1 && scale.m11 > 0 && scale.m22 > 0;
+        minX = MIN(minX, scale.m11);
+        minY = MIN(minY, scale.m22);
+    }
+    check(UIAccessibilityIsReduceMotionEnabled() ? wave == nil :
+          (insideShell && minX < 0.99 && minY < 0.97 && wave.duration < 1 &&
+           CATransform3DIsIdentity([wave.values.firstObject CATransform3DValue]) &&
+           CATransform3DIsIdentity([wave.values.lastObject CATransform3DValue])),
+          "both oscillating edges stay inside the clip and settle at identity");
     [legacy stopGeometryAnimations];
     check(![legacy.layer animationForKey:@"ik.glass.ripple"], "a cancelled transition releases its spring");
     check(materialChanges == 0, "resizing the active mesh emits no material change events");
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     verifyStripeRefraction(legacy, NO);
+    UIView *settingsPreview = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 480, 160)];
+    [settingsPreview addSubview:legacy];
+    legacy.refractionWidth = 8;
     legacy.refractionWidth = 2;
     [legacy layoutIfNeeded];
+    check(![legacy.layer animationForKey:@"ik.glass.ripple"],
+          "changing the preview band updates optics without shaking");
     verifyStripeRefraction(legacy, NO);
     legacy.refractionWidth = 6;
     legacy.tintPercent = 50;
@@ -928,7 +942,25 @@ int main(void) { @autoreleasepool {
     UILabel *departing = [island valueForKeyPath:@"row2.ghost"];
     check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity && !highlight.layer.shadowOpacity &&
           !departing.layer.shadowOpacity, "remove shadows from both music rows, karaoke and outgoing text");
+    UIView *songRow = [island valueForKey:@"row1"];
+    songRow.frame = CGRectMake(0, 0, 200, 24);
+    [songRow layoutIfNeeded];
+    IKMusicTextBackdrop *backing = [songRow valueForKey:@"musicBackdrop"];
+    check(backing && backing.frame.size.width >= title.bounds.size.width &&
+          backing.frame.size.width < songRow.bounds.size.width, "limit music contrast to the actual text width");
+    IKMusicTextBackdrop *plate = [[IKMusicTextBackdrop alloc] initWithFrame:CGRectMake(0, 0, 100, 24)];
+    [plate layoutIfNeeded];
+    uint8_t pixels[24][100][4];
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(pixels, 100, 24, 8, 400, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+    CGContextFillRect(ctx, plate.bounds);
+    [plate.layer renderInContext:ctx];
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(rgb);
+    check(pixels[12][50][0] < 120 && pixels[12][0][0] > 215, "white input darkens behind the glyphs and shows through at the edges");
     [island setNotifTitle:@"Next sender" message:@"Message"];
+    check(![songRow valueForKey:@"musicBackdrop"], "notification text releases the music underlay");
     [island setTitle:@"Song" subtitle:@"Artist" playing:YES];
     check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "plain music metadata also clears notification shadows");
     island.pressed = YES;

@@ -13,6 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+// 局部衬底只放在玻璃音乐文字背后，左右各留 6 pt 供渐变过渡。
+@interface IKMusicTextBackdrop : UIView
+@end
+
 // 材质放在文字和控件的下方。状态只描述所选的渲染路径。
 FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @interface IKGlassSurface : UIView

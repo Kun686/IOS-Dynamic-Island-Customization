@@ -637,7 +637,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *linkOnly = @{@"url":@"https://example.test/private", @"recipients":@[@{@"avatar":bytes}]};
     FixtureBulletin *noSender = bulletin(nil, @{@"userInfo":@{@"cbd":linkOnly}});
     check(!IKDeliveredSenderPortrait(noSender, &directIntent, NULL), "ordinary URLs and recipients in a WeChat envelope cannot supply a portrait");
-    NSDictionary *proxyFields = @{@"fixtureField":@"private fixture value", @"cgcontent":linkOnly, @"metadata":@{@"nestedPrivate":@1}};
+    NSString *topURL = @"HTTPS://private-user:private-pass@Img.Example.test:8443/private-path?private-query#private-fragment";
+    NSDictionary *proxyFields = @{@"fixtureField":@"private fixture value", @"cgcontent":linkOnly,
+        @"cbd":@{@"new_key-1.2":@[@"HTTPS://example.test/private-array", dataURI, @{@"privateElement":@1}, @"private-fourth"]},
+        @"url":topURL, @"metadata":@{@"nestedPrivate":@1}};
     FixtureBulletin *proxyOnly = bulletin(nil, @{@"userInfo":proxyFields});
     proxyOnly.communicationContext = @{@"contentURL":proxy};
     [notifications handleBulletin:proxyOnly feed:1 fresh:YES];
@@ -647,12 +650,40 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (NSString *line in [proxyLog componentsSeparatedByString:@"\n"]) {
         if ([line containsString:@"request=com.tencent.xin original=0 payload=- scheme=intents-remote-image-proxy"] &&
             [line containsString:@"contextInfo=1 contentInfo=0 bulletinInfo=0"] &&
-            [line containsString:@"contextFields=[cgcontent:dict/1-8,fixtureField:str/9-32,metadata:dict/1-8]"] &&
-            [line containsString:@"portraitFields=cgcontent{url=https;other=1}"] &&
-            ![line containsString:@"example.test"]) loggedProxyFields = YES;
+            [line containsString:IKContextFieldSummary(proxyFields)]) loggedProxyFields = YES;
     }
     check(loggedProxyFields && ![proxyLog containsString:@"private fixture value"] && ![proxyLog containsString:@"nestedPrivate"],
           "record the field schema in the proxy-only device case without exposing values or nested keys");
+    check([proxyLog containsString:@"location=context cgcontent=[recipients:array/1-8(dict),url:str/9-32(https)] cbd=[new_key-1.2:array/1-8(https,inlineImage,dict)] url(scheme=https,host=img.example.test)"],
+          "unfamiliar field names, ordered array kinds and the normalized URL origin reach notif.log");
+    for (NSString *secret in @[@"private-user", @"private-pass", @"private-path", @"private-query", @"private-fragment",
+                               @"8443", @"private-array", @"privateElement", @"private-fourth"]) {
+        check(![proxyLog containsString:secret], "omit credentials, content and everything after the host");
+    }
+    NSMutableDictionary *many = [NSMutableDictionary dictionary];
+    for (int i = 24; i >= 0; --i) many[[NSString stringWithFormat:@"k%02d", i]] = @1;
+    many[@"bad key"] = @1;
+    many[@1] = @1;
+    many[@"k00"] = @[@1, @"arbitrary text", NSNull.null, @"https://fourth.example.test"];
+    NSDictionary *douyin = @{@"apns_avatar_arg":many, @"o_url":@"weixin://link.example.test/secret"};
+    FixtureBulletin *envelopeOnly = bulletin(nil, @{@"userInfo":douyin});
+    envelopeOnly.sectionID = embedded.sectionID;
+    [notifications handleBulletin:envelopeOnly feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == count + 6; }, "collect the envelope even when no proxy request is made");
+    NSString *lastLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    NSString *schema = IKPortraitEnvelopeSummary(@[@"apns_avatar_arg"], douyin);
+    check([lastLog containsString:schema] && [schema hasPrefix:@"apns_avatar_arg=[k00:array/1-8(other,other,other),k01:number"] &&
+          [schema hasSuffix:@"k19:number] o_url(scheme=weixin,host=link.example.test)"] && ![schema containsString:@"bad key"],
+          "limit nested fields to the first twenty valid names without losing the top-level app link");
+    check([IKPortraitFieldShape(@[bytes, @"not a URL", @{}]) isEqual:@"array/1-8(inlineImage,other,dict)"] &&
+          [IKPortraitFieldShape(@[]) isEqual:@"array/0()"], "classify image headers and empty arrays");
+    check([IKPayloadOrigin(@"data:image/png;base64,private-value") isEqual:@"scheme=data,host=-"] &&
+          [IKPayloadOrigin(@"private-text") isEqual:@"scheme=-,host=-"] &&
+          [IKPayloadOrigin(@"https://bad%2fpath.example.test/private") isEqual:@"scheme=https,host=-"],
+          "opaque strings and encoded path characters cannot enter the host field");
+    check([IKPortraitEnvelopeSummary(@[], @{@"photo_url":@"//CDN.example.test./private", @"body":@"https://private.example.test"})
+           isEqual:@"photo_url(scheme=-,host=cdn.example.test)"],
+          "retain a protocol-relative DNS origin from another URL field without searching message text");
 
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;

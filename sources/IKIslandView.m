@@ -223,6 +223,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @interface IKLineView ()
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, strong) UIView *track;        // 承载两层文字，滚动时整体平移
+@property (nonatomic, strong) IKMusicTextBackdrop *musicBackdrop;
 @property (nonatomic, strong) UILabel *baseLabel;
 @property (nonatomic, strong) UILabel *topLabel;    // 高亮层，叠在 baseLabel 上
 @property (nonatomic, strong) CALayer *fillMask;
@@ -248,6 +249,18 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @end
 
 @implementation IKLineView
+
+- (void)showMusicBackdrop:(BOOL)show {
+    if (show == (self.musicBackdrop != nil)) return;
+    if (show) {
+        self.musicBackdrop = [IKMusicTextBackdrop new];
+        [self insertSubview:self.musicBackdrop belowSubview:self.track];
+    } else {
+        [self.musicBackdrop removeFromSuperview];
+        self.musicBackdrop = nil;
+    }
+    [self setNeedsLayout];
+}
 
 - (void)setNotificationShadow:(BOOL)enabled {
     IKGlassTextShadow(self.baseLabel, enabled);
@@ -495,6 +508,13 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         self.track.center = CGPointMake(IKTextOrigin(W, lw, self.alignment, self.anchor) + lw / 2, H / 2);
         self.baseLabel.frame = self.track.bounds;
         self.topLabel.frame = self.track.bounds;
+        if (self.musicBackdrop) {
+            self.musicBackdrop.hidden = self.textWidth <= 0;
+            CGFloat width = MIN(lw, W);
+            CGFloat x = lw >= W ? 0 : self.track.center.x - lw / 2;
+            CGFloat height = MIN(H, ceil(self.font.lineHeight));
+            self.musicBackdrop.frame = CGRectMake(x - 6, (H - height) / 2, width + 12, height);
+        }
     };
     // 截断的行宽度跟着胶囊走，可以随胶囊的形变一起动画；
     // 不截断的行宽度只取决于文字，换句时直接到位，不要被外层的弹簧动画带着伸缩
@@ -866,7 +886,8 @@ static const NSUInteger IKCasterCount = 3;
 
 // 每一行用什么颜色、要不要高亮层，取决于现在显示的是哪一类文字
 - (void)applyTextStyles {
-    UIColor *dim = [UIColor colorWithWhite:1 alpha:0.5];
+    BOOL glassMusic = self.liquidGlass && self.textKind != IKTextKindNotif;
+    UIColor *dim = [UIColor colorWithWhite:1 alpha:glassMusic ? 0.82 : 0.5];
     UIColor *title = self.titleColor ?: [UIColor whiteColor];
     UIColor *lyric = self.lyricColor ?: self.accent;
     UIColor *c1 = title, *c2 = dim, *h1 = nil, *h2 = nil;
@@ -899,6 +920,8 @@ static const NSUInteger IKCasterCount = 3;
     BOOL shadow = self.liquidGlass && self.textKind == IKTextKindNotif;
     [self.row1 setNotificationShadow:shadow];
     [self.row2 setNotificationShadow:shadow];
+    [self.row1 showMusicBackdrop:glassMusic];
+    [self.row2 showMusicBackdrop:glassMusic];
     self.appLabel.textColor = self.notifTitleColor ?: [UIColor colorWithWhite:1 alpha:0.66];
     self.ring.layer.borderColor = (self.ringColor ?: self.accent).CGColor;
 }

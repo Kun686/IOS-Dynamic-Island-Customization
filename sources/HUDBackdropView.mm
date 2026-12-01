@@ -21,6 +21,32 @@
 + (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: CALayer.class; }
 @end
 
+@implementation IKMusicTextBackdrop
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.accessibilityElementsHidden = YES;
+        self.opaque = NO;
+        CAGradientLayer *layer = (CAGradientLayer *)self.layer;
+        id clear = (id)[UIColor colorWithWhite:0 alpha:0].CGColor;
+        id ink = (id)[UIColor colorWithWhite:0 alpha:0.56].CGColor;
+        layer.colors = @[clear, ink, ink, clear];
+        layer.startPoint = CGPointMake(0, 0.5);
+        layer.endPoint = CGPointMake(1, 0.5);
+        layer.masksToBounds = YES;
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CAGradientLayer *layer = (CAGradientLayer *)self.layer;
+    CGFloat fade = MIN(0.5, 6 / MAX(1, CGRectGetWidth(self.bounds)));
+    layer.locations = @[@0, @(fade), @(1 - fade), @1];
+    layer.cornerRadius = MIN(5, CGRectGetHeight(self.bounds) / 2);
+}
+@end
+
 // The flat middle needs just one span. Reserve the vertices for the curved ends
 // and the steep outer part of the lens profile.
 static const CGFloat IKBandDepth[] = {0, 0.10, 0.25, 0.50, 0.75, 1};
@@ -251,7 +277,6 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _refractionWidth = width;
     _meshSize = CGSizeZero;
     [self setNeedsLayout];
-    if (self.window && !self.geometryTransition) [self ripple];
 }
 
 - (void)setGeometryTransition:(BOOL)transition {
@@ -321,19 +346,22 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 
 - (void)ripple {
     if ((!_lens && !_native) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
-    // Approximate an incompressible drop in screen space. The impulse changes
-    // its aspect ratio, then a damped spring restores the equilibrium shape.
-    CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
-    CALayer *shown = self.layer.presentationLayer;
-    CATransform3D start = shown && [self.layer animationForKey:@"ik.glass.ripple"]
-        ? shown.transform : CATransform3DMakeScale(1.0 / 0.955, 0.955, 1);
-    spring.fromValue = [NSValue valueWithCATransform3D:start];
-    spring.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
-    spring.mass = 1;
-    spring.stiffness = 280;
-    spring.damping = 15;
-    spring.duration = spring.settlingDuration;
-    [self.layer addAnimation:spring forKey:@"ik.glass.ripple"];
+    CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
+    if (w <= 0 || h <= 0 || [self.layer animationForKey:@"ik.glass.ripple"]) return;
+    // The enclosing island clips its children. Alternate inward displacements
+    // on the two axes so both phases of the damped oscillation stay visible.
+    CAKeyframeAnimation *wave = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    wave.duration = 0.72;
+    NSMutableArray *values = [NSMutableArray arrayWithCapacity:37];
+    for (int i = 0; i <= 36; i++) {
+        double t = wave.duration * i / 36;
+        double displacement = i == 36 ? 0 : exp(-6.5 * t) * sin(24 * t);
+        CGFloat x = 1 + MIN(0, displacement) * MIN(0.10, 18 / w);
+        CGFloat y = 1 - MAX(0, displacement) * MIN(0.13, 6 / h);
+        [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeScale(x, y, 1)]];
+    }
+    wave.values = values;
+    [self.layer addAnimation:wave forKey:@"ik.glass.ripple"];
 }
 
 - (void)stopGeometryAnimations {

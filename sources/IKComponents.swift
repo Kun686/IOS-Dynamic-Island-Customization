@@ -419,11 +419,19 @@ private struct GlassPreviewSurface: UIViewRepresentable {
 }
 
 private extension View {
+    func glassMusicBackdrop(_ visible: Bool) -> some View {
+        background { if visible { MusicTextBackdrop().padding(.horizontal, -6) } }
+    }
     @ViewBuilder func islandBackground(glass: Bool, tint: Double, band: Double, radius: CGFloat = 36) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius, tint: tint, band: band)) }
         else { background(Color.black).clipShape(shape) }
     }
+}
+
+private struct MusicTextBackdrop: UIViewRepresentable {
+    func makeUIView(context: Context) -> IKMusicTextBackdrop { IKMusicTextBackdrop() }
+    func updateUIView(_ view: IKMusicTextBackdrop, context: Context) {}
 }
 
 // 给材质预览一张有细节的底图，方便对照边缘和中心。
@@ -467,10 +475,11 @@ struct GlassOpticsPreview: View {
                 if showGlass {
                     GlassPreviewSurface(radius: 27, tint: tint, band: band)
                         .frame(maxWidth: 240).frame(height: 54).padding(.horizontal, 20)
+                    Text("歌词预览")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .glassMusicBackdrop(true)
                 }
-                Text("歌词预览")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
             }
             .frame(height: 86)
             .accessibilityHidden(true)
@@ -590,10 +599,11 @@ struct LyricCapsulePreview: View {
                             Text(line.0).font(.system(size: line.1, weight: .bold)).foregroundColor(titleColor).lineLimit(1)
                         } else {
                             LyricSample(color: lyricColor, font: .system(size: line.1, weight: two ? .regular : .bold),
-                                        filled: s.lyricEffect == 1)
+                                        filled: s.lyricEffect == 1, glass: s.liquidGlass)
                         }
                     }
                     .frame(width: tw, alignment: .leading)
+                    .glassMusicBackdrop(s.liquidGlass)
                     .position(x: areaX + x + tw / 2, y: y)
                 }
                 // 胶囊中线，方便看出“居中”是对着哪里
@@ -627,7 +637,8 @@ struct HangCapsulePreview: View {
     var body: some View {
         let lyricColor = s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor)
         let small = CGFloat(max(11, min(13, s.lyricFontSize - 4)))
-        let lyric = LyricSample(color: lyricColor, font: .system(size: small, weight: .medium), filled: s.lyricEffect == 1)
+        let lyric = LyricSample(color: lyricColor, font: .system(size: small, weight: .medium), filled: s.lyricEffect == 1, glass: s.liquidGlass)
+            .glassMusicBackdrop(s.liquidGlass)
         Group {
             if s.placement == 1 {
                 ZStack(alignment: .top) {
@@ -665,11 +676,12 @@ struct LyricSample: View {
     var color: Color
     var font: Font
     var filled: Bool
+    var glass = false
 
     var body: some View {
         let text = Text("正在唱的这一句歌词").font(font).lineLimit(1)
         if filled {
-            text.foregroundColor(Color.white.opacity(0.5))
+            text.foregroundColor(Color.white.opacity(glass ? 0.82 : 0.5))
                 .overlay(alignment: .leading) {
                     GeometryReader { geo in
                         text.foregroundColor(color)

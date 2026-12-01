@@ -453,8 +453,7 @@ static NSString *IKPayloadFieldShape(id value) {
     return value == NSNull.null ? @"null" : @"object";
 }
 
-static NSString *IKContextFieldSummary(id info) {
-    if (![info isKindOfClass:NSDictionary.class]) return @"-";
+static NSArray<NSString *> *IKDiagnosticFieldNames(NSDictionary *info) {
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:20];
     NSComparator compare = ^NSComparisonResult(id a, id b) { return [a compare:b options:NSLiteralSearch]; };
     for (id key in info) {
@@ -465,8 +464,13 @@ static NSString *IKContextFieldSummary(id info) {
         if (keys.count == 20) [keys removeLastObject];
         [keys insertObject:name atIndex:index];
     }
-    NSMutableArray<NSString *> *fields = [NSMutableArray arrayWithCapacity:keys.count];
-    for (NSString *key in keys)
+    return keys;
+}
+
+static NSString *IKContextFieldSummary(id info) {
+    if (![info isKindOfClass:NSDictionary.class]) return @"-";
+    NSMutableArray<NSString *> *fields = [NSMutableArray array];
+    for (NSString *key in IKDiagnosticFieldNames(info))
         [fields addObject:[NSString stringWithFormat:@"%@:%@", key, IKPayloadFieldShape(info[key])]];
     return [NSString stringWithFormat:@"[%@]", [fields componentsJoinedByString:@","]];
 }
@@ -963,32 +967,98 @@ static UIImage *IKDeliveredSenderPortrait(id bulletin, INImage **original, NSStr
         ?: IKEnvelopePortrait(app, bulletinInfo, original, fieldShape);
 }
 
-// For the three known sub-dictionaries, identify image/data/link fields
-// without logging unknown keys (which can themselves be user identifiers).
-static NSString *IKPortraitEnvelopeSummary(NSString *app, id info) {
-    if (![info isKindOfClass:NSDictionary.class]) return @"-";
-    NSArray *envelopes = [app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? @[@"apns_avatar_arg"] :
-        ([app isEqual:@"com.tencent.xin"] ? @[@"cgcontent", @"cbd"] : @[]);
+// Parse the origin locally. Never write the input, credentials, port, path,
+// query or fragment, including when a notification contains a malformed URL.
+static NSURLComponents *IKPayloadLink(id value) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > 16384) return nil;
+    return [NSURLComponents componentsWithString:value];
+}
+
+static NSString *IKPayloadOrigin(NSString *value) {
+    NSURLComponents *parts = IKPayloadLink(value);
+    NSString *scheme = parts.scheme.lowercaseString;
+    if (scheme.length > 32) scheme = nil;
+    NSString *host = parts.percentEncodedHost.lowercaseString;
+    if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
+    // Only DNS names enter the log. Reject percent escapes, IP literals and
+    // single-label authorities, which can be opaque identifiers in app links.
+    NSString *domain = @"\\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})\\z";
+    if (!host.length || host.length > 253 || [host rangeOfString:domain options:NSRegularExpressionSearch].location == NSNotFound)
+        host = @"-";
+    return [NSString stringWithFormat:@"scheme=%@,host=%@", scheme ?: @"-", host];
+}
+
+static NSString *IKPortraitMemberKind(id value) {
+    if ([value isKindOfClass:NSDictionary.class]) return @"dict";
+    if ([value isKindOfClass:UIImage.class]) return @"inlineImage";
+    if ([value isKindOfClass:NSData.class] && [value length]) {
+        // Check just the header, with no pixel decoding.
+        NSData *header = [value subdataWithRange:NSMakeRange(0, MIN([value length], 128))];
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)header, NULL);
+        BOOL image = src && CGImageSourceGetType(src) != NULL;
+        if (src) CFRelease(src);
+        if (image) return @"inlineImage";
+    }
+    if ([value isKindOfClass:NSString.class]) {
+        if ([value rangeOfString:@"data:image/" options:NSAnchoredSearch | NSCaseInsensitiveSearch].location == 0)
+            return @"inlineImage";
+        NSURLComponents *parts = IKPayloadLink(value);
+        if ([parts.scheme.lowercaseString isEqual:@"https"] && parts.host.length) return @"https";
+    }
+    return @"other";
+}
+
+static NSString *IKPortraitFieldShape(id value) {
+    NSString *shape = IKPayloadFieldShape(value);
+    if (![value isKindOfClass:NSArray.class]) {
+        NSString *kind = IKPortraitMemberKind(value);
+        if ([kind isEqual:@"https"] || [kind isEqual:@"inlineImage"])
+            return [NSString stringWithFormat:@"%@(%@)", shape, kind];
+        return shape;
+    }
+    NSMutableArray *members = [NSMutableArray array];
+    for (NSUInteger i = 0; i < MIN([value count], 3); i++)
+        [members addObject:IKPortraitMemberKind(value[i])];
+    return [NSString stringWithFormat:@"%@(%@)", shape, [members componentsJoinedByString:@","]];
+}
+
+static NSString *IKPortraitEnvelopeSummary(NSArray<NSString *> *envelopes, NSDictionary *info) {
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *key in envelopes) {
         NSDictionary *item = info[key];
         if (![item isKindOfClass:NSDictionary.class]) continue;
         NSMutableArray *fields = [NSMutableArray array];
-        for (NSString *field in @[@"avatar", @"avatarData", @"avatar_url", @"data", @"image", @"imageData",
-                                  @"sender", @"senderAvatar", @"senderImage", @"senderImageData", @"uri", @"url", @"url_list"]) {
-            id value = item[field];
-            if (!value) continue;
-            NSString *kind = IKPayloadFieldShape(value);
-            if ([value isKindOfClass:NSString.class]) {
-                if ([value hasPrefix:@"https://"]) kind = @"https";
-                else if ([value hasPrefix:@"data:image/"]) kind = @"inlineImage";
-            }
-            [fields addObject:[NSString stringWithFormat:@"%@=%@", field, kind]];
+        for (NSString *field in IKDiagnosticFieldNames(item)) {
+            [fields addObject:[NSString stringWithFormat:@"%@:%@", field, IKPortraitFieldShape(item[field])]];
         }
-        [result addObject:[NSString stringWithFormat:@"%@{%@;other=%lu}", key, [fields componentsJoinedByString:@","],
-                           (unsigned long)(item.count - fields.count)]];
+        [result addObject:[NSString stringWithFormat:@"%@=[%@]", key, [fields componentsJoinedByString:@","]]];
     }
-    return result.count ? [result componentsJoinedByString:@","] : @"-";
+    // These two keys were present in the actual payloads. Inspect both even
+    // when they sort beyond the top-level diagnostic's 20-key limit.
+    NSMutableOrderedSet *linkKeys = [NSMutableOrderedSet orderedSetWithObjects:@"url", @"o_url", nil];
+    for (NSString *key in IKDiagnosticFieldNames(info)) {
+        if ([key.lowercaseString hasSuffix:@"_url"] || [key hasSuffix:@"URL"] || [key hasSuffix:@"Url"])
+            [linkKeys addObject:key];
+    }
+    for (NSString *key in linkKeys) {
+        if ([info[key] isKindOfClass:NSString.class])
+            [result addObject:[NSString stringWithFormat:@"%@(%@)", key, IKPayloadOrigin(info[key])]];
+    }
+    return [result componentsJoinedByString:@" "];
+}
+
+static void IKLogPortraitPayload(id bulletin, NSString *app) {
+    NSArray *envelopes;
+    if ([app isEqual:@"com.tencent.xin"]) envelopes = @[@"cgcontent", @"cbd"];
+    else if ([app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"]) envelopes = @[@"apns_avatar_arg"];
+    else return;
+    for (NSString *location in @[@"context", @"content", @"bulletin"]) {
+        id container = [location isEqual:@"bulletin"] ? bulletin : IKPayloadField(bulletin, location);
+        NSDictionary *info = IKPayloadField(container, @"userInfo");
+        if (![info isKindOfClass:NSDictionary.class]) continue;
+        NSString *summary = IKPortraitEnvelopeSummary(envelopes, info);
+        if (summary.length) IKNotifLog(@"头像载荷 app=%@ location=%@ %@", app, location, summary);
+    }
 }
 
 static NSURL *IKRemoteImageURLFromValue(id value, NSInteger depth) {
@@ -1248,7 +1318,10 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     IKNotifLog(@"头像更新 callback=%@ app=%@ feed=%@ sameBulletin=%d showing=%d eligible=%d sender=%d intent=%@ attachments=%d",
                callback, app ?: @"-", feed ?: @"-", sameBulletin, showing, eligible,
                senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
-    if (eligible) update(senderImage, intentImage, attachments);
+    if (eligible) {
+        IKLogPortraitPayload(bulletin, app);
+        update(senderImage, intentImage, attachments);
+    }
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
 - (void)observer:(id)observer noteServerConnectionStateChanged:(BOOL)connected {
@@ -1369,6 +1442,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 avatarFrom = @"applicationIcon";
             }
         }
+        if (autoAvatar) IKLogPortraitPayload(bulletin, bundleID);
         IKNotifLog(@"头像：%@ from=%@ imageName.len=%lu bundle=%d candidates=sender:%d context:%d content:%d attachment:%d accessory:%d icon:%d senderField=%@",
                    bundleID, avatarFrom, (unsigned long)imageName.length, sectionBundle != nil,
                    sender != nil, context != nil, content != nil, attachment != nil,
@@ -1477,13 +1551,13 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     ([bundleID.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] ? "douyin" : "other");
                 NSString *marker = [NSString stringWithFormat:@"IKAvatar request=%lu app=%s", (unsigned long)trace, appKind];
                 IKAvatarSystemLog(marker);
-                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@ portraitFields=%@", bundleID, original != nil,
+                IKNotifLog(@"头像阶段 request=%@ original=%d payload=%@ scheme=%@ %@ %@ kind=%@ contextInfo=%d contentInfo=%d bulletinInfo=%d senderField=%@ trace=%lu contextFields=%@", bundleID, original != nil,
                            originalSource ?: @"-", remoteURL.scheme ?: @"-", IKProxyQueryDetails(remoteURL),
                            IKNotificationVersion(), attachmentRequest ? @"attachment" : @"sender",
                            [contextInfo isKindOfClass:NSDictionary.class],
                            [IKPayloadField(content, @"userInfo") isKindOfClass:NSDictionary.class],
                            [IKPayloadField(bulletin, @"userInfo") isKindOfClass:NSDictionary.class], senderField ?: @"none",
-                           (unsigned long)trace, IKContextFieldSummary(contextInfo), IKPortraitEnvelopeSummary(bundleID, contextInfo));
+                           (unsigned long)trace, IKContextFieldSummary(contextInfo));
                 IKResolveNotificationImage(original, remoteURL, attachmentRequest ? nil : senderKey, trace,
                                            attachmentRequest ? showAttachment : showSender);
             }
