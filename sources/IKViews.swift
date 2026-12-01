@@ -657,7 +657,7 @@ struct IKAppDetailView: View {
                     Toggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
                         .disabled(!store.s.wechatAutoAvatar)
                 } footer: {
-                    Text("启用链接读取后，悬浮窗可向 wx.qlogo.cn 请求通知中的图片。请求不带 Cookie。你设置的会话头像优先。")
+                    Text("启用链接读取后，悬浮窗可向 wx.qlogo.cn 请求通知中的图片。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。你设置的会话头像优先。")
                 }
             } else if app.id.lowercased() == "com.ss.iphone.ugc.aweme" {
                 Section("抖音头像链接") {
@@ -673,7 +673,7 @@ struct IKAppDetailView: View {
                         Text("收到带头像链接的抖音通知后，可在这里选择图片域名。")
                     }
                     Button("刷新图片域名") { reload() }
-                    Text("仅向你选择的域名请求通知中的头像。请求不带 Cookie。").font(.footnote)
+                    Text("仅向你选择的域名请求头像。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。").font(.footnote)
                 }
             }
 
@@ -1041,7 +1041,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("QQ 音乐用 IslandKit-QQMusic.dylib，网易云音乐用 IslandKit-NetEase.dylib，每款播放器只需一个对应插件。重开后会同步进度和当前句。\n“从播放器内部读取整首歌词”默认关闭。读取成功后会显示“播放器时间轴”。若探测时意外结束，或启用后连续两次在播放中被结束，插件会停用这项功能。重新打开开关可重试。\n若注入后启动就闪退，报告写有 CODESIGNING / Invalid Page，可用原安装工具还原播放器。还原后直接播放，在此页为当前歌曲绑定带时间标签的歌词即可使用系统进度换句。这个加载阶段的错误发生在插件启动保护之前。")
+            Text("主包可用 TrollStore 免越狱安装。当前发行版不支持在越狱未激活时向第三方播放器加载插件。要用插件原生同步，播放器必须能加载对应的动态库。\n若启动就闪退且报告写有 CODESIGNING / Invalid Page，可用原安装工具还原播放器。在播放器中开始播放，然后点“为当前歌曲选择歌词文件”。系统进度配合 LRC 按句换词，配合带字时间的明文 QRC、YRC 可逐字填色。\nQQ 音乐对应 IslandKit-QQMusic.dylib，网易云音乐对应 IslandKit-NetEase.dylib。插件已接入时，可开启“从播放器内部读取整首歌词”。读取成功后会显示“播放器时间轴”。如插件因崩溃保护停用内部读取，重新打开开关可重试。")
         }
     }
 
@@ -1505,11 +1505,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "可在应用通知里启用微信头像链接、选择抖音图片域名，默认关闭联网读取",
-        "移除歌名、歌词和预览文字背后的底条，通知文字也使用透明背景",
-        "旧系统改用轮廓位移图处理背景，iOS 26 使用系统透明玻璃材质",
+        "明确主包和播放器插件的兼容条件，以及用系统进度同步歌词的方法",
+        "同一头像链接可在内存中复用，合并同时到达的请求",
+        "缩小玻璃按压回弹幅度，让边缘更贴近封面和进度环",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.24", "加入微信和抖音头像链接，移除文字底条，调整旧系统玻璃折射"),
         ("0.7.23", "加入头像字段诊断、歌词局部底色和按压回弹"),
         ("0.7.22", "去除玻璃音乐文字阴影，调整水滴折射和竖屏默认底色"),
         ("0.7.21", "加入通知图片 USB 采样、折射渐显和横屏独立底色"),

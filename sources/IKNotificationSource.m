@@ -1171,6 +1171,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     return IKFindImage(obj);
 }
 
+typedef BOOL (^IKApplyPortrait)(UIImage *image);
+
 @interface IKNotificationSource ()
 @property (nonatomic, strong) NSMutableSet<NSString *> *dumpedSections; // 每个应用只记一次结构
 @property (nonatomic, strong) id observer;
@@ -1182,7 +1184,8 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 // 留不留只看那条横幅还在不在（飞完、被丢、被清空时控制器会发通知）；不按条数淘汰还有效的
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *earlierPresentations;
 @property (nonatomic) double nextUnrelatedRevisionLog;
-@property (nonatomic) NSUInteger linkedRequests;
+// Accessed on the bulletin presentation queue (main).
+@property (nonatomic, strong) NSMutableDictionary<NSArray *, NSMutableArray<IKApplyPortrait> *> *pendingPortraits;
 @property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups, NSURL *candidate);
 @end
 
@@ -1191,6 +1194,55 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 - (IKLocalAvatar *)avatarStore { return IKLocalAvatar.shared; }
 
 - (IKNetTransport)portraitTransport { return IKAvatarLinkTransport(); }
+
+// Keys include the source namespace, app and full URL (including its query).
+// Link results stay separate from unobstructed system portraits in the same bounded RAM cache.
+- (BOOL)loadPortraitAtURL:(NSURL *)url app:(NSString *)app apply:(IKApplyPortrait)apply {
+    if (!IKPortraitLinkEnabled(url, app)) return NO;
+    NSArray *key = @[@"payloadLink", app.lowercaseString, url.absoluteString];
+    NSArray *cached = [IKAvatarCache() objectForKey:key];
+    if (cached && NSProcessInfo.processInfo.systemUptime < [cached[1] doubleValue]) {
+        if (apply(cached[0])) IKNotifLog(@"头像阶段 source=payloadLink cache=memory display=applied");
+        return YES;
+    }
+    NSMutableArray *waiters = self.pendingPortraits[key];
+    if (waiters) {
+        [waiters addObject:[apply copy]];
+        return YES;
+    }
+    if (self.pendingPortraits.count >= 4) {
+        IKNotifLog(@"头像阶段 source=payloadLink display=skipped reason=concurrencyLimit");
+        return NO;
+    }
+    self.pendingPortraits[key] = [NSMutableArray arrayWithObject:[apply copy]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:IKNetLyricsTimeout];
+    request.HTTPShouldHandleCookies = NO;
+    [request setValue:@"image/*" forHTTPHeaderField:@"Accept"];
+    [self portraitTransport](request, ^(NSData *bytes, NSInteger status, NSError *error) {
+        UIImage *image = !error && status == 200 && bytes.length && bytes.length <= IKNetLyricsMaxBytes
+            ? IKDeliveredAttachmentImage(bytes) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSArray *callbacks = self.pendingPortraits[key];
+            [self.pendingPortraits removeObjectForKey:key];
+            if (!IKPortraitLinkEnabled(url, app)) return;
+            BOOL applied = NO;
+            if (image) {
+                for (IKApplyPortrait callback in callbacks) {
+                    if (callback(image)) applied = YES;
+                }
+            }
+            if (applied) {
+                NSUInteger cost = CGImageGetBytesPerRow(image.CGImage) * CGImageGetHeight(image.CGImage);
+                [IKAvatarCache() setObject:@[image, @(NSProcessInfo.processInfo.systemUptime + 300)]
+                                    forKey:key cost:cost];
+            }
+            IKNotifLog(@"头像阶段 source=payloadLink http=%ld display=%@", (long)status,
+                       applied ? @"applied" : (image ? @"superseded" : @"unavailable"));
+        });
+    });
+    return YES;
+}
 
 - (NSURL *)linkedCandidate:(id)bulletin app:(NSString *)app {
     NSURL *url = IKPortraitLink(bulletin, app);
@@ -1209,6 +1261,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        _pendingPortraits = [NSMutableDictionary dictionary];
         _seen = [NSMutableOrderedSet orderedSet];
         _dumpedSections = [NSMutableSet set];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentationDidEnd:)
@@ -1552,26 +1605,14 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 if (!source || !url || senderApplied || ![ctl isCurrentNotificationToken:notificationToken]) return;
                 if ([url isEqual:lastLink]) return;
                 // A revision may replace the link while the old response is in flight.
-                lastLink = nil;
-                if (!IKPortraitLinkEnabled(url, bundleID) || source.linkedRequests >= 4) return;
                 lastLink = url;
-                source.linkedRequests++;
-                NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
-                    cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:IKNetLyricsTimeout];
-                request.HTTPShouldHandleCookies = NO;
-                [request setValue:@"image/*" forHTTPHeaderField:@"Accept"];
-                [source portraitTransport](request, ^(NSData *bytes, NSInteger status, NSError *error) {
-                    UIImage *image = !error && status == 200 && bytes.length && bytes.length <= IKNetLyricsMaxBytes
-                        ? IKDeliveredAttachmentImage(bytes) : nil;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        source.linkedRequests--;
-                        if (![url isEqual:lastLink] || !IKPortraitLinkEnabled(url, bundleID) || senderApplied ||
-                            ![ctl isCurrentNotificationToken:notificationToken]) return;
-                        if (image) linkedApplied = [ctl updateNotificationImage:image isSender:YES token:notificationToken];
-                        IKNotifLog(@"头像阶段 source=payloadLink http=%ld display=%@", (long)status,
-                                   linkedApplied ? @"applied" : @"unavailable");
-                    });
-                });
+                BOOL accepted = [source loadPortraitAtURL:url app:bundleID apply:^BOOL(UIImage *image) {
+                    if (![url isEqual:lastLink] || senderApplied || ![ctl isCurrentNotificationToken:notificationToken]) return NO;
+                    BOOL applied = [ctl updateNotificationImage:image isSender:YES token:notificationToken];
+                    if (applied) linkedApplied = YES;
+                    return applied;
+                }];
+                if (!accepted) lastLink = nil;
             };
             __block BOOL mayShowAttachment = appIcon || [avatarFrom isEqual:@"senderCache"];
             void (^showAttachment)(UIImage *, NSString *) = ^(UIImage *image, NSString *source) {

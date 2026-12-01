@@ -1089,11 +1089,11 @@ static NSString *IKPluginPresence(NSString *bid, NSString *playerPath) {
                     if ([name hasPrefix:@"IslandKit-"] && [name.pathExtension isEqual:@"dylib"]) found++;
             }
             injected = found ? [NSString stringWithFormat:@"找到 %lu 个 IslandKit dylib", (unsigned long)found]
-                             : @"没有找到 IslandKit 的 dylib（多半是还没注入，或播放器更新后注入被清掉了）";
+                             : @"在已检查的目录中未发现 IslandKit dylib";
         }
     } @catch (__unused NSException *e) {}
     return [NSString stringWithFormat:@"%@ 插件检查：容器里的 Library/IslandKit %@%@；应用包里%@", bid,
-            exists ? @"存在" : @"不存在（插件从没在这个播放器里跑起来过）",
+            exists ? @"存在" : @"未找到",
             present.count ? [NSString stringWithFormat:@"，有 %@", [present componentsJoinedByString:@"、"]] : @"", injected];
 }
 
@@ -1281,10 +1281,10 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
             NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
             NSString *denied = IKReadDenied(IKAdjacentFile(path,IKNativeSyncName)) ?: IKReadDenied(IKAdjacentFile(path,IKPlaybackLaunchName));
             if (denied)
-                brief = [NSString stringWithFormat:@"插件在运行，但本 App 读不到它写的文件：%@。请确认装的是 0.6.9 或更新的安装包（带读取应用数据容器的权限）", denied];
+                brief = [NSString stringWithFormat:@"插件记录无法读取：%@。当前加载状态未知", denied];
             else brief = [launch[@"phase"] isKindOfClass:NSString.class]
-                ? @"检测到旧版插件（没有即时上报），请换成与主 App 同版本的插件后重新打开播放器"
-                : @"没有检测到插件";
+                ? @"有启动记录，尚未读到即时上报记录"
+                : @"未读到插件启动记录，可用系统进度与本地歌词";
         }
         [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];
     }

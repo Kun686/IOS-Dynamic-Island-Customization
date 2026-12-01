@@ -313,8 +313,10 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     for (int i = 0; i <= 36; i++) {
         double t = wave.duration * i / 36;
         double displacement = i == 36 ? 0 : exp(-6.5 * t) * sin(24 * t);
-        CGFloat x = 1 + MIN(0, displacement) * MIN(0.10, 18 / w);
-        CGFloat y = 1 - MAX(0, displacement) * MIN(0.13, 6 / h);
+        // The foreground stays still. Limit the total width/height change to 5 pt
+        // so the edge can retreat at most 2.5 pt on either side.
+        CGFloat x = 1 + MIN(0, displacement) * MIN(0.10, 5 / w);
+        CGFloat y = 1 - MAX(0, displacement) * MIN(0.13, 5 / h);
         [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeScale(x, y, 1)]];
     }
     wave.values = values;

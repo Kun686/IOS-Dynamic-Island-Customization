@@ -734,7 +734,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(linked.requests == 1 && !linked.lastRequest.HTTPShouldHandleCookies &&
           [linked.lastRequest.URL.absoluteString isEqual:wxLink], "deduplicate the selected URL and request without cookies");
     linked.pending(bytes, 200, nil);
-    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish offline WeChat image response");
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish offline WeChat image response");
     check(presentedAsSender && presentedImage.size.width == 160 && presentations == shown + 1,
           "decoded portrait updates the same visible notification once");
     NSString *dyLink = @"https://images.example.test/fixture";
@@ -749,21 +749,21 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([linked.lastRequest.URL.absoluteString isEqual:dyLink], "ignore the top-level navigation URL");
     prefs.douyinAvatarHost = @"";
     linked.pending(bytes, 200, nil);
-    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "drain a response after consent was withdrawn");
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "drain a response after consent was withdrawn");
     check(!presentedAsSender, "revoked approval prevents display");
-    [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+    [linked handleBulletin:packet(wx, [wxLink stringByAppendingString:@"&variant=2"]) feed:1 fresh:YES];
     waitFor(^BOOL{ return linked.requests == 3; }, "start an independent image request");
     activeNotificationToken = 0;
     linked.pending(bytes, 200, nil);
-    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "drain expired notification response");
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "drain expired notification response");
     check(!presentedAsSender, "a superseded notification never receives the late portrait");
     for (NSNumber *status in @[@302, @403, @200]) {
         NSUInteger before = linked.requests;
-        [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+        [linked handleBulletin:packet(wx, [wxLink stringByAppendingString:@"&variant=2"]) feed:1 fresh:YES];
         waitFor(^BOOL{ return linked.requests == before + 1; }, "start a negative response fixture");
         linked.pending(status.integerValue == 200 ? [NSMutableData dataWithLength:IKNetLyricsMaxBytes+1] : bytes,
                        status.integerValue, nil);
-        waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish negative image fixture");
+        waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish negative image fixture");
         check(!presentedAsSender, "redirect, denied and oversized responses retain the fallback");
     }
     check([linked.fixtureStore.observedDouyinHost isEqual:@"images.example.test"], "Settings can read the last candidate host");
@@ -775,17 +775,62 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return presentations == shownBeforeBinding + 1; }, "present manual portrait");
     check(presentedAsSender && linked.requests == reads, "manual portrait takes precedence without a request");
     [linked.fixtureStore removeImageForBundle:wx title:bound.title];
-    FixtureBulletin *late = packet(wx, wxLink);
+    FixtureBulletin *late = packet(wx, [wxLink stringByAppendingString:@"&variant=late"]);
     [linked handleBulletin:late feed:1 fresh:YES];
     waitFor(^BOOL{ return linked.requests == reads + 1; }, "start the link before receiving system pixels");
     late.context = @{@"userInfo":@{@"sender":@{@"imageData":bytes}}};
     [linked handleBulletinRevision:late callback:@"fixture" feed:@2];
     NSUInteger appliedAfterRevision = acceptedUpdates;
     linked.pending(bytes, 200, nil);
-    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish after the system image");
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish after the system image");
     check(presentedAsSender && acceptedUpdates == appliedAfterRevision, "a late link cannot override system sender pixels");
+    // A different notification using the cached URL still has to pass consent.
+    NSUInteger requestCount = linked.requests, presented = presentations;
+    prefs.wechatLinkedAvatar = NO;
+    [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == presented + 1; }, "receive a notification after opt-out");
+    check(!presentedAsSender && linked.requests == requestCount, "opt-out prevents cache display and network");
+    prefs.wechatLinkedAvatar = YES;
+    [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == presented + 2; }, "receive a repeat avatar URL");
+    check(presentedAsSender && linked.requests == requestCount, "a second notification uses the memory hit");
+
+    NSString *burst = [wxLink stringByAppendingString:@"&variant=burst"];
+    [linked handleBulletin:packet(wx, burst) feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == requestCount + 1; }, "start one fetch for a different query");
+    NSUInteger firstToken = activeNotificationToken;
+    [flyingTokens addObject:@(firstToken)];
+    [linked handleBulletin:packet(wx, burst) feed:1 fresh:YES];
+    waitFor(^BOOL{ return activeNotificationToken != firstToken; }, "two visible notifications share a pending URL");
+    check(linked.requests == requestCount + 1, "overlapping notifications coalesce the request");
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "deliver both coalesced callbacks");
+    check(presentedAsSender && flyImages[@(firstToken)] == presentedImage, "apply the same pixels to both live tokens");
+    [flyingTokens removeObject:@(firstToken)];
+
+    NSMutableArray<IKNetReply> *pending = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) {
+        NSString *url = [wxLink stringByAppendingFormat:@"&variant=limit%d", i];
+        [linked handleBulletin:packet(wx, url) feed:1 fresh:YES];
+        waitFor(^BOOL{ return linked.pendingPortraits.count == i + 1; }, "fill a distinct transport slot");
+        [pending addObject:linked.pending];
+    }
+    NSUInteger full = linked.requests;
+    FixtureBulletin *overflow = packet(wx, [wxLink stringByAppendingString:@"&variant=overflow"]);
+    presented = presentations;
+    [linked handleBulletin:overflow feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == presented + 1; }, "present a fifth distinct notification immediately");
+    check(linked.requests == full && !presentedAsSender, "the concurrency cap keeps the existing fallback");
+    for (IKNetReply reply in pending) reply(nil, 503, nil);
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "release all transport slots");
+    [linked handleBulletinRevision:overflow callback:@"fixture" feed:@2];
+    check(linked.requests == full + 1, "a revision can retry after a slot becomes available");
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish the retry");
     NSString *networkLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
     check([networkLog containsString:@"source=payloadLink http=200 display=applied"] &&
+          [networkLog containsString:@"source=payloadLink cache=memory display=applied"] &&
+          [networkLog containsString:@"source=payloadLink display=skipped reason=concurrencyLimit"] &&
           ![networkLog containsString:@"private-test"] && ![networkLog containsString:@"synthetic-avatar"],
           "log the outcome without revealing the avatar URL");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);

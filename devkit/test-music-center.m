@@ -613,7 +613,7 @@ static void testNativeSync(void) {
           "wrapped method names and the field trace are validated before export");
     NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
     check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
-          [status[1] hasPrefix:@"网易云音乐：没有检测到插件"], "settings page status per player");
+          [status[1] hasPrefix:@"网易云音乐：未读到插件启动记录"], "settings page status per player");
     check([status[0] containsString:@"这是旧版插件，请换成与主 App 同版本的插件"], "an old plugin build is called out");
     NSMutableDictionary *current = [native mutableCopy];
     current[@"build"] = @"0.7.0";
@@ -633,7 +633,7 @@ static void testNativeSync(void) {
     NSString *nativeFile = [directory stringByAppendingPathComponent:IKNativeSyncName];
     chmod(nativeFile.fileSystemRepresentation, 0);
     status = [IKMusicCenter playerPluginStatus];
-    check([status[0] hasPrefix:@"QQ 音乐：插件在运行，但本 App 读不到它写的文件：读取被系统拒绝（"], "unreadable plugin files are reported as such");
+    check([status[0] hasPrefix:@"QQ 音乐：插件记录无法读取：读取被系统拒绝（"], "unreadable plugin files are reported as such");
     NSString *launchFile = [directory stringByAppendingPathComponent:IKPlaybackLaunchName];
     [@{@"bundleID":qq, @"phase":@"sampling", @"version":@"15.2.3", @"wall":@1000} writeToFile:launchFile atomically:YES];
     chmod(launchFile.fileSystemRepresentation, 0);
@@ -641,6 +641,9 @@ static void testNativeSync(void) {
     check([report containsString:@"com.tencent.QQMusic 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
     chmod(nativeFile.fileSystemRepresentation, 0644);
     chmod(launchFile.fileSystemRepresentation, 0644);
+    [fm removeItemAtPath:nativeFile error:nil];
+    check([[IKMusicCenter playerPluginStatus][0] containsString:@"有启动记录，尚未读到即时上报记录"],
+          "a previous launch alone cannot identify the installed version or current load status");
     NSString *line = @"11-29 12:00:00 lyrics timeline app=com.tencent.QQMusic source=hostModel key=QMLyricInfo.sentences lines=42\n11-29 12:00:01 record yield reason=tap\n11-29 12:00:02 touch passthrough=1 supported=1\n11-29 12:00:03 free text 不导出\n11-29 12:00:04 record yield reason=dot\n11-29 12:00:05 system island frames: {{126.33, 11.33}, {177.67, 36.67}}\n11-29 12:00:06 windowLevel applied=2147483000 context=1234\n11-29 12:00:07 player files unreadable errno=1\n11-29 12:00:08 lyrics timeline app=com.tencent.QQMusic source=hostModel key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1\n";
     line = [line stringByAppendingString:@"11-29 12:00:09 glass material=mesh\n11-29 12:00:10 glass material=thermal\n11-29 12:00:11 glass material=unknown-value\n11-29 12:00:12 glass material=meshConfigured\n11-29 12:00:13 glass material=transition\n"];
     NSMutableString *noisy = [line mutableCopy];

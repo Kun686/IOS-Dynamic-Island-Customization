@@ -879,15 +879,17 @@ int main(void) { @autoreleasepool {
     CGFloat minX = 1, minY = 1;
     for (NSValue *value in wave.values) {
         CATransform3D scale = value.CATransform3DValue;
-        insideShell &= scale.m11 <= 1 && scale.m22 <= 1 && scale.m11 > 0 && scale.m22 > 0;
+        CGFloat insetX = (1 - scale.m11) * legacy.bounds.size.width / 2;
+        CGFloat insetY = (1 - scale.m22) * legacy.bounds.size.height / 2;
+        insideShell &= insetX >= 0 && insetY >= 0 && insetX <= 2.5 && insetY <= 2.5;
         minX = MIN(minX, scale.m11);
         minY = MIN(minY, scale.m22);
     }
     check(UIAccessibilityIsReduceMotionEnabled() ? wave == nil :
-          (insideShell && minX < 0.99 && minY < 0.97 && wave.duration < 1 &&
+          (insideShell && minX < 1 && minY < 1 && wave.duration < 1 &&
            CATransform3DIsIdentity([wave.values.firstObject CATransform3DValue]) &&
            CATransform3DIsIdentity([wave.values.lastObject CATransform3DValue])),
-          "both oscillating edges stay inside the clip and settle at identity");
+          "both oscillating edges stay within 2.5 points of the foreground and settle at identity");
     [legacy stopGeometryAnimations];
     check(![legacy.layer animationForKey:@"ik.glass.ripple"], "a cancelled transition releases its spring");
     check(materialChanges == 0, "resizing the active filter emits no material change events");

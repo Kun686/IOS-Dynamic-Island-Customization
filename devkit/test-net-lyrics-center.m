@@ -292,6 +292,28 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pump(0.6);
     check(requests.count == mark, "live programs are never queried");
 
+    // Original player, system clock only. Exercise manual selection and a word-timed file at a seek boundary.
+    netEnabled = NO;
+    [@{@"netLyrics":@NO} writeToFile:prefsFile atomically:YES];
+    bundle = @"com.tencent.QQMusic";
+    playing = NO;
+    NSMutableDictionary *offline = [@{@"Title":@"本地逐字测试", @"Artist":@"测试歌手", @"Duration":@98,
+                                       @"QueueIndex":@15, @"ElapsedTime":@2.25} mutableCopy];
+    play(offline);
+    mark = requests.count;
+    NSURL *qrc = [NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"word-clock.qrc"]];
+    [@"[1000,3500]上(1000,1000)句(2000,2500)\n[8000,2000]下(8000,1000)句(9000,1000)"
+        writeToURL:qrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    check(![IKMusicCenter importLyricsAtURL:qrc target:settingsTarget()], "bind a word-timed file without a player adapter");
+    [m refresh];
+    check([m.bridgeSource isEqual:@"import"] && [m.bridgeLyric isEqual:@"上句"] &&
+          m.bridgeLyricWords.count == 2 && fabs(m.bridgeLyricElapsed - 1.25) < 0.001 &&
+          [m.bridgeLyricWords[1][@"start"] doubleValue] == 1, "paused system clock selects the precise word interval");
+    offline[@"ElapsedTime"] = @8;
+    play(offline);
+    check([m.bridgeLyric isEqual:@"下句"] && m.bridgeLyricElapsed == 0 &&
+          m.bridgeLyricWords.count == 2 && requests.count == mark, "a system seek changes lines at the exact boundary offline");
+
     // 10. 导出诊断只带白名单里的联网记录
     NSString *log = @"11-28 20:00:00 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4\n"
                     @"11-28 20:00:01 net lyrics app=com.netease.cloudmusic provider=netease result=cached lines=14 dt=-\n"
