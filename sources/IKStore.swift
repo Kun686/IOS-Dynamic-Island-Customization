@@ -42,6 +42,8 @@ struct Settings {
     var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
     var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
     var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
+    var wechatLinkedAvatar = false
+    var douyinAvatarHost = ""
     var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
     var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
     var glowBacklight = false  // 呼吸背光：胶囊下方一团模糊的同色光，一呼一吸
@@ -88,6 +90,8 @@ struct Settings {
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
+        wechatLinkedAvatar = d["wechatLinkedAvatar"] as? Bool ?? false
+        douyinAvatarHost = d["douyinAvatarHost"] as? String ?? ""
         wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
         hostLyrics = d["hostLyrics"] as? Bool ?? hostLyrics
         hostLyricsEpoch = d["hostLyricsEpoch"] as? Int ?? hostLyricsEpoch
@@ -137,6 +141,7 @@ struct Settings {
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
             "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "wechatLinkedAvatar": wechatLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
             "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,

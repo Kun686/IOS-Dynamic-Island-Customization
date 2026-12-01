@@ -331,6 +331,24 @@ static NSData *IKReadImageFile(NSURL *source, NSString **failure) {
     return self;
 }
 
+// Shared between the HUD and Settings. Only the most recent DNS name is stored.
+- (NSURL *)observedHostFile {
+    return [[_directory URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"douyin-avatar-host.txt"];
+}
+
+- (NSString *)observedDouyinHost {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:self.observedHostFile error:nil];
+    NSData *data = [file readDataUpToLength:254 error:nil];
+    [file closeAndReturnError:nil];
+    if (!data.length || data.length > 253) return nil;
+    return [[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding];
+}
+
+- (void)recordDouyinHost:(NSString *)host {
+    if (host.length && host.length <= 253 && ![host isEqual:self.observedDouyinHost])
+        [host writeToURL:self.observedHostFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 - (NSURL *)fileForTitle:(NSString *)title {
     NSString *key = [[title precomposedStringWithCanonicalMapping] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!key.length || key.length > 256 || [@[@"微信", @"wechat", @"weixin"] containsObject:key.lowercaseString]) return nil;

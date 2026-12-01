@@ -43,6 +43,8 @@
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
 @property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）
+@property (nonatomic) BOOL wechatLinkedAvatar;
+@property (nonatomic, copy) NSString *douyinAvatarHost;
 @property (nonatomic) BOOL wechatAutoAvatar;     // 微信：自动向系统要发送者头像（默认开）
 // 流光描边和呼吸背光
 @property (nonatomic) BOOL glowBorder;           // 沿胶囊边缘旋转的渐变描边（默认关）

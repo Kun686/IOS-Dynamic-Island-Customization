@@ -26,6 +26,7 @@ static UIImage *presentedImage;
 static BOOL presentedAsSender;
 
 @implementation IKPrefs
+@synthesize wechatLinkedAvatar = _wechatLinkedAvatar, douyinAvatarHost = _douyinAvatarHost;
 @synthesize wechatAutoAvatar = _wechatAutoAvatar;
 @synthesize notifDuration = _notifDuration;
 + (instancetype)shared {
@@ -127,6 +128,23 @@ static BOOL presentedAsSender;
 @end
 @implementation FixtureProxyWithService
 - (NSString *)storageServiceIdentifier { return self.fixtureService; }
+@end
+
+@interface FixtureLinkSource : IKNotificationSource
+@property (nonatomic, strong) IKLocalAvatar *fixtureStore;
+@property (nonatomic, copy) IKNetReply pending;
+@property (nonatomic) NSUInteger requests;
+@property (nonatomic, strong) NSURLRequest *lastRequest;
+@end
+@implementation FixtureLinkSource
+- (IKLocalAvatar *)avatarStore { return self.fixtureStore; }
+- (IKNetTransport)portraitTransport {
+    return ^(NSURLRequest *request, IKNetReply reply) {
+        self.requests++;
+        self.lastRequest = request;
+        self.pending = reply;
+    };
+}
 @end
 
 static void check(BOOL ok, const char *name) {
@@ -685,6 +703,91 @@ int main(int argc, char **argv) { @autoreleasepool {
            isEqual:@"photo_url(scheme=-,host=cdn.example.test)"],
           "retain a protocol-relative DNS origin from another URL field without searching message text");
 
+    FixtureLinkSource *linked = [FixtureLinkSource new];
+    linked.fixtureStore = [[IKLocalAvatar alloc] initWithDirectory:[directory URLByAppendingPathComponent:@"WeChatAvatars"]];
+    IKPrefs *prefs = IKPrefs.shared;
+    FixtureBulletin *(^packet)(NSString *, NSString *) = ^(NSString *app, NSString *link) {
+        NSDictionary *info = [app isEqual:@"com.tencent.xin"] ? @{@"url":link} :
+            @{@"apns_avatar_arg":@{@"avatar_url":link}, @"o_url":@"https://navigation.example.test/unused"};
+        FixtureBulletin *item = bulletin(nil, @{@"userInfo":info});
+        item.sectionID = app;
+        return item;
+    };
+    NSString *wx = @"com.tencent.xin", *aweme = @"com.ss.iphone.ugc.Aweme";
+    NSString *wxLink = @"https://wx.qlogo.cn/synthetic-avatar?private-test=1";
+    for (NSString *invalid in @[@"http://wx.qlogo.cn/img", @"https://wx.qlogo.cn.other.test/img",
+            @"https://wx.qlogo.cn:8443/img", @"https://u@wx.qlogo.cn/img", @"file:///private/img"]) {
+        check(!IKPortraitLink(packet(wx, invalid), wx), "restrict WeChat fetches to its exact HTTPS image origin");
+    }
+    FixtureBulletin *wechat = packet(wx, wxLink);
+    NSUInteger shown = presentations;
+    [linked handleBulletin:wechat feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == shown + 1; }, "show the original notification with network disabled");
+    check(!linked.requests, "a candidate by itself makes no request");
+    prefs.wechatLinkedAvatar = YES;
+    prefs.wechatAutoAvatar = NO;
+    check(!IKPortraitLinkEnabled(IKPortraitLink(wechat, wx), wx), "WeChat master setting overrides link consent");
+    prefs.wechatAutoAvatar = YES;
+    [linked handleBulletin:wechat feed:2 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == 1; }, "duplicate feed can supply an authorized portrait link");
+    [linked handleBulletinRevision:wechat callback:@"fixture" feed:@3];
+    check(linked.requests == 1 && !linked.lastRequest.HTTPShouldHandleCookies &&
+          [linked.lastRequest.URL.absoluteString isEqual:wxLink], "deduplicate the selected URL and request without cookies");
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish offline WeChat image response");
+    check(presentedAsSender && presentedImage.size.width == 160 && presentations == shown + 1,
+          "decoded portrait updates the same visible notification once");
+    NSString *dyLink = @"https://images.example.test/fixture";
+    FixtureBulletin *dy = packet(aweme, dyLink);
+    check(!IKPortraitLinkEnabled(IKPortraitLink(dy, aweme), aweme), "discovery does not authorize Douyin downloads");
+    prefs.douyinAvatarHost = @"images.example.test";
+    check(!IKPortraitLinkEnabled(IKPortraitLink(packet(aweme, @"https://elsewhere.example.test/img"), aweme), aweme) &&
+          !IKPortraitLink(packet(aweme, @"https://127.0.0.1/img"), aweme) &&
+          !IKPortraitLink(packet(aweme, @"https://machine.local/img"), aweme), "require the approved host and a public DNS name");
+    [linked handleBulletin:dy feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == 2; }, "Douyin selects the dedicated avatar field with mixed-case bundle ID");
+    check([linked.lastRequest.URL.absoluteString isEqual:dyLink], "ignore the top-level navigation URL");
+    prefs.douyinAvatarHost = @"";
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "drain a response after consent was withdrawn");
+    check(!presentedAsSender, "revoked approval prevents display");
+    [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == 3; }, "start an independent image request");
+    activeNotificationToken = 0;
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "drain expired notification response");
+    check(!presentedAsSender, "a superseded notification never receives the late portrait");
+    for (NSNumber *status in @[@302, @403, @200]) {
+        NSUInteger before = linked.requests;
+        [linked handleBulletin:packet(wx, wxLink) feed:1 fresh:YES];
+        waitFor(^BOOL{ return linked.requests == before + 1; }, "start a negative response fixture");
+        linked.pending(status.integerValue == 200 ? [NSMutableData dataWithLength:IKNetLyricsMaxBytes+1] : bytes,
+                       status.integerValue, nil);
+        waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish negative image fixture");
+        check(!presentedAsSender, "redirect, denied and oversized responses retain the fallback");
+    }
+    check([linked.fixtureStore.observedDouyinHost isEqual:@"images.example.test"], "Settings can read the last candidate host");
+    FixtureBulletin *bound = packet(wx, wxLink);
+    IKAvatarSaveResult *binding = [linked.fixtureStore saveImageData:bytes forBundle:wx title:bound.title];
+    check(binding.saved, "prepare a user binding");
+    NSUInteger reads = linked.requests, shownBeforeBinding = presentations;
+    [linked handleBulletin:bound feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations == shownBeforeBinding + 1; }, "present manual portrait");
+    check(presentedAsSender && linked.requests == reads, "manual portrait takes precedence without a request");
+    [linked.fixtureStore removeImageForBundle:wx title:bound.title];
+    FixtureBulletin *late = packet(wx, wxLink);
+    [linked handleBulletin:late feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == reads + 1; }, "start the link before receiving system pixels");
+    late.context = @{@"userInfo":@{@"sender":@{@"imageData":bytes}}};
+    [linked handleBulletinRevision:late callback:@"fixture" feed:@2];
+    NSUInteger appliedAfterRevision = acceptedUpdates;
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return linked.linkedRequests == 0; }, "finish after the system image");
+    check(presentedAsSender && acceptedUpdates == appliedAfterRevision, "a late link cannot override system sender pixels");
+    NSString *networkLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check([networkLog containsString:@"source=payloadLink http=200 display=applied"] &&
+          ![networkLog containsString:@"private-test"] && ![networkLog containsString:@"synthetic-avatar"],
+          "log the outcome without revealing the avatar URL");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

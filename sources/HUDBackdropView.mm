@@ -4,51 +4,16 @@
 //
 
 #import "HUDBackdropView.h"
-#import "IKGlassMesh.h"
 #import "../headers/CAFilter.h"
-#import <vector>
 
 #if __has_include(<UIKit/UIGlassEffect.h>)
 #import <UIKit/UIGlassEffect.h>
 #endif
 
-@interface CALayer (IKGlassCompositing)
-- (void)setInverseMeshed:(BOOL)enabled;
-- (void)setMeshTransform:(id<IKGlassMesh>)mesh;
-@end
-
 @implementation HUDBackdropView
 + (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: CALayer.class; }
 @end
 
-@implementation IKMusicTextBackdrop
-+ (Class)layerClass { return CAGradientLayer.class; }
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        self.userInteractionEnabled = NO;
-        self.accessibilityElementsHidden = YES;
-        self.opaque = NO;
-        CAGradientLayer *layer = (CAGradientLayer *)self.layer;
-        id clear = (id)[UIColor colorWithWhite:0 alpha:0].CGColor;
-        id ink = (id)[UIColor colorWithWhite:0 alpha:0.56].CGColor;
-        layer.colors = @[clear, ink, ink, clear];
-        layer.startPoint = CGPointMake(0, 0.5);
-        layer.endPoint = CGPointMake(1, 0.5);
-        layer.masksToBounds = YES;
-    }
-    return self;
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CAGradientLayer *layer = (CAGradientLayer *)self.layer;
-    CGFloat fade = MIN(0.5, 6 / MAX(1, CGRectGetWidth(self.bounds)));
-    layer.locations = @[@0, @(fade), @(1 - fade), @1];
-    layer.cornerRadius = MIN(5, CGRectGetHeight(self.bounds) / 2);
-}
-@end
-
-// The flat middle needs just one span. Reserve the vertices for the curved ends
-// and the steep outer part of the lens profile.
 static const CGFloat IKBandDepth[] = {0, 0.10, 0.25, 0.50, 0.75, 1};
 
 // Snell's law on the slope of a rounded (quartic) rim. Bound the grazing
@@ -59,20 +24,6 @@ static CGFloat IKRefractedOffset(CGFloat t) {
     CGFloat transmitted = asin(sin(incidence) / 1.333);
     CGFloat thickness = 2.65 * (1 - t * t * (3 - 2 * t));
     return MIN(1, thickness * tan(incidence - transmitted));
-}
-
-static std::vector<CGFloat> IKMeshAxis(CGFloat length, CGFloat radius, CGFloat band) {
-    std::vector<CGFloat> axis;
-    for (CGFloat depth : IKBandDepth) axis.push_back(depth * band);
-    CGFloat cap = MIN(length / 2, MAX(radius, band));
-    NSUInteger steps = MIN(36, (NSUInteger)ceil((cap - band) / 1.5));
-    for (NSUInteger i = 1; i <= steps; i++)
-        axis.push_back(band + (cap - band) * i / steps);
-    for (NSInteger i = (NSInteger)axis.size() - 1; i >= 0; i--) {
-        CGFloat opposite = length - axis[i];
-        if (opposite > axis.back() + 0.0001) axis.push_back(opposite);
-    }
-    return axis;
 }
 
 static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band) {
@@ -96,29 +47,31 @@ static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat
     return CGPointMake(point.x - copysign(nx, dx) * delta, point.y - copysign(ny, dy) * delta);
 }
 
-static id<IKGlassMesh> IKMakeGlassMesh(Class<IKGlassMesh> factory, CGSize size, CGFloat radius, CGFloat band) {
-    auto xs = IKMeshAxis(size.width, radius, band);
-    auto ys = IKMeshAxis(size.height, radius, band);
-    std::vector<IKGlassVertex> vertices;
-    std::vector<IKGlassFace> faces;
-    vertices.reserve(xs.size() * ys.size());
-    faces.reserve((xs.size() - 1) * (ys.size() - 1));
-    for (CGFloat y : ys) {
-        for (CGFloat x : xs) {
-            CGPoint sample = IKGlassSample(CGPointMake(x, y), size, radius, band);
-            vertices.push_back({{sample.x / size.width, sample.y / size.height},
-                                {x / size.width, y / size.height, 0}});
+// The backdrop compositor owns the live input. The image we supply contains
+// only an RG displacement field; it can be rebuilt without reading the screen.
+static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat radius, CGFloat band) {
+    size_t width = (size_t)ceil(size.width * scale), height = (size_t)ceil(size.height * scale);
+    if (!width || !height || width > 4096 || height > 4096 || width * height > 1500000) return NULL;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
+                                              (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) return NULL;
+    uint8_t *pixels = (uint8_t *)CGBitmapContextGetData(ctx);
+    for (size_t y = 0; y < height; y++) {
+        CGFloat py = (y + 0.5) * size.height / height;
+        for (size_t x = 0; x < width; x++) {
+            CGFloat px = (x + 0.5) * size.width / width;
+            CGPoint uv = IKGlassSample(CGPointMake(px, py), size, radius, band);
+            *pixels++ = (uint8_t)lround(128 + 127 * (uv.x - px) / band);
+            *pixels++ = (uint8_t)lround(128 + 127 * (uv.y - py) / band);
+            *pixels++ = 128;
+            *pixels++ = 255;
         }
     }
-    uint32_t columns = (uint32_t)xs.size();
-    for (uint32_t row = 0; row + 1 < ys.size(); row++) {
-        for (uint32_t col = 0; col + 1 < columns; col++) {
-            uint32_t a = row * columns + col;
-            faces.push_back({{a, a + 1, a + columns + 1, a + columns}, {}});
-        }
-    }
-    return [factory meshTransformWithVertexCount:vertices.size() vertices:vertices.data()
-                                       faceCount:faces.size() faces:faces.data() depthNormalization:@"none"];
+    CGImageRef map = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return map;
 }
 
 NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
@@ -130,16 +83,16 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 @end
 
 @implementation IKGlassSurface {
-    // Warp a surface containing an untransformed backdrop. A mesh directly
-    // on a backdrop can deform its geometry without warping the sampled pixels.
-    UIView *_lens;
+    HUDBackdropView *_lens;
+    CAFilter *_displacement;
+    CGFloat _mapScale;
     UIVisualEffectView *_native;
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
     CAShapeLayer *_caustic;
-    CGSize _meshSize;
-    CGFloat _meshRadius;
+    CGSize _mapSize;
+    CGFloat _opticalRadius;
     BOOL _staticMaterial;
 }
 
@@ -155,7 +108,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         self.clipsToBounds = YES;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _cornerLimit = CGFLOAT_MAX;
-        _meshRadius = -1;
+        _opticalRadius = -1;
         _staticMaterial = staticMaterial;
         _tintPercent = staticMaterial ? 55 : 3;
         _refractionWidth = 6;
@@ -222,8 +175,9 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         [_lens removeFromSuperview];
         _native = nil;
         _lens = nil;
-        _meshSize = CGSizeZero;
-        _meshRadius = -1;
+        _displacement = nil;
+        _mapSize = CGSizeZero;
+        _opticalRadius = -1;
         [self reportMaterial:reduced ? @"reduced" : (_staticMaterial ? @"staticBanner" : @"thermal")];
     } else if (!_native && !_lens) {
         UIVisualEffect *effect = [self nativeEffect];
@@ -232,26 +186,21 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
             [self insertSubview:_native atIndex:0];
             [self reportMaterial:@"nativeClear"];
         } else {
-            Class backdrop = HUDBackdropView.layerClass;
-            Class factory = NSClassFromString(@"CAMeshTransform");
-            if (backdrop != CALayer.class && [CALayer instancesRespondToSelector:@selector(setMeshTransform:)] &&
-                [factory respondsToSelector:@selector(meshTransformWithVertexCount:vertices:faceCount:faces:depthNormalization:)]) {
-                @try {
-                    HUDBackdropView *sample = [HUDBackdropView new];
-                    sample.opaque = NO;
-                    sample.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                    _lens = [UIView new];
+            @try {
+                CAFilter *filter = [CAFilter filterWithType:@"displacementMap"];
+                NSArray *keys = filter.inputKeys;
+                if (HUDBackdropView.layerClass != CALayer.class && [keys containsObject:@"inputMaskImage"] &&
+                    [keys containsObject:@"inputOffset"] && [keys containsObject:@"inputAmount"]) {
+                    _displacement = filter;
+                    _lens = [HUDBackdropView new];
                     _lens.opaque = NO;
-                    _lens.backgroundColor = UIColor.clearColor;
-                    _lens.layer.actions = @{@"meshTransform":NSNull.null};
-                    if ([_lens.layer respondsToSelector:@selector(setInverseMeshed:)])
-                        [_lens.layer setInverseMeshed:NO];
-                    CAFilter *saturation = [CAFilter filterWithName:kCAFilterColorSaturate];
-                    [saturation setValue:@1.015 forKey:@"inputAmount"];
-                    if (saturation) sample.layer.filters = @[saturation];
-                    [_lens addSubview:sample];
+                    _lens.layer.actions = @{@"filters":NSNull.null};
                     [self insertSubview:_lens atIndex:0];
-                } @catch (__unused NSException *exception) { _lens = nil; }
+                }
+            } @catch (__unused NSException *exception) {
+                [_lens removeFromSuperview];
+                _displacement = nil;
+                _lens = nil;
             }
             if (!_lens) [self reportMaterial:@"unavailable"];
         }
@@ -275,7 +224,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     width = isfinite(width) ? MIN(10, MAX(2, width)) : 6;
     if (_refractionWidth == width) return;
     _refractionWidth = width;
-    _meshSize = CGSizeZero;
+    _mapSize = CGSizeZero;
     [self setNeedsLayout];
 }
 
@@ -301,31 +250,39 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _native.frame = rect;
 #if __has_include(<UIKit/UIGlassEffect.h>)
     if (@available(iOS 26.0, macCatalyst 26.0, *)) {
-        if (_native && _meshRadius != radius) {
+        if (_native && _opticalRadius != radius) {
             _native.cornerConfiguration = [UICornerConfiguration capsuleConfigurationWithMaximumRadius:radius];
-            _meshRadius = radius;
+            _opticalRadius = radius;
         }
     }
 #endif
     _lens.frame = rect;
-    // Normalized coordinates stretch with the spring. Rebuild once at rest,
-    // or immediately if this is the first layout or the slider has changed.
-    if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_meshSize, CGSizeZero)) &&
-        (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius)) {
+    CGFloat scale = MIN(3, MAX(1, self.traitCollection.displayScale));
+    if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_mapSize, CGSizeZero)) &&
+        (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
         CGFloat band = MIN(self.refractionWidth, shortSide / 4);
+        CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band);
         @try {
-            id mesh = IKMakeGlassMesh(NSClassFromString(@"CAMeshTransform"), rect.size, radius, band);
-            if (mesh) {
-                [_lens.layer setMeshTransform:mesh];
-                _meshSize = rect.size;
-                _meshRadius = radius;
-                [self reportMaterial:@"sampledMesh"];
+            if (map) {
+                _lens.layer.contentsScale = scale;
+                [_displacement setValue:(__bridge id)map forKey:@"inputMaskImage"];
+                [_displacement setValue:[NSValue valueWithCGPoint:CGPointMake(band * scale, band * scale)] forKey:@"inputOffset"];
+                [_displacement setValue:@1 forKey:@"inputAmount"];
+                _lens.layer.filters = @[_displacement];
+                _mapSize = rect.size;
+                _opticalRadius = radius;
+                _mapScale = scale;
+                [self reportMaterial:@"displacementConfigured"];
             }
-        } @catch (__unused NSException *exception) {}
-        if (!CGSizeEqualToSize(_meshSize, rect.size) || _meshRadius != radius) {
+        } @catch (__unused NSException *exception) {
+            _mapSize = CGSizeZero;
+        }
+        if (map) CGImageRelease(map);
+        if (!map || !CGSizeEqualToSize(_mapSize, rect.size)) {
             [_lens removeFromSuperview];
             _lens = nil;
-            _meshSize = CGSizeZero;
+            _displacement = nil;
+            _mapSize = CGSizeZero;
             [self reportMaterial:@"unavailable"];
         }
     }

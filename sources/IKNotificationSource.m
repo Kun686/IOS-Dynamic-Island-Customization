@@ -1,5 +1,6 @@
 #import "IKAvatarProxy.h"
 #import "IKLocalAvatar.h"
+#import "IKNetLyrics.h"
 #import "IKPrefs.h"
 #import "IKNotificationSource.h"
 #import "IKController.h"
@@ -974,18 +975,48 @@ static NSURLComponents *IKPayloadLink(id value) {
     return [NSURLComponents componentsWithString:value];
 }
 
-static NSString *IKPayloadOrigin(NSString *value) {
-    NSURLComponents *parts = IKPayloadLink(value);
-    NSString *scheme = parts.scheme.lowercaseString;
-    if (scheme.length > 32) scheme = nil;
+static NSString *IKPayloadDNSHost(NSURLComponents *parts) {
     NSString *host = parts.percentEncodedHost.lowercaseString;
     if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
     // Only DNS names enter the log. Reject percent escapes, IP literals and
     // single-label authorities, which can be opaque identifiers in app links.
     NSString *domain = @"\\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})\\z";
     if (!host.length || host.length > 253 || [host rangeOfString:domain options:NSRegularExpressionSearch].location == NSNotFound)
-        host = @"-";
-    return [NSString stringWithFormat:@"scheme=%@,host=%@", scheme ?: @"-", host];
+        return nil;
+    return host;
+}
+
+// Only the two fields seen on the device have sender-image semantics here.
+static NSURL *IKPortraitLink(id bulletin, NSString *bundle) {
+    BOOL wechat = [bundle isEqual:@"com.tencent.xin"];
+    if (!wechat && ![bundle.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"]) return nil;
+    id info = IKPayloadField(IKPayloadField(bulletin, @"context"), @"userInfo");
+    id value = wechat ? IKPayloadField(info, @"url") :
+        IKPayloadField(IKPayloadField(info, @"apns_avatar_arg"), @"avatar_url");
+    NSURLComponents *parts = IKPayloadLink(value);
+    NSString *host = IKPayloadDNSHost(parts);
+    if (!host || ![parts.scheme.lowercaseString isEqual:@"https"] || parts.user != nil || parts.password != nil ||
+        (parts.port && ![parts.port isEqual:@443]) || ![host isEqual:parts.host.lowercaseString]) return nil;
+    if (wechat && ![host isEqual:@"wx.qlogo.cn"]) return nil;
+    for (NSString *suffix in @[@".local", @".localhost", @".internal", @".home.arpa", @".lan", @".localdomain", @".onion"])
+        if ([host hasSuffix:suffix]) return nil;
+    parts.fragment = nil;
+    return parts.URL;
+}
+
+static BOOL IKPortraitLinkEnabled(NSURL *url, NSString *app) {
+    if (!url) return NO;
+    IKPrefs *prefs = IKPrefs.shared;
+    if ([app isEqual:@"com.tencent.xin"]) return prefs.wechatAutoAvatar && prefs.wechatLinkedAvatar;
+    return [app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] && [url.host.lowercaseString isEqual:prefs.douyinAvatarHost];
+}
+
+static NSString *IKPayloadOrigin(NSString *value) {
+    NSURLComponents *parts = IKPayloadLink(value);
+    NSString *scheme = parts.scheme.lowercaseString;
+    if (scheme.length > 32) scheme = nil;
+    NSString *host = IKPayloadDNSHost(parts);
+    return [NSString stringWithFormat:@"scheme=%@,host=%@", scheme ?: @"-", host ?: @"-"];
 }
 
 static NSString *IKPortraitMemberKind(id value) {
@@ -1029,7 +1060,10 @@ static NSString *IKPortraitEnvelopeSummary(NSArray<NSString *> *envelopes, NSDic
         if (![item isKindOfClass:NSDictionary.class]) continue;
         NSMutableArray *fields = [NSMutableArray array];
         for (NSString *field in IKDiagnosticFieldNames(item)) {
-            [fields addObject:[NSString stringWithFormat:@"%@:%@", field, IKPortraitFieldShape(item[field])]];
+            NSString *shape = IKPortraitFieldShape(item[field]);
+            if ([key isEqual:@"apns_avatar_arg"] && [field isEqual:@"avatar_url"])
+                shape = [shape stringByAppendingFormat:@"(%@)", IKPayloadOrigin(item[field])];
+            [fields addObject:[NSString stringWithFormat:@"%@:%@", field, shape]];
         }
         [result addObject:[NSString stringWithFormat:@"%@=[%@]", key, [fields componentsJoinedByString:@","]]];
     }
@@ -1148,10 +1182,22 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
 // 留不留只看那条横幅还在不在（飞完、被丢、被清空时控制器会发通知）；不按条数淘汰还有效的
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *earlierPresentations;
 @property (nonatomic) double nextUnrelatedRevisionLog;
-@property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups);
+@property (nonatomic) NSUInteger linkedRequests;
+@property (nonatomic, copy) void (^updateDeliveredImage)(id senderImage, INImage *intentImage, NSArray *attachmentGroups, NSURL *candidate);
 @end
 
 @implementation IKNotificationSource
+
+- (IKLocalAvatar *)avatarStore { return IKLocalAvatar.shared; }
+
+- (IKNetTransport)portraitTransport { return IKAvatarLinkTransport(); }
+
+- (NSURL *)linkedCandidate:(id)bulletin app:(NSString *)app {
+    NSURL *url = IKPortraitLink(bulletin, app);
+    if (url && [app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"])
+        [self.avatarStore recordDouyinHost:url.host.lowercaseString];
+    return url;
+}
 
 + (instancetype)shared {
     static IKNotificationSource *s;
@@ -1291,7 +1337,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
     BOOL sameBulletin = sameApp && identifier.length && [identifier isEqualToString:self.presentedBulletinID];
     BOOL appOnIsland = sameApp && [IKController.shared isCurrentNotificationToken:self.presentedToken];
     BOOL showing = sameBulletin && appOnIsland;
-    void (^update)(id, INImage *, NSArray *) = self.updateDeliveredImage;
+    void (^update)(id, INImage *, NSArray *, NSURL *) = self.updateDeliveredImage;
     if (!showing) {
         // 不是最近那一条：看看是不是先到、还在飞的某一条横幅（审查 #284：它补送的图片以前会被丢掉）
         NSDictionary *earlier = [self earlierPresentationForSection:app bulletinID:identifier];
@@ -1320,7 +1366,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                senderImage != nil || intentImage != nil, intentSource ?: @"-", attachments.count > 0);
     if (eligible) {
         IKLogPortraitPayload(bulletin, app);
-        update(senderImage, intentImage, attachments);
+        update(senderImage, intentImage, attachments, [self linkedCandidate:bulletin app:app]);
     }
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {}
@@ -1390,7 +1436,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
         // 用户给这个应用设置的图标 → 应用自己的图标。微信的“自动获取发送者头像”关掉时跳过第二步
         NSString *conversation = title.length ? title : subtitle;
         BOOL autoAvatar = ![bundleID isEqual:@"com.tencent.xin"] || [IKPrefs shared].wechatAutoAvatar;
-        NSURL *customFile = conversation.length ? [IKLocalAvatar.shared imageForBundle:bundleID title:conversation] : nil;
+        NSURL *customFile = conversation.length ? [self.avatarStore imageForBundle:bundleID title:conversation] : nil;
         if (customFile) {
             avatar = [UIImage imageWithContentsOfFile:customFile.path];
             if (avatar) {
@@ -1431,7 +1477,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             if (avatar) avatarFrom = @"senderCache";
         }
         if (!avatar) {
-            NSURL *iconFile = [IKLocalAvatar.shared imageForBundle:bundleID title:nil];
+            NSURL *iconFile = [self.avatarStore imageForBundle:bundleID title:nil];
             if (iconFile) avatar = [UIImage imageWithContentsOfFile:iconFile.path];
             if (avatar) avatarFrom = @"customAppIcon";
         }
@@ -1442,6 +1488,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 avatarFrom = @"applicationIcon";
             }
         }
+        NSURL *candidate = [self linkedCandidate:bulletin app:bundleID];
         if (autoAvatar) IKLogPortraitPayload(bulletin, bundleID);
         IKNotifLog(@"头像：%@ from=%@ imageName.len=%lu bundle=%d candidates=sender:%d context:%d content:%d attachment:%d accessory:%d icon:%d senderField=%@",
                    bundleID, avatarFrom, (unsigned long)imageName.length, sectionBundle != nil,
@@ -1497,9 +1544,38 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                 senderApplied = [ctl updateNotificationImage:resolved isSender:YES token:notificationToken];
                 IKNotifLog(@"头像阶段 source=%@ display=%@", source, senderApplied ? @"applied" : @"superseded");
             };
+            __block BOOL linkedApplied = NO;
+            __block NSURL *lastLink = nil;
+            __weak IKNotificationSource *weakSource = self;
+            void (^loadLink)(NSURL *) = ^(NSURL *url) {
+                IKNotificationSource *source = weakSource;
+                if (!source || !url || senderApplied || ![ctl isCurrentNotificationToken:notificationToken]) return;
+                if ([url isEqual:lastLink]) return;
+                // A revision may replace the link while the old response is in flight.
+                lastLink = nil;
+                if (!IKPortraitLinkEnabled(url, bundleID) || source.linkedRequests >= 4) return;
+                lastLink = url;
+                source.linkedRequests++;
+                NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                    cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:IKNetLyricsTimeout];
+                request.HTTPShouldHandleCookies = NO;
+                [request setValue:@"image/*" forHTTPHeaderField:@"Accept"];
+                [source portraitTransport](request, ^(NSData *bytes, NSInteger status, NSError *error) {
+                    UIImage *image = !error && status == 200 && bytes.length && bytes.length <= IKNetLyricsMaxBytes
+                        ? IKDeliveredAttachmentImage(bytes) : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        source.linkedRequests--;
+                        if (![url isEqual:lastLink] || !IKPortraitLinkEnabled(url, bundleID) || senderApplied ||
+                            ![ctl isCurrentNotificationToken:notificationToken]) return;
+                        if (image) linkedApplied = [ctl updateNotificationImage:image isSender:YES token:notificationToken];
+                        IKNotifLog(@"头像阶段 source=payloadLink http=%ld display=%@", (long)status,
+                                   linkedApplied ? @"applied" : @"unavailable");
+                    });
+                });
+            };
             __block BOOL mayShowAttachment = appIcon || [avatarFrom isEqual:@"senderCache"];
             void (^showAttachment)(UIImage *, NSString *) = ^(UIImage *image, NSString *source) {
-                if (!image || senderApplied || !mayShowAttachment || !automaticEnabled()) return;
+                if (!image || senderApplied || linkedApplied || !mayShowAttachment || !automaticEnabled()) return;
                 mayShowAttachment = NO;
                 BOOL applied = [ctl updateNotificationImage:image isSender:NO token:notificationToken];
                 IKNotifLog(@"头像阶段 source=%@ display=%@", source, applied ? @"applied" : @"superseded");
@@ -1514,7 +1590,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
             if (bulletinID.length) {
                 __block BOOL fetchingRevision = NO;
                 __block INImage *lastOriginal = original;
-                self.updateDeliveredImage = ^(id senderImage, INImage *revised, NSArray *attachmentGroups) {
+                self.updateDeliveredImage = ^(id senderImage, INImage *revised, NSArray *attachmentGroups, NSURL *revisionLink) {
                     if (senderApplied || !automaticEnabled()) return;
 
                     UIImage *portrait = IKDeliveredAttachmentImage(senderImage);
@@ -1526,6 +1602,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     if (mayShowAttachment) {
                         showAttachment(IKNotificationAttachmentImage(attachmentGroups), @"updatedAttachment");
                     }
+                    loadLink(revisionLink);
                     if (!revised || [revised isEqual:lastOriginal] || fetchingRevision) return;
                     lastOriginal = revised;
                     fetchingRevision = YES;
@@ -1537,6 +1614,7 @@ static UIImage *IKFindImageEnhanced(id obj, NSInteger depth) {
                     });
                 };
             }
+            loadLink(candidate);
             BOOL attachmentRequest = NO;
             if (!remoteURL && !original && mayShowAttachment) {
                 remoteURL = IKRemoteImageURLFromValue(attachment, 0) ?: IKRemoteImageURLFromValue(attachments, 0);

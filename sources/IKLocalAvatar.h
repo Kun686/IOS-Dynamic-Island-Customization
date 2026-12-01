@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface IKLocalAvatar : NSObject
 + (instancetype)shared;
+@property (nonatomic, readonly, copy, nullable) NSString *observedDouyinHost;
+- (void)recordDouyinHost:(NSString *)host;
 - (instancetype)initWithDirectory:(NSURL *)directory;
 - (nullable NSURL *)imageForTitle:(NSString *)title;
 // A nil source removes the binding. Returns an error suitable for display.

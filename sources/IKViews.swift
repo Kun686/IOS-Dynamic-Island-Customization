@@ -485,6 +485,7 @@ struct IKAppDetailView: View {
     @State private var statusOK = true
     @State private var detail = ""
 
+    @State private var observedAvatarHost = ""
     private var isWeChat: Bool { app.id.lowercased() == "com.tencent.xin" }
     private var trimmedTitle: String { sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -495,6 +496,7 @@ struct IKAppDetailView: View {
 
     private func reload() {
         let avatar = IKLocalAvatar.shared()
+        observedAvatarHost = avatar.observedDouyinHost ?? ""
         customIcon = Self.image(at: avatar.image(forBundle: app.id, title: nil))
         sessions = avatar.bindings()
             .filter { ($0["bundleID"] ?? "").caseInsensitiveCompare(app.id) == .orderedSame && !($0["title"] ?? "").isEmpty }
@@ -652,8 +654,26 @@ struct IKAppDetailView: View {
             if isWeChat {
                 Section {
                     Toggle("自动获取发送者头像", isOn: $store.s.wechatAutoAvatar)
+                    Toggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
+                        .disabled(!store.s.wechatAutoAvatar)
                 } footer: {
-                    Text("显示通知交付的发送者头像或图片。你设置的会话头像优先。系统图片代理取图失败时会显示应用图标。")
+                    Text("启用链接读取后，悬浮窗可向 wx.qlogo.cn 请求通知中的图片。请求不带 Cookie。你设置的会话头像优先。")
+                }
+            } else if app.id.lowercased() == "com.ss.iphone.ugc.aweme" {
+                Section("抖音头像链接") {
+                    if !store.s.douyinAvatarHost.isEmpty {
+                        Text("已允许 · " + store.s.douyinAvatarHost)
+                        Button("停止联网读取头像") { store.s.douyinAvatarHost = "" }
+                    }
+                    if !observedAvatarHost.isEmpty && observedAvatarHost != store.s.douyinAvatarHost {
+                        Button("允许从 " + observedAvatarHost + " 读取头像") {
+                            store.s.douyinAvatarHost = observedAvatarHost
+                        }
+                    } else if observedAvatarHost.isEmpty {
+                        Text("收到带头像链接的抖音通知后，可在这里选择图片域名。")
+                    }
+                    Button("刷新图片域名") { reload() }
+                    Text("仅向你选择的域名请求通知中的头像。请求不带 Cookie。").font(.footnote)
                 }
             }
 
@@ -1021,7 +1041,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("QQ 音乐用 IslandKit-QQMusic.dylib，网易云音乐用 IslandKit-NetEase.dylib，每款播放器只需一个对应插件。重开后会同步进度和当前句。\n“从播放器内部读取整首歌词”默认关闭。读取成功后会显示“播放器时间轴”。若探测时意外结束，或启用后连续两次在播放中被结束，插件会停用这项功能。重新打开开关可重试。\n若 QQ 音乐闪退且系统分析报告写有 CODESIGNING / Invalid Page，请保留下载和账号数据，用原安装工具还原播放器，再打开播放一首歌。保持未注入也可以显示系统进度，并在此页为当前歌曲绑定带时间标签的歌词文件。")
+            Text("QQ 音乐用 IslandKit-QQMusic.dylib，网易云音乐用 IslandKit-NetEase.dylib，每款播放器只需一个对应插件。重开后会同步进度和当前句。\n“从播放器内部读取整首歌词”默认关闭。读取成功后会显示“播放器时间轴”。若探测时意外结束，或启用后连续两次在播放中被结束，插件会停用这项功能。重新打开开关可重试。\n若注入后启动就闪退，报告写有 CODESIGNING / Invalid Page，可用原安装工具还原播放器。还原后直接播放，在此页为当前歌曲绑定带时间标签的歌词即可使用系统进度换句。这个加载阶段的错误发生在插件启动保护之前。")
         }
     }
 
@@ -1485,11 +1505,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "微信和抖音的通知诊断可区分内嵌图片、链接及链接域名，代理头像仍在排查",
-        "玻璃主题在音乐文字下方局部压暗，歌名、歌词与逐字填色保持无阴影",
-        "按压回弹的两个方向都收在胶囊内，拖动折射边带只更新折射宽度",
+        "可在应用通知里启用微信头像链接、选择抖音图片域名，默认关闭联网读取",
+        "移除歌名、歌词和预览文字背后的底条，通知文字也使用透明背景",
+        "旧系统改用轮廓位移图处理背景，iOS 26 使用系统透明玻璃材质",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.23", "加入头像字段诊断、歌词局部底色和按压回弹"),
         ("0.7.22", "去除玻璃音乐文字阴影，调整水滴折射和竖屏默认底色"),
         ("0.7.21", "加入通知图片 USB 采样、折射渐显和横屏独立底色"),
         ("0.7.20", "新增玻璃对照预览、底色和折射边带调节，记录通知图片请求的字段类型"),

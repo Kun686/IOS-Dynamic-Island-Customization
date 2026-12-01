@@ -77,6 +77,7 @@ NSURLRequest *IKNetLyricRequest(NSString *provider, NSString *songID) {
 #pragma mark - 默认网络层
 
 @interface IKNetSession : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic) BOOL rejectRedirects;
 + (instancetype)shared;
 - (instancetype)initWithProxy:(NSDictionary *)proxy;
 - (void)send:(NSURLRequest *)request reply:(IKNetReply)reply;
@@ -158,7 +159,7 @@ NSURLRequest *IKNetLyricRequest(NSString *provider, NSString *songID) {
 // 只跟随 HTTPS 跳转，跳转后的请求同样不带 cookie
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    if (![request.URL.scheme.lowercaseString isEqual:@"https"]) { completionHandler(nil); return; }
+    if (self.rejectRedirects || ![request.URL.scheme.lowercaseString isEqual:@"https"]) { completionHandler(nil); return; }
     NSMutableURLRequest *next = [request mutableCopy];
     next.HTTPShouldHandleCookies = NO;
     completionHandler(next);
@@ -186,6 +187,16 @@ NSURLRequest *IKNetLyricRequest(NSString *provider, NSString *songID) {
 
 IKNetTransport IKNetDefaultTransport(void) {
     return ^(NSURLRequest *request, IKNetReply reply) { [[IKNetSession shared] send:request reply:reply]; };
+}
+
+IKNetTransport IKAvatarLinkTransport(void) {
+    static IKNetSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        session = [[IKNetSession alloc] initWithProxy:nil];
+        session.rejectRedirects = YES;
+    });
+    return ^(NSURLRequest *request, IKNetReply reply) { [session send:request reply:reply]; };
 }
 
 IKNetTransport IKNetProxyTransport(NSDictionary *connectionProxy) {

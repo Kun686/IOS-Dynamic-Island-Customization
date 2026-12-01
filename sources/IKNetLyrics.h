@@ -23,6 +23,8 @@ typedef void (^IKNetReply)(NSData *data, NSInteger status, NSError *error);
 typedef void (^IKNetTransport)(NSURLRequest *request, IKNetReply reply);
 // 默认实现：临时会话（无 cookie、无缓存）、超时 6 秒、超过 512KB 立即取消、只跟随 HTTPS 跳转
 IKNetTransport IKNetDefaultTransport(void);
+// Same bounded ephemeral transport, with every redirect declined.
+IKNetTransport IKAvatarLinkTransport(void);
 // 同样的会话设置，另外经指定的 connectionProxyDictionary 出网。只给 macOS 上的联网冒烟测试用
 // （开发机的沙盒只放行本机代理）；iOS 上用系统代理设置，走 IKNetDefaultTransport
 IKNetTransport IKNetProxyTransport(NSDictionary *connectionProxy);

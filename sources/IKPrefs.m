@@ -168,6 +168,8 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 10);
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
+    self.wechatLinkedAvatar = b(@"wechatLinkedAvatar", NO);
+    self.douyinAvatarHost = [d[@"douyinAvatarHost"] isKindOfClass:NSString.class] ? d[@"douyinAvatarHost"] : @"";
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);
     self.glowBorder     = b(@"glowBorder", NO);
     self.glowBacklight  = b(@"glowBacklight", NO);

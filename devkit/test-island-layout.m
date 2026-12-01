@@ -28,7 +28,7 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (UIVisualEffect *)nativeEffect { return nil; }
 @end
 
-#import "IKGlassMeshProof.h"
+#import "IKGlassDisplacementProof.h"
 
 // 文字（track）中心在岛坐标里的横坐标
 static CGFloat textCenter(UIView *row, UIView *track) {
@@ -847,32 +847,29 @@ int main(void) { @autoreleasepool {
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
     BOOL native = [glass nativeEffect] != nil;
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"sampledMesh"], "select the system material when available");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "select the system material when available");
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
     if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];
     verifyStripeRefraction(legacy, YES);
-    id mesh = [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"];
+    id map = installedMap(legacy);
     [legacy setNeedsLayout]; [legacy layoutIfNeeded];
-    check(mesh == [[[legacy valueForKey:@"lens"] layer] valueForKey:@"meshTransform"], "reuse the mesh at an unchanged size");
+    check(map == installedMap(legacy), "reuse the map at an unchanged size");
     __block NSUInteger materialChanges = 0;
     id observer = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:legacy queue:nil
                                                               usingBlock:^(NSNotification *note) { materialChanges++; }];
     UIView *carrier = [legacy valueForKey:@"lens"];
-    UIView *sample = carrier.subviews.firstObject;
-    check([sample isKindOfClass:HUDBackdropView.class] && [carrier.layer class] != [sample.layer class] &&
-          CGRectEqualToRect(sample.frame, carrier.bounds) && ![sample.layer valueForKey:@"meshTransform"],
-          "sample a full-size unwarped backdrop inside the deformation layer");
+    check([carrier isKindOfClass:HUDBackdropView.class] && carrier.layer.filters.count == 1,
+          "install displacement on the live sampling layer itself");
     legacy.geometryTransition = YES;
     legacy.frame = CGRectMake(0, 0, 220, 50);
     [legacy layoutIfNeeded];
-    check(!carrier.hidden && mesh == [carrier.layer valueForKey:@"meshTransform"] &&
-          CGRectEqualToRect(sample.frame, carrier.bounds), "retain a visible lens while the shell is moving");
+    check(!carrier.hidden && map == installedMap(legacy) && CGRectEqualToRect(carrier.frame, legacy.bounds), "retain a visible lens while the shell is moving");
     legacy.refractionWidth = 10;
     [legacy layoutIfNeeded];
-    check(!carrier.hidden && mesh != [carrier.layer valueForKey:@"meshTransform"],
+    check(!carrier.hidden && map != installedMap(legacy),
           "apply the slider even before an interrupted resize completes");
     legacy.geometryTransition = NO;
     [legacy layoutIfNeeded];
@@ -893,7 +890,7 @@ int main(void) { @autoreleasepool {
           "both oscillating edges stay inside the clip and settle at identity");
     [legacy stopGeometryAnimations];
     check(![legacy.layer animationForKey:@"ik.glass.ripple"], "a cancelled transition releases its spring");
-    check(materialChanges == 0, "resizing the active mesh emits no material change events");
+    check(materialChanges == 0, "resizing the active filter emits no material change events");
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     verifyStripeRefraction(legacy, NO);
     UIView *settingsPreview = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 480, 160)];
@@ -916,10 +913,10 @@ int main(void) { @autoreleasepool {
     [legacy layoutIfNeeded];
     verifyStripeRefraction(legacy, NO);
     [legacy updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
-    check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release mesh backing for solid mode");
+    check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release filter backing for solid mode");
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];
-    check([legacy.materialStatus isEqual:@"sampledMesh"], "rebuild the legacy mesh after accessibility mode clears");
+    check([legacy.materialStatus isEqual:@"displacementConfigured"], "rebuild the displacement map after accessibility mode clears");
     island.glowBorder = YES;
     island.glowBacklight = YES;
     [island layoutIfNeeded];
@@ -929,14 +926,14 @@ int main(void) { @autoreleasepool {
     check(haloMask.actions[@"path"] == NSNull.null && haloMask.actions[@"position"] == NSNull.null &&
           haloMask.actions[@"bounds"] == NSNull.null, "disable implicit motion on the halo cutout");
     UILabel *glassLabel = [island valueForKey:@"appLabel"];
-    check(glassLabel.layer.shadowRadius == 3 && glassLabel.layer.shadowOpacity > 0.8 &&
-          !foreground.layer.shadowOpacity, "contrast is on the individual text layer");
+    check(!glassLabel.layer.shadowOpacity &&
+          !foreground.layer.shadowOpacity, "app name stays free of dark backing");
     island.lyricLines = 2;
     [island setNotifTitle:@"Sender" message:@"Message"];
     UILabel *title = [island valueForKeyPath:@"row1.baseLabel"];
     UILabel *lyric = [island valueForKeyPath:@"row2.baseLabel"];
     UILabel *highlight = [island valueForKeyPath:@"row2.topLabel"];
-    check(title.layer.shadowOpacity > 0 && lyric.layer.shadowOpacity > 0, "keep the notification text readable");
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "notification rows also stay free of shadow");
     [island setLyric:@"Line" title:@"Song" lineDuration:3 elapsed:1 playing:YES];
     [island setLyric:@"Next" title:@"Song" lineDuration:3 elapsed:0 playing:YES];
     UILabel *departing = [island valueForKeyPath:@"row2.ghost"];
@@ -945,22 +942,10 @@ int main(void) { @autoreleasepool {
     UIView *songRow = [island valueForKey:@"row1"];
     songRow.frame = CGRectMake(0, 0, 200, 24);
     [songRow layoutIfNeeded];
-    IKMusicTextBackdrop *backing = [songRow valueForKey:@"musicBackdrop"];
-    check(backing && backing.frame.size.width >= title.bounds.size.width &&
-          backing.frame.size.width < songRow.bounds.size.width, "limit music contrast to the actual text width");
-    IKMusicTextBackdrop *plate = [[IKMusicTextBackdrop alloc] initWithFrame:CGRectMake(0, 0, 100, 24)];
-    [plate layoutIfNeeded];
-    uint8_t pixels[24][100][4];
-    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(pixels, 100, 24, 8, 400, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
-    CGContextFillRect(ctx, plate.bounds);
-    [plate.layer renderInContext:ctx];
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(rgb);
-    check(pixels[12][50][0] < 120 && pixels[12][0][0] > 215, "white input darkens behind the glyphs and shows through at the edges");
+    check(songRow.subviews.count == 1 && songRow.subviews.firstObject == [songRow valueForKey:@"track"] &&
+          CGColorGetAlpha((title.backgroundColor ?: UIColor.clearColor).CGColor) == 0,
+          "music text and its row have no backing plate");
     [island setNotifTitle:@"Next sender" message:@"Message"];
-    check(![songRow valueForKey:@"musicBackdrop"], "notification text releases the music underlay");
     [island setTitle:@"Song" subtitle:@"Artist" playing:YES];
     check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "plain music metadata also clears notification shadows");
     island.pressed = YES;
@@ -986,7 +971,7 @@ int main(void) { @autoreleasepool {
           "thermal pressure leaves thin glass without live sampling");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [glass layoutIfNeeded];
-    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"sampledMesh"], "the lens returns when thermal pressure clears");
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "the lens returns when thermal pressure clears");
     island.liquidGlass = NO;
     check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
           [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");
