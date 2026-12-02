@@ -4,6 +4,26 @@
 
 @interface IKIslandView (LayoutFixture)
 - (void)layoutContentForSize:(CGSize)size;
+- (void)advanceGlassMorphToTime:(CFTimeInterval)time;
+- (BOOL)reduceGlassMotion;
+- (CADisplayLink *)newShellDisplayLink;
+@end
+
+// The fixture delivers explicit frame timestamps without a window server.
+@interface IKManualFrameClock : NSObject
+@end
+@implementation IKManualFrameClock
+- (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {}
+- (void)invalidate {}
+@end
+
+@interface IKMotionFixture : IKIslandView
+@property (nonatomic) BOOL reduced;
+@property (nonatomic) BOOL noClock;
+@end
+@implementation IKMotionFixture
+- (BOOL)reduceGlassMotion { return self.reduced; }
+- (CADisplayLink *)newShellDisplayLink { return self.noClock ? nil : (id)[IKManualFrameClock new]; }
 @end
 
 static NSUInteger checks;
@@ -80,6 +100,15 @@ static void verifyRimBands(void) {
     NSArray<UIView *> *bands = [surface valueForKey:@"rimBands"];
     check([surface.materialStatus isEqual:@"rimResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
           bands.count == 4, "missing displacement filter selects four live sampling bands");
+    CAGradientLayer *glint = [surface valueForKey:@"rimGlint"], *lower = [surface valueForKey:@"lowerReflection"];
+    CGPoint resting = glint.startPoint;
+    surface.surfaceStrain = 0.8;
+    [surface layoutIfNeeded];
+    check(glint.startPoint.x > resting.x && lower.startPoint.x < 0.77 && lower.opacity > 0.64f &&
+          !lower.hidden && lower.mask != nil, "localized reflections move in opposite directions on the device's four-band path");
+    surface.surfaceStrain = 0;
+    [surface layoutIfNeeded];
+    check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflections to rest");
     CGFloat previousWidthScale = 0;
     for (NSNumber *width in @[@2, @10]) {
         surface.refractionWidth = width.doubleValue;
@@ -133,7 +162,75 @@ static CAAnimation *animationWithPrefix(CALayer *layer, NSString *prefix) {
     return nil;
 }
 
+static void verifyDroplet(void) {
+    CGRect compact = CGRectMake(138, 10, 84, 34);
+    CGRect lyric = CGRectMake(20, 10, 320, 58);
+    CGRect hang = CGRectMake(55, 10, 250, 40);
+    CGFloat widths[3];
+    NSUInteger run = 0;
+    for (NSNumber *rate in @[@30, @60, @120]) {
+        IKMotionFixture *drop = [[IKMotionFixture alloc] initWithFrame:compact];
+        drop.liquidGlass = YES;
+        drop.state = IKStateLyric;
+        [drop morphGlassToFrame:lyric];
+        CFTimeInterval t = [[drop valueForKey:@"dropLastTime"] doubleValue];
+        double dt = 1.0 / rate.doubleValue;
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue / 10; i++) {
+            [drop advanceGlassMorphToTime:(t += dt)];
+        }
+        widths[run++] = drop.bounds.size.width;
+        check(drop.frame.size.width > compact.size.width && drop.frame.size.width < lyric.size.width &&
+              fabs(drop.glassSurface.surfaceStrain) > 0.02, "stretch changes real bounds and feeds the rim reflection");
+        CGRect visible = drop.frame;
+        id clock = [drop valueForKey:@"sizeLink"];
+        [drop morphGlassToFrame:compact];
+        check(CGRectEqualToRect(visible, drop.frame) && clock == [drop valueForKey:@"sizeLink"],
+              "retarget at the visible frame with the same display link");
+        [drop advanceGlassMorphToTime:(t += 0.001)];
+        check(drop.bounds.size.width > visible.size.width, "retain outward momentum on a rapid reversal");
+        [drop morphGlassToFrame:hang];
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue * 2 && [drop valueForKey:@"sizeLink"]; i++)
+            [drop advanceGlassMorphToTime:(t += dt)];
+        check(CGRectEqualToRect(drop.frame, hang) && ![drop valueForKey:@"sizeLink"] && drop.glassSurface.surfaceStrain == 0 &&
+              !drop.glassSurface.geometryTransition, "settle exactly to the most recent target and stop the clock");
+        [drop morphGlassToFrame:lyric];
+        drop.reduced = YES;
+        [drop advanceGlassMorphToTime:[[drop valueForKey:@"dropLastTime"] doubleValue] + dt];
+        check(CGRectEqualToRect(drop.frame, lyric) && ![drop valueForKey:@"sizeLink"], "enabling Reduce Motion finishes an in-flight switch");
+        [drop morphGlassToFrame:compact];
+        check(CGRectEqualToRect(drop.frame, compact) && ![drop valueForKey:@"sizeLink"], "reduced motion directly switches to the target");
+        drop.reduced = NO;
+        drop.coversCutout = YES;
+        [drop morphGlassToFrame:lyric];
+        t = [[drop valueForKey:@"dropLastTime"] doubleValue];
+        BOOL sized = YES;
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue; i++) {
+            [drop advanceGlassMorphToTime:(t += dt)];
+            sized &= drop.bounds.size.width >= compact.size.width && drop.bounds.size.width <= lyric.size.width + 5.01 &&
+                     drop.bounds.size.height >= compact.size.height && drop.bounds.size.height <= lyric.size.height + 4.01 &&
+                     near(drop.glassSurface.frame.size.width, drop.bounds.size.width, 0.001) &&
+                     near(drop.glassSurface.frame.size.height, drop.bounds.size.height, 0.001) &&
+                     CGSizeEqualToSize([[drop valueForKey:@"ringHolder"] bounds].size, drop.bounds.size) &&
+                     CGSizeEqualToSize([[drop valueForKey:@"content"] bounds].size, drop.bounds.size);
+        }
+        check(sized, "cover mode bounds the excursion and keeps the glass on the shell");
+        [drop morphGlassToFrame:compact];
+        drop.liquidGlass = NO;
+        check(CGRectEqualToRect(drop.frame, compact) && !drop.glassSurface && ![drop valueForKey:@"sizeLink"],
+              "theme change ends the morph without leaving a clock");
+    }
+    IKMotionFixture *unclocked = [[IKMotionFixture alloc] initWithFrame:compact];
+    unclocked.noClock = YES;
+    unclocked.liquidGlass = YES;
+    [unclocked morphGlassToFrame:lyric];
+    check(CGRectEqualToRect(unclocked.frame, lyric) && ![[unclocked valueForKey:@"dropMoving"] boolValue],
+          "missing display clock finishes immediately");
+    check(near(widths[0], widths[1], 2) && near(widths[1], widths[2], 2), "consistent response at three refresh rates");
+    printf("Glass width at 100ms (30/60/120 Hz): %.2f / %.2f / %.2f pt\n", widths[0], widths[1], widths[2]);
+}
+
 int main(void) { @autoreleasepool {
+    verifyDroplet();
     // ---- 进度环遮罩的角度 ----
     check(near(IKRingAngle(100,100,0,0), -M_PI_2, 1e-6), "ring starts at twelve o'clock");
     check(near(IKRingAngle(100,100,0,0.25), 0, 1e-6), "quarter of a square is three o'clock");

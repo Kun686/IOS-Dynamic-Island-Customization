@@ -88,6 +88,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     NSArray<HUDBackdropView *> *_rimBands;
     CAGradientLayer *_rimGlint;
     CAGradientLayer *_rimShade;
+    CAGradientLayer *_lowerReflection;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
     UIView *_tint;
@@ -152,7 +153,9 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         if (!staticMaterial) {
             _rimGlint = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.18, 0));
             _rimShade = IKRimLight([UIColor colorWithWhite:0 alpha:0.14], CGPointMake(0.82, 1));
+            _lowerReflection = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.77, 1));
             [self.layer addSublayer:_rimShade];
+            [self.layer addSublayer:_lowerReflection];
             [self.layer addSublayer:_rimGlint];
         }
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -333,7 +336,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
     _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
-    _rimGlint.hidden = _rimShade.hidden = !live || _native != nil;
+    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !live || _native != nil;
     if (!live) [self.layer removeAnimationForKey:@"ik.glass.ripple"];
     [self setNeedsLayout];
 }
@@ -357,6 +360,13 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     if (_geometryTransition == transition) return;
     _geometryTransition = transition;
     if (transition) [self ripple];
+    [self setNeedsLayout];
+}
+
+- (void)setSurfaceStrain:(CGFloat)strain {
+    strain = isfinite(strain) ? MIN(1, MAX(-1, strain)) : 0;
+    if (_surfaceStrain == strain) return;
+    _surfaceStrain = strain;
     [self setNeedsLayout];
 }
 
@@ -420,7 +430,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     _edge.layer.cornerRadius = radius;
     CGFloat band = MIN(self.refractionWidth, shortSide / 4);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
-    _rimGlint.hidden = _rimShade.hidden = !_lens && !_rimBands;
+    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !_lens && !_rimBands;
     if ((_lens || _rimBands) && shortSide > 0) {
         CGFloat depth = band * 0.38;
         _caustic.lineWidth = MAX(0.5, band * 0.14);
@@ -428,14 +438,26 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
                                                   cornerRadius:MAX(0, radius - depth)].CGPath;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        for (CAGradientLayer *light in @[_rimGlint, _rimShade]) {
+        // A narrow secondary reflection sits just inside the opposite edge.
+        // Move both reflections with the aspect-ratio strain, keeping the centre clear.
+        _rimGlint.startPoint = CGPointMake(0.18 + 0.14 * _surfaceStrain, 0);
+        _rimGlint.endPoint = CGPointMake(1 - _rimGlint.startPoint.x, 1);
+        _lowerReflection.startPoint = CGPointMake(0.77 - 0.17 * _surfaceStrain, 1);
+        _lowerReflection.endPoint = CGPointMake(1 - _lowerReflection.startPoint.x, 0);
+        _lowerReflection.opacity = 0.64 + 0.24 * fabs(_surfaceStrain);
+        for (CAGradientLayer *light in @[_rimGlint, _rimShade, _lowerReflection]) {
             CGFloat width = light == _rimGlint ? MAX(0.5, band * 0.18) : MAX(0.75, band * 0.28);
             light.frame = rect;
             CAShapeLayer *mask = (CAShapeLayer *)light.mask;
             mask.frame = light.bounds;
+            CGFloat inset = width / 2;
+            if (light == _lowerReflection) {
+                width = MAX(0.5, band * 0.13);
+                inset = band * (0.34 + 0.08 * _surfaceStrain);
+            }
             mask.lineWidth = width;
-            mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(light.bounds, width / 2, width / 2)
-                                                    cornerRadius:MAX(0, radius - width / 2)].CGPath;
+            mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(light.bounds, inset, inset)
+                                                    cornerRadius:MAX(0, radius - inset)].CGPath;
         }
         [CATransaction commit];
     } else {

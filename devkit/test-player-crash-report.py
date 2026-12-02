@@ -45,6 +45,15 @@ class PlayerCrashTests(unittest.TestCase):
         self.report["vmRegionInfo"] = "--->  mapped file   1000-2000 [ 4K] r--/rwx SM=COW (no file name)"
         self.assertIn("未匹配到具名映射", self.read().stdout)
 
+    def test_loader_stack_does_not_name_the_unregistered_file(self):
+        self.report["faultingThread"] = 0
+        self.report["threads"] = [{"frames": [{"imageIndex": 0, "symbol": "dyld3::MachOFile::isMachO(...)"}]}]
+        self.report["vmRegionInfo"] = "--->  mapped file  1000-2000 [ 4K] r-x/rwx SM=COW"
+        line = self.read().stdout
+        self.assertIn("dyld 在检查 Mach-O 文件头", line)
+        self.assertIn("映射起点", line)
+        self.assertIn("无法定位文件", line)
+
     def test_conflicting_evidence(self):
         self.report["usedImages"].append({"base": 4096, "size": 64, "name": "A"})
         self.report["vmRegionInfo"] = "--->  mapped file  1000-2000 [ 4K]  /private/B"

@@ -21,6 +21,7 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @property (nonatomic) CGFloat tintPercent;
 @property (nonatomic) CGFloat refractionWidth;
 @property (nonatomic) BOOL geometryTransition;
+@property (nonatomic) CGFloat surfaceStrain; // signed rate of stretch, normalized to -1...1
 @property (nonatomic, readonly, nullable) NSString *materialStatus;
 @property (nonatomic, readonly, nullable) NSString *fallbackReason;
 - (void)stopGeometryAnimations;

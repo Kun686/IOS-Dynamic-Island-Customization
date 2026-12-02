@@ -1028,6 +1028,7 @@ static void IKSpringForStyle(NSInteger style, NSTimeInterval *duration, CGFloat 
 // 收尾（done）按时间触发，不挂在动画的完成回调上：动画块里只要有一个图层的动画走不完，
 // 完成回调就不会来，胶囊会停在收起的位置却一直不隐藏
 - (void)vanishWithDuration:(NSTimeInterval)duration completion:(void (^)(void))done {
+    [self.island cancelGlassMorph];
     NSInteger style = [IKPrefs shared].transitionStyle;
     CGRect tucked = [self tuckedRect];
     IKIslandView *island = self.island;
@@ -1339,6 +1340,13 @@ static NSInteger IKStateKind(IKState state) {
     } else if (IKStateKind(previous) != IKStateKind(target)) {
         // 音乐和通知（或录屏提示）互相切换：收一下再按所选风格弹出来，见 switchToState:
         [self switchToState:target frame:frame alongside:settleMini];
+    } else if (previous != target && p.liquidGlass && musicShown && IKStateKind(previous) == 0) {
+        self.transitionToken++; // retire a pending completion from a prior UIKit resize
+        self.island.state = target;
+        self.island.contentAlpha = 1;
+        self.island.alpha = 1;
+        [self.island morphGlassToFrame:frame];
+        settleMini();
     } else {
         [self resizeTo:target frame:frame duration:0.45 damping:[self damping:0.78 toward:frame]
               velocity:0.4 alongside:settleMini];

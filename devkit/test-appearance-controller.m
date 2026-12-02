@@ -1,4 +1,5 @@
 #import "IKController.h"
+#import "HarnessStubs.h"
 #import "IKPrefs.h"
 #import "IKIslandView.h"
 
@@ -10,6 +11,10 @@ static NSString *fixtureDirectory;
 #define IKPrefsPath [fixtureDirectory stringByAppendingPathComponent:@"appearance.plist"]
 #import "../sources/IKPrefs.m"
 
+@interface IKController (TapFixture)
+- (void)tapped:(UITapGestureRecognizer *)gesture;
+- (void)dismissNotification;
+@end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
 @end
@@ -110,6 +115,24 @@ int main(int argc, char **argv) { @autoreleasepool {
     controller.suspended = NO;
     NSUInteger direct = [controller showNotificationWithBundle:@"example.chat" appName:@"A" title:@"T" message:@"M" avatar:portrait];
     check(direct < IKFlyTokenBase && [controller isCurrentNotificationToken:direct], "direct island presentations preserve the actual route in the token");
+    [controller dismissNotification];
+    controller.orientation = UIInterfaceOrientationPortrait;
+    check([@{@"liquidGlass":@YES, @"defaultMusicView":@0, @"placement":@0} writeToFile:IKPrefsPath atomically:YES],
+          "prepare the music style cycle");
+    [prefs reload];
+    [IKMusicCenter.shared h_setTitle:@"Fixture" artist:@"Artist" album:@"Album" duration:185 playing:YES];
+    [controller refresh];
+    IKIslandView *island = [controller valueForKey:@"island"];
+    check(island.state == IKStateLyric, "start playback in lyrics view");
+    for (NSNumber *expected in @[@(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateLyric)]) {
+        [controller tapped:nil];
+        check(island.state == expected.integerValue && [[controller valueForKey:@"shownState"] integerValue] == island.state &&
+              CGRectEqualToRect([[island valueForKey:@"dropTarget"] CGRectValue], [[controller valueForKey:@"targetFrame"] CGRectValue]) &&
+              ([[island valueForKey:@"dropMoving"] boolValue] || CGRectEqualToRect(island.frame, [[controller valueForKey:@"targetFrame"] CGRectValue])),
+              "tap handler selects the droplet transition across all three music styles");
+    }
+    [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender" message:@"Message" avatar:portrait];
+    check(![[island valueForKey:@"dropMoving"] boolValue], "notification preempts an active music morph");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

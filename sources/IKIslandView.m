@@ -740,7 +740,28 @@ static const CGFloat IKGlowSide = 900;       // 锥形渐变那一块的边长�
 static const CGFloat IKGlowWidth = 2.5;      // 流光描边的宽度
 static const NSUInteger IKCasterCount = 3;
 
-@implementation IKIslandView
+// Four damped coordinates describe the drop. Width and height exchange a
+// small amount of deformation as the rim stretches. All units are pt and s.
+typedef struct { CGFloat value, velocity; } IKDropAxis;
+
+static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CGFloat damping,
+                           CGFloat lower, CGFloat upper, CGFloat dt) {
+    CGFloat acceleration = frequency * frequency * (goal - axis->value)
+                         - 2 * damping * frequency * axis->velocity;
+    axis->velocity += acceleration * dt;
+    axis->value += axis->velocity * dt;
+    if (axis->value < lower || axis->value > upper) {
+        axis->value = MIN(upper, MAX(lower, axis->value));
+        axis->velocity = 0;
+    }
+}
+
+@implementation IKIslandView {
+    IKDropAxis _dropWidth, _dropHeight, _dropMidX, _dropTop;
+    CGRect _dropStart, _dropTarget;
+    CFTimeInterval _dropLastTime;
+    BOOL _dropMoving;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -1061,6 +1082,7 @@ static const NSUInteger IKCasterCount = 3;
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    if (!self.window && _dropMoving) [self finishGlassMorph];
     [self updateGlowAnimations];
 }
 
@@ -1221,6 +1243,7 @@ static const NSUInteger IKCasterCount = 3;
 
 - (void)setLiquidGlass:(BOOL)glass {
     if (_liquidGlass == glass) return;
+    if (!glass && _dropMoving) [self finishGlassMorph];
     _liquidGlass = glass;
     if (glass) {
         self.nativeCover = [UIView new];
@@ -1323,7 +1346,7 @@ static const NSUInteger IKCasterCount = 3;
     if (_pressed == pressed) return;
     _pressed = pressed;
     if (self.glassSurface) {
-        if (pressed) [self.glassSurface ripple];
+        if (pressed && !_dropMoving) [self.glassSurface ripple];
         return;
     }
     UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
@@ -1340,7 +1363,7 @@ static const NSUInteger IKCasterCount = 3;
 
 - (void)playInteractionPulse {
     if (self.glassSurface) {
-        [self.glassSurface ripple];
+        if (!_dropMoving) [self.glassSurface ripple];
         return;
     }
     CAKeyframeAnimation *pulse = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
@@ -1610,18 +1633,114 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 
 #pragma mark 布局
 
+- (BOOL)reduceGlassMotion { return UIAccessibilityIsReduceMotionEnabled(); }
+
+- (void)morphGlassToFrame:(CGRect)target {
+    if (!_dropMoving) {
+        CALayer *visible = self.layer.presentationLayer;
+        CGRect start = visible ? visible.frame : self.frame;
+        [self stopShellAnimations];
+        [UIView performWithoutAnimation:^{
+            self.transform = CGAffineTransformIdentity;
+            self.frame = start;
+        }];
+        [self beginFollowingShell];
+        // This motion drives the whole shell; an independent press ripple
+        // would slide the glass relative to the lyrics and progress ring.
+        [self.glassSurface.layer removeAnimationForKey:@"ik.glass.ripple"];
+        _dropWidth = (IKDropAxis){start.size.width, 0};
+        _dropHeight = (IKDropAxis){start.size.height, 0};
+        _dropMidX = (IKDropAxis){CGRectGetMidX(start), 0};
+        _dropTop = (IKDropAxis){CGRectGetMinY(start), 0};
+        _dropLastTime = CACurrentMediaTime();
+        _dropMoving = YES;
+    }
+    _dropStart = self.frame;
+    _dropTarget = target;
+    if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart)) [self finishGlassMorph];
+}
+
+- (void)cancelGlassMorph {
+    if (_dropMoving) [self endFollowingShell];
+}
+
+- (void)finishGlassMorph {
+    if (!_dropMoving) return;
+    [UIView performWithoutAnimation:^{
+        self.frame = self->_dropTarget;
+        [self endFollowingShell];
+        [self layoutIfNeeded];
+    }];
+}
+
+- (void)advanceGlassMorphToTime:(CFTimeInterval)now {
+    if (!_dropMoving) return;
+    CGFloat elapsed = now - _dropLastTime;
+    if (elapsed <= 0) return;
+    _dropLastTime = now;
+    if (elapsed > 0.15 || [self reduceGlassMotion]) {
+        [self finishGlassMorph];
+        return;
+    }
+    CGSize from = _dropStart.size, to = _dropTarget.size;
+    CGFloat allowance = self.coversCutout ? 0 : 3;
+    CGFloat minW = MAX(1, MIN(from.width, to.width) - allowance);
+    CGFloat minH = MAX(1, MIN(from.height, to.height) - allowance);
+    CGFloat maxW = MAX(from.width, to.width) + 5;
+    if (self.superview.bounds.size.width > 0) maxW = MAX(minW, MIN(maxW, self.superview.bounds.size.width));
+    CGFloat maxH = MAX(from.height, to.height) + 4;
+    CGFloat midX = CGRectGetMidX(_dropTarget), top = CGRectGetMinY(_dropTarget);
+    // Small integration steps keep the response consistent at 30/60/120 Hz.
+    NSUInteger steps = (NSUInteger)ceil(elapsed * 240);
+    CGFloat dt = elapsed / steps;
+    for (NSUInteger i = 0; i < steps; i++) {
+        CGFloat bulge = -4 * tanh(_dropHeight.velocity / 260);
+        CGFloat squeeze = -3 * tanh(_dropWidth.velocity / 400);
+        IKStepDropAxis(&_dropWidth, to.width + bulge, 21, 0.77, minW, maxW, dt);
+        IKStepDropAxis(&_dropHeight, to.height + squeeze, 18, 0.76, minH, maxH, dt);
+        IKStepDropAxis(&_dropMidX, midX, 22, 1, MIN(midX, CGRectGetMidX(_dropStart)), MAX(midX, CGRectGetMidX(_dropStart)), dt);
+        IKStepDropAxis(&_dropTop, top, 22, 1, MIN(top, CGRectGetMinY(_dropStart)), MAX(top, CGRectGetMinY(_dropStart)), dt);
+    }
+    CGFloat distance = MAX(MAX(fabs(_dropWidth.value - to.width), fabs(_dropHeight.value - to.height)),
+                           MAX(fabs(_dropMidX.value - midX), fabs(_dropTop.value - top)));
+    CGFloat speed = MAX(MAX(fabs(_dropWidth.velocity), fabs(_dropHeight.velocity)),
+                        MAX(fabs(_dropMidX.velocity), fabs(_dropTop.velocity)));
+    if (distance < 0.08 && speed < 1) {
+        [self finishGlassMorph];
+        return;
+    }
+    CGSize size = CGSizeMake(_dropWidth.value, _dropHeight.value);
+    self.drawnFit = CGSizeMake(MIN(size.width, MAX(0, size.width + size.width - self.drawnSize.width)),
+                               MIN(size.height, MAX(0, size.height + size.height - self.drawnSize.height)));
+    self.drawnSize = size;
+    [UIView performWithoutAnimation:^{
+        self.frame = CGRectMake(self->_dropMidX.value - size.width / 2, self->_dropTop.value, size.width, size.height);
+        self.glassSurface.surfaceStrain = tanh(0.22 * (self->_dropWidth.velocity / size.width - self->_dropHeight.velocity / size.height));
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    }];
+}
+
+- (CADisplayLink *)newShellDisplayLink {
+    return [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
+}
+
 - (void)beginFollowingShell {
+    _dropMoving = NO;
+    self.glassSurface.surfaceStrain = 0;
     if (self.resizingShell) return;
     self.resizingShell = YES;
     self.glassSurface.geometryTransition = YES;
     self.drawnSize = (self.layer.presentationLayer ?: self.layer).bounds.size;
     self.drawnFit = self.drawnSize;
-    self.sizeLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
+    self.sizeLink = [self newShellDisplayLink];
     [self.sizeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self setNeedsLayout];
 }
 
 - (void)endFollowingShell {
+    _dropMoving = NO;
+    self.glassSurface.surfaceStrain = 0;
     self.resizingShell = NO;
     self.glassSurface.geometryTransition = NO;
     [self.sizeLink invalidate];
@@ -1632,6 +1751,10 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)followShell:(CADisplayLink *)link {
+    if (_dropMoving) {
+        [self advanceGlassMorphToTime:link.targetTimestamp];
+        return;
+    }
     CALayer *visible = self.layer.presentationLayer;
     if (!visible || CGSizeEqualToSize(visible.bounds.size,self.drawnSize)) return;
     CGSize now = visible.bounds.size, before = self.drawnSize;

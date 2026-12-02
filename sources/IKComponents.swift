@@ -454,26 +454,83 @@ struct GlassPreviewPattern: View {
     }
 }
 
+private struct GlassPlaybackPreview: UIViewRepresentable {
+    var state: IKState
+    var tint: Double
+    var band: Double
+
+    final class Host: UIView {
+        let island = IKIslandView()
+        private var lastTarget = CGRect.zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addSubview(island)
+            island.liquidGlass = true
+            island.lyricLines = 1
+            island.setTitle("歌词预览", subtitle: "", playing: false)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 0 else { return }
+            let size: CGSize
+            switch island.state {
+            case .musicCompact: size = CGSize(width: 88, height: 34)
+            case .lyricHang: size = CGSize(width: 172, height: 40)
+            default: size = CGSize(width: 240, height: 54)
+            }
+            let width = min(bounds.width, size.width)
+            let target = CGRect(x: (bounds.width - width) / 2, y: 12, width: width, height: size.height)
+            guard target != lastTarget else { return }
+            if lastTarget.isEmpty {
+                island.frame = target
+            } else {
+                island.morphGlass(to: target)
+            }
+            lastTarget = target
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host() }
+
+    func updateUIView(_ host: Host, context: Context) {
+        host.island.glassSurface?.tintPercent = tint
+        host.island.glassSurface?.refractionWidth = band
+        if host.island.state != state {
+            host.island.state = state
+            host.setNeedsLayout()
+        }
+    }
+}
+
 @available(iOS 16.0, *)
 struct GlassOpticsPreview: View {
     var tint: Double
     var band: Double
     @State private var showGlass = true
+    @State private var playbackStyle = 0
+    private let styles: [IKState] = [.lyric, .lyricHang, .musicCompact]
 
     var body: some View {
         VStack(spacing: 8) {
             ZStack {
                 GlassPreviewPattern(lightHalf: true)
                 if showGlass {
-                    GlassPreviewSurface(radius: 27, tint: tint, band: band)
-                        .frame(maxWidth: 240).frame(height: 54).padding(.horizontal, 20)
-                    Text("歌词预览")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
+                    Button {
+                        playbackStyle = (playbackStyle + 1) % styles.count
+                    } label: {
+                        GlassPlaybackPreview(state: styles[playbackStyle], tint: tint, band: band)
+                            .padding(.horizontal, 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("预览下一种玻璃播放样式")
                 }
             }
             .frame(height: 86)
-            .accessibilityHidden(true)
+            if showGlass { Text("轻点胶囊可切换播放样式").font(.caption).foregroundStyle(.secondary) }
             Picker("折射对照", selection: $showGlass) {
                 Text("原背景").tag(false)
                 Text("玻璃").tag(true)

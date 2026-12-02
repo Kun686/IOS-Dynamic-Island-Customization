@@ -69,8 +69,11 @@ def inspect_report(path):
     # Apple's arrow marks the faulting VM region. Only accept an explicit file
     # on that same row and independently verify its half-open address range.
     region_info = report.get("vmRegionInfo") or report.get("vmregioninfo") or ""
+    mapping_offset = None
     for region in REGION.finditer(region_info):
-        if int(region[1], 16) <= address < int(region[2], 16):
+        start = int(region[1], 16)
+        if start <= address < int(region[2], 16):
+            mapping_offset = address - start
             path_match = re.search(r"\s(/[^\n]*?)\s*$", region[3])
             if path_match:
                 name = image_name(path_match[1])
@@ -80,7 +83,21 @@ def inspect_report(path):
         return prefix + "故障地址位于 " + matches.pop() + "。"
     if matches:
         return prefix + "多个具名映射冲突，无法唯一定位文件。"
-    return prefix + "故障地址未匹配到具名映射，无法定位文件。"
+    evidence = ""
+    threads = report.get("threads") or []
+    thread = report.get("faultingThread")
+    if type(thread) is int and 0 <= thread < len(threads):
+        frames = threads[thread].get("frames") or []
+        images = report.get("usedImages") or []
+        if frames:
+            first = frames[0]
+            index = first.get("imageIndex")
+            if type(index) is int and 0 <= index < len(images) and images[index].get("name") == "dyld":
+                if str(first.get("symbol", "")).startswith("dyld3::MachOFile::isMachO("):
+                    evidence = "dyld 在检查 Mach-O 文件头时终止。"
+    if mapping_offset == 0:
+        evidence += "故障地址位于报告标记的映射起点。"
+    return prefix + evidence + "故障地址未匹配到具名映射，无法定位文件。"
 
 
 def main():
