@@ -310,11 +310,15 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check([m.bridgeSource isEqual:@"import"] && [m.bridgeLyric isEqual:@"上句"] &&
           m.bridgeLyricWords.count == 2 && fabs(m.bridgeLyricElapsed - 1.25) < 0.001 &&
           [m.bridgeLyricWords[1][@"start"] doubleValue] == 1, "paused system clock selects the precise word interval");
+    check([[m contextBeforeLyric:NO] isEqual:@[@"下句"]] && ![m contextBeforeLyric:YES].count,
+          "first timed cue exposes the actual next line");
     offline[@"ElapsedTime"] = @8;
     play(offline);
     check([m.bridgeLyric isEqual:@"下句"] && m.bridgeLyricElapsed == 0 &&
           m.bridgeLyricWords.count == 2 && requests.count == mark, "a system seek changes lines at the exact boundary offline");
 
+    check([[m contextBeforeLyric:YES] isEqual:@[@"上句"]] && ![m contextBeforeLyric:NO].count,
+          "seek selects correct neighbors at the last cue");
     playing = YES;
     netEnabled = YES;
     mark = requests.count;
@@ -322,6 +326,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     play(@{@"Title":@"本机版", @"Artist":@"第一句现场词", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@9});
     pump(0.5);
     check(requests.count == mark && [m.currentLyricSource isEqual:@"systemLine"], "device line before settle prevents all requests");
+    play(@{@"Title":@"本机版", @"Artist":@"第二句现场词", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@10});
+    check([[m contextBeforeLyric:YES] isEqual:@[@"第一句现场词"]] && ![m contextBeforeLyric:NO].count,
+          "systemLine offers heard lyrics only");
+    play(@{@"Title":@"本机版", @"Artist":@"第二句现场词", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@119});
+    play(@{@"Title":@"本机版", @"Artist":@"拖动后的词", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@120});
+    check(![m contextBeforeLyric:YES].count, "seek discards stale metadata history");
     play(@{@"Title":@"本机版", @"Artist":@"歌手", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@15});
     pump(0.5);
     check(requests.count == mark && !m.reportedLyric.length && !m.bridgeLyric.length, "local instrumental gap stays local");

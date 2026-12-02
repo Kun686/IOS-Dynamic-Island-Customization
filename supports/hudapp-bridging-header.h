@@ -14,6 +14,7 @@
 #import "HUDHelper.h"
 #import "../sources/IKMusicCenter.h"
 #import "../sources/IKLocalAvatar.h"
+#import "../sources/IKController.h"
 #import "../sources/IKIslandView.h"   // 设置页里“飞过时的动画”的预览用到 IKFlyByStage
 
 typedef NSString * HUDUserDefaultsKey;

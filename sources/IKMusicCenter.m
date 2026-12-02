@@ -233,6 +233,8 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 @property(nonatomic, strong) NSTimer *netTimer;
 // Once the player reports lyrics, keep its pauses/instrumental gaps local until the recording changes.
 @property(nonatomic, copy) NSString *localLineSession;
+@property(nonatomic, strong) NSMutableArray<NSString *> *reportedLines;
+@property(nonatomic, copy) NSString *lineBeforeSeek;
 - (void)considerNetLyrics;
 @end
 
@@ -545,8 +547,21 @@ static NSURL *IKActiveRecordingDirectory(void) {
     NSDictionary *track = self.recording;
     NSArray<NSURL *> *imports = IKImportURLs(bid,track);
     NSString *session = self.tracker.recording[@"playSession"];
-    if (![self.localLineSession isEqual:session]) self.localLineSession = nil;
-    if (self.reportedLyric.length) self.localLineSession = session;
+    if (![self.localLineSession isEqual:session]) {
+        self.localLineSession = nil;
+        self.lineBeforeSeek = nil;
+        self.reportedLines = nil;
+    }
+    NSString *reported = self.reportedLyric;
+    if (session.length && reported.length) {
+        self.localLineSession = session;
+        if (!self.reportedLines) self.reportedLines = [NSMutableArray array];
+        if (![self.lineBeforeSeek isEqual:reported] && ![self.reportedLines.lastObject isEqual:reported]) {
+            self.lineBeforeSeek = nil;
+            if (self.reportedLines.count == 9) [self.reportedLines removeObjectAtIndex:0];
+            [self.reportedLines addObject:reported];
+        }
+    }
     NSDictionary *net = !self.localLineSession && IKNetLyricsEnabled() && [self.netSession isEqual:session] ? self.netTimeline : nil;
     NSString *legacy = [IKDataDir stringByAppendingPathComponent:@"lyrics.plist"];
     NSMutableArray *files = [NSMutableArray array];
@@ -767,6 +782,20 @@ static NSURL *IKActiveRecordingDirectory(void) {
         gap, IKPlaybackClockName(self.lyricReading.source), position, (unsigned long)self.bridgeLines.count, phase, first, last]];
 }
 
+- (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before {
+    if (self.lyricLineNumber && self.lyricLineNumber <= self.bridgeLines.count) {
+        NSInteger index = self.lyricLineNumber - 1;
+        NSInteger step = before ? -1 : 1;
+        NSMutableArray *lines = [NSMutableArray array];
+        for (index += step; index >= 0 && index < (NSInteger)self.bridgeLines.count && lines.count < 8; index += step)
+            [lines addObject:self.bridgeLines[index][@"text"]];
+        return lines;
+    }
+    if (!before || self.reportedLines.count < 2 || ![self.reportedLines.lastObject isEqual:self.reportedLyric]) return @[];
+    NSRange prior = NSMakeRange(0, self.reportedLines.count - 1);
+    return [self.reportedLines subarrayWithRange:prior].reverseObjectEnumerator.allObjects;
+}
+
 - (void)advanceLyricsBridge {
     IKPlaybackReading reading = [self playbackReading];
     double pos = reading.position + [self lyricShift];
@@ -922,6 +951,12 @@ static NSURL *IKActiveRecordingDirectory(void) {
     [self.clock updatePosition:position
                          stamp:[stamp isKindOfClass:NSDate.class] ? stamp : nil playing:playing
                           rate:rate ? [rate doubleValue] : 1 sameTrack:same wall:NSDate.date uptime:now];
+    if (!same || (validPosition && fabs([self.clock positionAt:now] - previous) > 2)) {
+        // A seek can arrive before the updated lyric field. Do not insert the
+        // old on-screen line into the history at the new playback position.
+        self.lineBeforeSeek = same ? self.reportedLines.lastObject : nil;
+        self.reportedLines = nil;
+    }
     if (self.isPlaying != playing || (same && validPosition && fabs([self.clock positionAt:now]-previous) > 0.35))
         self.systemDiscontinuity = now;
     self.isPlaying = playing;
@@ -965,6 +1000,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
     self.netTimer = nil;
     self.netSession = nil;
     self.localLineSession = nil;
+    self.lineBeforeSeek = nil;
+    self.reportedLines = nil;
     self.netQueryKey = nil;
     [self.netLookup cancel];
     self.netLookup = nil;
@@ -1174,6 +1211,8 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
         summary = [summary stringByAppendingFormat:@"\n  lyricSource=%@", sample[@"lyricSource"]];
     NSDictionary *geometry = [sample[@"geometry"] isKindOfClass:NSDictionary.class] ? sample[@"geometry"] : nil;
     if (!geometry.count) return summary;
+    if ([geometry[@"contextRows"] isKindOfClass:NSNumber.class])
+        summary = [summary stringByAppendingFormat:@"\n  contextRows=%lu", (unsigned long)MIN(8UL, [geometry[@"contextRows"] unsignedIntegerValue])];
     NSDictionary *motion = [geometry[@"motion"] isKindOfClass:NSDictionary.class] ? geometry[@"motion"] : nil;
     if (IKNumber(motion[@"intervals"]) >= 2) {
         summary = [summary stringByAppendingFormat:@"\n  最近一次胶囊过渡 preferred=%.0f Hz callback=%.1f Hz maxGap=%.1f ms intervals=%.0f",

@@ -217,6 +217,22 @@ int main(int argc, char **argv) { @autoreleasepool {
     CGRect covered = [controller frameForState:IKStateMusicCompact musicOn:YES];
     check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
           "narrowing or shifting a fitted compact capsule preserves both native edges");
+    IKIslandView *preview = [IKIslandView new];
+    for (NSNumber *placement in @[@0, @1]) {
+        for (NSNumber *side in @[@0, @12]) {
+            [@{@"placement":placement, @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
+                writeToFile:IKPrefsPath atomically:YES];
+            for (NSNumber *music in @[@NO, @YES]) {
+                CGRect f = [controller configureNotificationPreview:preview musicPlaying:music.boolValue
+                    outsets:UIEdgeInsetsMake(0, 0, 20, side.doubleValue) translation:CGPointMake(0, 8)];
+                [preview layoutIfNeeded];
+                check(fabs(CGRectGetMinY(preview.frame) - CGRectGetMinY(f)) < 0.001 &&
+                      fabs(CGRectGetMinX(preview.frame) - CGRectGetMinX(f)) < 0.001 && CGSizeEqualToSize(preview.frame.size, f.size) && CGRectEqualToRect(f, [controller frameForState:IKStateNotif musicOn:music.boolValue]) &&
+                      preview.state == IKStateNotif && ![(UIView *)[preview valueForKey:@"row2"] isHidden] &&
+                      [[preview valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"模拟通知"], "editor shows real notification geometry and sample content");
+            }
+        }
+    }
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

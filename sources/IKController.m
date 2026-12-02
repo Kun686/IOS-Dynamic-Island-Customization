@@ -58,6 +58,13 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
     }
 }
 
+- (void)stop {
+    if ([self.monitor respondsToSelector:@selector(removeObserver:)]) [self.monitor removeObserver:self];
+    if ([self.monitor respondsToSelector:@selector(invalidate)]) [self.monitor invalidate];
+    self.monitor = nil;
+    self.frames = nil;
+}
+
 - (void)systemApertureLayoutDidChange:(NSArray *)frames {
     NSMutableArray<NSValue *> *rects = [NSMutableArray array];
     if ([frames isKindOfClass:[NSArray class]]) {
@@ -83,6 +90,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
+@property (nonatomic, strong) IKSystemIslandMonitor *layoutMonitor;
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
 @property (nonatomic, strong) UIView *miniHolder;
@@ -156,6 +164,11 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [IKController new]; });
     return s;
+}
+
+- (instancetype)initWithLayoutMonitor:(IKSystemIslandMonitor *)monitor {
+    if ((self = [super init])) _layoutMonitor = monitor;
+    return self;
 }
 
 - (void)attachToContainerView:(UIView *)container {
@@ -246,6 +259,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     IKMusicCenter *m = [IKMusicCenter shared];
     NSString *song = IKLyricString(m.recording[@"title"],512) ?: m.title;
     NSString *artist = IKLyricString(m.recording[@"artist"],512) ?: m.artist;
+    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]];
     if (m.lyricsBridgeActive) song = m.bridgeTitle ?: song;
     if (m.lyricsBridgeActive && m.bridgeLyric.length) {
         double speed = m.playbackSpeed > 0 ? m.playbackSpeed : 1;
@@ -707,7 +721,7 @@ static const CGFloat IKFitMargin = 4.5;
 
 - (IKSystemIslandState)systemIslandState {
     IKSystemIslandState state = { NO, NO, 0, CGRectNull, NO };
-    NSArray<NSValue *> *frames = [IKSystemIslandMonitor shared].frames;
+    NSArray<NSValue *> *frames = (self.layoutMonitor ?: IKSystemIslandMonitor.shared).frames;
     if (![frames isKindOfClass:[NSArray class]] || frames.count == 0) return state;
     CGFloat sw = [self screenWidth];
     CGRect cutout = [self cutoutRect];
@@ -840,13 +854,18 @@ static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, C
 }
 
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn {
-    CGRect base = [self automaticFrameForState:state musicOn:musicOn];
+    IKCapsuleAdjustment adjustment = {};
     NSValue *value = [self capsuleAdjustmentForState:state];
-    if (!value) return base;
-    IKCapsuleAdjustment adjustment;
-    [value getValue:&adjustment size:sizeof(adjustment)];
+    if (value) [value getValue:&adjustment size:sizeof(adjustment)];
+    return [self frameForState:state musicOn:musicOn adjustment:adjustment];
+}
+
+- (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn adjustment:(IKCapsuleAdjustment)adjustment {
+    CGRect base = [self automaticFrameForState:state musicOn:musicOn];
+    if (!(adjustment.left || adjustment.right || adjustment.top || adjustment.bottom || adjustment.x || adjustment.y)) return base;
     IKPrefs *prefs = IKPrefs.shared;
-    CGFloat sw = [self screenWidth], sh = CGRectGetHeight(self.container.bounds);
+    CGSize screen = self.container ? self.container.bounds.size : UIScreen.mainScreen.bounds.size;
+    CGFloat sw = [self screenWidth], sh = self.container ? screen.height : MAX(screen.width, screen.height);
     if (sw <= 0 || sh <= 0) return base;
     CGFloat minWidth = state == IKStateNotif ? 200 : state == IKStateMusicCompact ? 64 : 120;
     CGFloat minHeight = state == IKStateNotif || (state == IKStateLyric && prefs.lyricLines >= 2) ? 44 : 28;
@@ -874,6 +893,29 @@ static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, C
         x = MIN(right, MAX(left, cx - w / 2));
     }
     return CGRectMake(x, y, w, h);
+}
+
+- (CGRect)configureNotificationPreview:(IKIslandView *)preview musicPlaying:(BOOL)playing
+                               outsets:(UIEdgeInsets)outsets translation:(CGPoint)translation {
+    IKPrefs *p = IKPrefs.shared;
+    [p reload];
+    IKCapsuleAdjustment adjustment = {outsets.top, outsets.left, outsets.bottom, outsets.right, translation.x, translation.y};
+    CGRect frame = [self frameForState:IKStateNotif musicOn:playing adjustment:adjustment];
+    CGRect cutout = [self cutoutRect];
+    preview.state = IKStateNotif;
+    preview.frame = frame;
+    preview.coversCutout = p.placement != 0 && CGRectIntersectsRect(frame, cutout);
+    preview.cutoutWidth = cutout.size.width + 2 * fabs(CGRectGetMidX(frame) - CGRectGetMidX(cutout));
+    preview.cutoutBand = MAX(0, CGRectGetMaxY(cutout) - frame.origin.y);
+    preview.liquidGlass = p.liquidGlass;
+    preview.glassSurface.tintPercent = p.glassTintPercent;
+    preview.glassSurface.refractionWidth = p.glassRefractionWidth;
+    preview.nativeIslandFrame = cutout;
+    preview.notifTitleColor = p.notifTitleColor;
+    preview.notifMessageColor = p.notifMessageColor;
+    [preview setNotifIcon:[UIImage systemImageNamed:@"message.fill"] appName:@"信息" round:NO];
+    [preview setNotifTitle:@"模拟通知" message:@"这是一条消息预览。"];
+    return frame;
 }
 
 static const UIViewAnimationOptions IKAnimOptions =
@@ -1292,6 +1334,7 @@ static NSInteger IKStateKind(IKState state) {
         [self.island setNotifTitle:self.notifTitle message:self.notifMessage];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
+        [self.island setLyricContextBefore:nil after:nil];
         [self.island setLyric:@"这是一句用来演示过渡动画和逐行填色效果的示例歌词"
                         title:@"歌名 - 歌手"
                  lineDuration:1.8

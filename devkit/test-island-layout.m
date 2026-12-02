@@ -157,7 +157,7 @@ static void verifyRimBands(void) {
             previous = scale;
         }
         for (NSUInteger i = 0; i < 20; i++) {
-            CGPoint point = CGPointMake(120, width.doubleValue * (i + 0.5) / 20);
+            CGPoint point = CGPointMake(120, 1.6 * width.doubleValue * (i + 0.5) / 20);
             NSUInteger matches = 0;
             for (UIView *band in bands)
                 matches += CGPathContainsPoint(((CAShapeLayer *)band.layer.mask).path, NULL, point, true);
@@ -167,6 +167,15 @@ static void verifyRimBands(void) {
         check(top > previousWidthScale, "widening the rim increases its outer displacement");
         previousWidthScale = top;
     }
+    CALayer *shade = [[surface valueForKey:@"rimShade"] mask];
+    CGFloat stroke = shade.borderWidth;
+    surface.refractionWidth = 20;
+    [surface layoutIfNeeded];
+    check(near(stroke, shade.borderWidth, 0.001) && stroke <= 1, "a growing drop does not thicken the shadow");
+    check([[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > previousWidthScale,
+          "a fuller water cap bends the four-band fallback more strongly");
+    surface.refractionWidth = 10;
+    [surface layoutIfNeeded];
     surface.bounds = CGRectMake(0, 0, 320, 90);
     [surface layoutIfNeeded];
     CGFloat resized = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
@@ -181,6 +190,19 @@ static void verifyRimBands(void) {
     CAShapeLayer *singleMask = (CAShapeLayer *)single.layer.mask;
     check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > 1 &&
           !CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single rim bends only the edge");
+    check(CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 14), true),
+          "a serious-thermal single layer covers the same footprint as four rings");
+    surface.bounds = CGRectMake(0, 0, 160, 34);
+    surface.refractionWidth = 14;
+    [surface layoutIfNeeded];
+    CGFloat shallow = [[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    surface.refractionWidth = 20;
+    [surface layoutIfNeeded];
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > shallow,
+          "curvature keeps increasing after a narrow shell limits the footprint");
+    surface.bounds = CGRectMake(0, 0, 320, 90);
+    surface.refractionWidth = 10;
+    [surface layoutIfNeeded];
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
     [surface layoutIfNeeded];
     check(single == [[surface valueForKey:@"rimBands"] firstObject], "duplicate serious notification reuses the live layer");
@@ -442,7 +464,42 @@ static void verifyDroplet(void) {
     printf("Glass width at 100ms (30/60/120 Hz): %.2f / %.2f / %.2f pt\n", widths[0], widths[1], widths[2]);
 }
 
+static void verifyAdaptiveLyrics(void) {
+    IKIslandView *v = [IKIslandView new];
+    v.state = IKStateLyric;
+    v.lyricLines = 2;
+    [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
+    [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
+    for (NSNumber *covers in @[@NO, @YES]) {
+        v.coversCutout = covers.boolValue;
+        v.cutoutBand = 39;
+        for (NSNumber *height in @[@160, @60, @180]) {
+            v.frame = CGRectMake(0, 0, 320, height.doubleValue);
+            [v layoutContentForSize:v.bounds.size];
+            UILabel *current = [v valueForKeyPath:@"row2.baseLabel"];
+            UIView *currentRow = [v valueForKey:@"row2"];
+            CGFloat top = covers.boolValue ? 39 : 0;
+            NSUInteger count = 0;
+            for (UILabel *label in [v valueForKey:@"contextLabels"]) {
+                if (label.hidden) continue;
+                count++;
+                check(CGRectGetMinY(label.frame) >= top && CGRectContainsRect(v.bounds, label.frame) &&
+                      !CGRectIntersectsRect(label.frame, currentRow.frame), "neighbor avoids cutout and active cue");
+                if ([label.text isEqual:@"上一句"]) check(CGRectGetMaxY(label.frame) <= CGRectGetMinY(currentRow.frame), "past above active");
+                if ([label.text isEqual:@"下一句"]) check(CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame), "future below active");
+            }
+            check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 3),
+                  "growing and shrinking the capsule changes only the number of neighbor rows");
+        }
+    }
+    v.state = IKStateNotif;
+    [v setNotifTitle:@"标题" message:@"正文"];
+    [v layoutContentForSize:v.bounds.size];
+    for (UILabel *label in [v valueForKey:@"contextLabels"]) check(label.hidden, "notification has no stale lyric rows");
+}
+
 int main(void) { @autoreleasepool {
+    verifyAdaptiveLyrics();
     verifyDroplet();
     // ---- 进度环遮罩的角度 ----
     check(near(IKRingAngle(100,100,0,0), -M_PI_2, 1e-6), "ring starts at twelve o'clock");

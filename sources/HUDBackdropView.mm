@@ -15,19 +15,30 @@
 + (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: CALayer.class; }
 @end
 
-static const CGFloat IKBandDepth[] = {0, 0.10, 0.25, 0.50, 0.75, 1};
-
-// Snell's law on the slope of a rounded (quartic) rim. Bound the grazing
-// displacement to the band width; the centre faces the viewer head-on.
-static CGFloat IKRefractedOffset(CGFloat t) {
-    CGFloat u = 1 - t, u3 = u * u * u;
-    CGFloat incidence = atan2(u3, pow(1 - u3 * u, 0.75));
-    CGFloat transmitted = asin(sin(incidence) / 1.333);
-    CGFloat thickness = 2.65 * (1 - t * t * (3 - 2 * t));
-    return MIN(1, thickness * tan(incidence - transmitted));
+// Cross-section of a spherical water cap, locally cylindrical along straight edges.
+// Back-trace an orthographic ray through the curved air/water interface and the
+// flat water/air base to the backdrop plane. Lengths below are in footprint radii.
+static CGFloat IKDropContact(CGFloat size) {
+    // A small, shallow bead grows into a fuller cap. Continue changing its
+    // curvature even when the capsule limits its horizontal footprint.
+    return (57 + (size - 2)) * M_PI / 180;
 }
 
-static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band) {
+static CGFloat IKDropOffset(CGFloat depth, CGFloat contact) {
+    const double n = 1.333, gap = 0.62;
+    double sinNormal = (1 - depth) * sin(contact);
+    double normal = asin(sinNormal);
+    double thickness = (cos(normal) - cos(contact)) / sin(contact);
+    double inWater = normal - asin(sinNormal / n);
+    double inAir = asin(n * sin(inWater));
+    return thickness * tan(inWater) + gap * tan(inAir);
+}
+
+static CGFloat IKDropFootprint(CGFloat size, CGFloat shortSide) {
+    return MIN(1.6 * size, shortSide / 2);
+}
+
+static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band, const CGFloat *offsets) {
     CGFloat dx = point.x - size.width / 2, dy = point.y - size.height / 2;
     CGFloat qx = fabs(dx) - (size.width / 2 - radius);
     CGFloat qy = fabs(dy) - (size.height / 2 - radius);
@@ -35,12 +46,9 @@ static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat
     CGFloat depth = radius - (length + MIN(MAX(qx, qy), 0));
     if (depth >= band) return point;
     CGFloat t = MAX(depth / band, 0);
-    NSUInteger i = 1;
-    while (i < 5 && t > IKBandDepth[i]) i++;
-    CGFloat fraction = (t - IKBandDepth[i - 1]) / (IKBandDepth[i] - IKBandDepth[i - 1]);
-    static const CGFloat offsets[] = {1, IKRefractedOffset(0.1), IKRefractedOffset(0.25),
-                                      IKRefractedOffset(0.5), IKRefractedOffset(0.75), 0};
-    CGFloat delta = band * (offsets[i - 1] + fraction * (offsets[i] - offsets[i - 1]));
+    CGFloat u = t * 64;
+    NSUInteger i = MIN((NSUInteger)u, (NSUInteger)63);
+    CGFloat delta = band * (offsets[i] + (u - i) * (offsets[i + 1] - offsets[i]));
     CGFloat nx = length > 0 ? x / length : (qx > qy ? 1 : 0);
     CGFloat ny = length > 0 ? y / length : (qx > qy ? 0 : 1);
     // Convex water-drop profile: the rim shows a point toward the inside
@@ -50,7 +58,7 @@ static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat
 
 // The backdrop compositor owns the live input. The image we supply contains
 // only an RG displacement field; it can be rebuilt without reading the screen.
-static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat radius, CGFloat band) {
+static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat radius, CGFloat band, CGFloat contact) {
     size_t width = (size_t)ceil(size.width * scale), height = (size_t)ceil(size.height * scale);
     if (!width || !height || width > 4096 || height > 4096 || width * height > 1500000) return NULL;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -58,12 +66,14 @@ static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat ra
                                               (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
     if (!ctx) return NULL;
+    CGFloat offsets[65];
+    for (int i = 0; i <= 64; ++i) offsets[i] = IKDropOffset(i / 64.0, contact);
     uint8_t *pixels = (uint8_t *)CGBitmapContextGetData(ctx);
     for (size_t y = 0; y < height; y++) {
         CGFloat py = (y + 0.5) * size.height / height;
         for (size_t x = 0; x < width; x++) {
             CGFloat px = (x + 0.5) * size.width / width;
-            CGPoint uv = IKGlassSample(CGPointMake(px, py), size, radius, band);
+            CGPoint uv = IKGlassSample(CGPointMake(px, py), size, radius, band, offsets);
             *pixels++ = (uint8_t)lround(128 + 127 * (uv.x - px) / band);
             *pixels++ = (uint8_t)lround(128 + 127 * (uv.y - py) / band);
             *pixels++ = 128;
@@ -216,7 +226,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         [self addSubview:_highlight];
         if (!staticMaterial) {
             _rimGlint = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.18, 0));
-            _rimShade = IKRimLight([UIColor colorWithWhite:0 alpha:0.14], CGPointMake(0.82, 1));
+            _rimShade = IKRimLight([UIColor colorWithWhite:0 alpha:0.06], CGPointMake(0.82, 1));
             _lowerReflection = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.77, 1));
             [self.layer addSublayer:_rimShade];
             [self.layer addSublayer:_lowerReflection];
@@ -322,13 +332,13 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         return;
     }
     // Concentrate two bands on the steepest part of the surface.
-    const CGFloat edges[] = {0, 0.10, 0.25, 0.50, 1};
+    const CGFloat edges[] = {0, 0.15, 0.36, 0.65, 1};
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     BOOL accepted = YES;
     @try {
         for (NSUInteger i = 0; i < _rimBands.count; i++) {
-            CGFloat start = edges[i], end = _rimBands.count == 1 ? 0.50 : edges[i + 1];
+            CGFloat start = edges[i], end = _rimBands.count == 1 ? 1.0 : edges[i + 1];
             CGFloat outer = start * band, inner = end * band;
             HUDBackdropView *view = _rimBands[i];
             view.transform = CGAffineTransformIdentity;
@@ -337,12 +347,15 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             mask.frame = view.bounds;
             UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, outer, outer)
                                                              cornerRadius:MAX(0, radius - outer)];
-            [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, inner, inner)
-                                                        cornerRadius:MAX(0, radius - inner)]];
+            CGRect inside = CGRectInset(view.bounds, inner, inner);
+            if (!CGRectIsEmpty(inside))
+                [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:inside cornerRadius:MAX(0, radius - inner)]];
             mask.boundary = ring;
-            CGFloat offset = band * IKRefractedOffset((start + end) * 0.5);
-            CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
-            CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
+            CGFloat offset = band * IKDropOffset((start + end) * 0.5, IKDropContact(self.refractionWidth));
+            // Match the normal displacement at the middle of this annulus.
+            CGFloat depth = (outer + inner) / 2;
+            CGFloat rx = rect.size.width / 2 - depth, ry = rect.size.height / 2 - depth;
+            CGFloat sx = rx / (rx - offset), sy = ry / (ry - offset);
             CAFilter *filter = view.layer.filters.firstObject;
             [filter setValue:@(sy) forKey:@"inputScale"];
             [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
@@ -571,8 +584,8 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     CGFloat scale = MIN(3, MAX(1, self.traitCollection.displayScale));
     if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_mapSize, CGSizeZero)) &&
         (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
-        CGFloat band = MIN(self.refractionWidth, shortSide / 4);
-        CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band);
+        CGFloat band = IKDropFootprint(self.refractionWidth, shortSide);
+        CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band, IKDropContact(self.refractionWidth));
         NSString *failure = map ? @"mapApply" : @"mapAllocation";
         @try {
             if (map) {
@@ -604,15 +617,15 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
-    CGFloat band = MIN(self.refractionWidth, shortSide / 4);
+    CGFloat band = IKDropFootprint(self.refractionWidth, shortSide);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
-    [self layoutSamplingExclusion:band];
+    [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
     BOOL detailedRim = _lens || _rimBands.count == 4;
     _caustic.hidden = _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim || shortSide <= 0;
     if (detailedRim && shortSide > 0) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        IKLayoutRimStroke(_caustic, _edge.bounds, radius, MAX(0.5, band * 0.14), band * 0.38);
+        IKLayoutRimStroke(_caustic, _edge.bounds, radius, 0.65, band * 0.38);
         // A narrow secondary reflection sits just inside the opposite edge.
         // Move both reflections with the aspect-ratio strain, keeping the centre clear.
         _rimGlint.startPoint = CGPointMake(0.18 + 0.14 * _surfaceStrain, 0);
@@ -621,11 +634,11 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         _lowerReflection.endPoint = CGPointMake(1 - _lowerReflection.startPoint.x, 0);
         _lowerReflection.opacity = 0.64 + 0.24 * fabs(_surfaceStrain);
         for (CAGradientLayer *light in @[_rimGlint, _rimShade, _lowerReflection]) {
-            CGFloat width = light == _rimGlint ? MAX(0.5, band * 0.18) : MAX(0.75, band * 0.28);
+            CGFloat width = light == _rimGlint ? 0.8 : 0.65;
             light.frame = rect;
             CGFloat inset = width / 2;
             if (light == _lowerReflection) {
-                width = MAX(0.5, band * 0.13);
+                width = 0.6;
                 inset = band * (0.34 + 0.08 * _surfaceStrain);
             }
             IKLayoutRimStroke(light.mask, light.bounds, radius, width, inset);

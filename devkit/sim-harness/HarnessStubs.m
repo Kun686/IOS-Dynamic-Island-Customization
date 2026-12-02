@@ -37,6 +37,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 + (NSString *)removeImport:(NSDictionary *)target { return @"测试桩没有播放器"; }
 - (NSDictionary *)recording { return self.tracker.recording; }
 - (NSString *)reportedLyric { return self.tracker.carLyric; }
+- (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before { return @[]; }
 - (NSString *)recentReportedLyric { return self.reportedLyric; }
 - (BOOL)hasTrack { return self.title.length > 0; }
 - (double)currentElapsed { return self.isPlaying ? CFAbsoluteTimeGetCurrent() - self.startedAt + 60 : 60; }

@@ -18,7 +18,7 @@ static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     NSData *data = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(map)));
     const uint8_t *pixels = data.bytes;
     CGRect rect = glass.bounds;
-    CGFloat band = MIN(glass.refractionWidth, MIN(rect.size.width, rect.size.height) / 4);
+    CGFloat band = MIN(1.6 * glass.refractionWidth, MIN(rect.size.width, rect.size.height) / 2);
     NSUInteger changed = 0, center = 0;
     CGFloat top = 0, left = 0;
     size_t width = w, height = h;
@@ -38,8 +38,20 @@ static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
         if (y == h / 2 && x == 0) left = dx;
         if (fabs(px - CGRectGetMidX(rect)) < 2 && fabs(py - CGRectGetMidY(rect)) < 2 && dx == 0 && dy == 0) center++;
     }
-    check(center && top > 0.25 * band && left > 0.25 * band && changed > 8,
+    check(center && top > 0 && left > 0 && changed > 8,
           "flat centre and inward-facing displacement on the straight and rounded rim");
+    // At fixed output points, compare the encoded source offset to the two-interface ray.
+    double angle = (55 + glass.refractionWidth) * M_PI / 180;
+    for (NSNumber *fraction in @[@0.12, @0.43, @0.78]) {
+        size_t y = floor(band * fraction.doubleValue * h / rect.size.height);
+        double depth = (y + 0.5) * rect.size.height / h;
+        double normal = asin(MAX(0, 1 - depth / band) * sin(angle));
+        double bent = normal - asin(sin(normal) / 1.333);
+        double expected = band * ((cos(normal) - cos(angle)) / sin(angle) * tan(bent) +
+                                  0.62 * tan(asin(1.333 * sin(bent))));
+        CGFloat encoded = (pixels[y * CGImageGetBytesPerRow(map) + (w / 2) * 4 + 1] - 128) * band / 127;
+        check(fabs(encoded - expected) < band / 127 + 0.01, "map follows the spherical-cap ray at three depths");
+    }
     printf("CPU stripe sample %.0fx%.0f band %.1f: %lu changed pixels, top %.2f pt\n",
            rect.size.width, rect.size.height, band, (unsigned long)changed, top);
     NSString *path = NSProcessInfo.processInfo.environment[@"IK_GLASS_PROOF"];

@@ -28,6 +28,8 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly) double bridgeLyricDuration;
 // 当前这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。只有整句时间时为 nil
 @property (nonatomic, readonly, copy) NSArray<NSDictionary *> *bridgeLyricWords;
+// Nearest first on either side of the current cue. Untimed metadata only has past lines.
+- (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before;
 - (BOOL)refreshLyricsBridge;
 // 用已缓存的时间轴推进当前句，不读文件；由悬浮窗的 0.25 秒计时器调用。
 - (void)advanceLyricsBridge;

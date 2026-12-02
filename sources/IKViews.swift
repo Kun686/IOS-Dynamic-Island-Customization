@@ -1150,6 +1150,7 @@ private struct CapsuleLayoutSection: View {
 private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
     let style: CapsuleStyle
+    @State private var previewMusic = false
 
     private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
         let key = style.rawValue
@@ -1177,6 +1178,23 @@ private struct CapsuleLayoutEditor: View {
                 SliderRow(title: "上下移动", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
             }
             Button("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if style == .notification {
+                VStack(spacing: 2) {
+                    Picker("模拟通知场景", selection: $previewMusic) {
+                        Text("未播放").tag(false)
+                        Text("播放音乐时").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    NotificationLayoutPreview(musicPlaying: previewMusic,
+                        adjustment: store.s.capsuleLayouts[style.rawValue] ?? CapsuleAdjustment())
+                        .background(GlassPreviewPattern().opacity(0.35))
+                        .frame(height: 158)
+                }
+                .padding(.horizontal)
+                .background(Color(uiColor: .systemGroupedBackground))
+            }
         }
         .navigationTitle(style.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -1230,8 +1248,8 @@ struct AppearanceView: View {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, band: store.s.glassRefractionWidth)
                     SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
                     if #unavailable(iOS 26.0) {
-                        SliderRow(title: "折射边带", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
-                        Text("实际边带最多占胶囊短边的四分之一。").font(.footnote).foregroundStyle(.secondary)
+                        SliderRow(title: "水滴大小", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
+                        Text("增大水滴会加深曲面并扩大背景纹理弯折的范围，最多延伸至胶囊中线。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1556,10 +1574,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "歌词、悬挂歌词、紧凑、应用通知均可单独调节四边范围和整体位置",
-        "优先跟随本机当前句和本地时间轴，联网补全需在歌词页开启",
+        "通知位置设置可预览实际尺寸，并切换播放音乐前后的通知形态",
+        "拉高歌词胶囊可显示更多前后句，水滴大小同时调节弯折强度和范围",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.34", "四种样式独立调节四边，本机歌词优先"),
         ("0.7.33", "修正玻璃岛点按和播放截图，折射边带可调至 20 pt"),
         ("0.7.32", "按温控调节过渡帧率，水滴形变时复用遮罩"),
         ("0.7.31", "折射避开原生岛，播放诊断可查看胶囊切换的回调频率"),

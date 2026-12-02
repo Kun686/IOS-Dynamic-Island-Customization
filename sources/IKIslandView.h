@@ -68,6 +68,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // words：这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。有它时填色按字走，没有时整句匀速
 - (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
+- (void)setLyricContextBefore:(NSArray<NSString *> *)before after:(NSArray<NSString *> *)after;
 - (void)invalidateLyricProgress;
 
 // 播放诊断使用视图的实际排版结果。低位对应第一行，第二位对应第二行。

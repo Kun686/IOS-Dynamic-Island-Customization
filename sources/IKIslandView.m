@@ -709,6 +709,8 @@ typedef NS_ENUM(NSInteger, IKTextKind) {
 @property (nonatomic, strong) UILabel *appLabel;
 @property (nonatomic, strong) IKLineView *row1;
 @property (nonatomic, strong) IKLineView *row2;
+@property (nonatomic, copy) NSArray<NSString *> *lyricsBefore, *lyricsAfter;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *contextLabels;
 @property (nonatomic) BOOL iconRound;
 @property (nonatomic) IKTextKind textKind;
 @property (nonatomic, strong) CADisplayLink *sizeLink;
@@ -1405,12 +1407,22 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 
 #pragma mark 文字
 
+- (void)setLyricContextBefore:(NSArray<NSString *> *)before after:(NSArray<NSString *> *)after {
+    before = before ?: @[];
+    after = after ?: @[];
+    if ([before isEqual:self.lyricsBefore] && [after isEqual:self.lyricsAfter]) return;
+    self.lyricsBefore = before;
+    self.lyricsAfter = after;
+    [self setNeedsLayout];
+}
+
 - (void)invalidateLyricProgress {
     [self.row1 invalidate];
     [self.row2 invalidate];
 }
 
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message {
+    [self setLyricContextBefore:nil after:nil];
     self.textKind = IKTextKindNotif;
     [self applyTextStyles];
     [self.row1 setText:title change:IKLineChangeFade];
@@ -1452,11 +1464,15 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     NSMutableDictionary *geometry = [@{@"capsule":IKDiagnosticFrame(IKPlaybackViewFrame(self)),
         @"row":IKDiagnosticFrame(IKPlaybackViewFrame(line)), @"textWidth":@(line.textWidth),
         @"fitted":@(self.coversCutout && self.fitInset > 0)} mutableCopy];
+    NSUInteger neighbors = 0;
+    for (UILabel *label in self.contextLabels) if (!label.hidden) neighbors++;
+    geometry[@"contextRows"] = @(neighbors);
     if (_lastMotionSample) geometry[@"motion"] = _lastMotionSample;
     return geometry;
 }
 
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing {
+    [self setLyricContextBefore:nil after:nil];
     self.textKind = IKTextKindPlain;
     [self applyTextStyles];
     [self.row1 setText:title change:IKLineChangeFade];
@@ -1925,8 +1941,8 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
             self.cover.frame = CGRectMake(4, (H - 26) / 2, 26, 26);
             self.barsView.frame = CGRectMake(W - 12 - 18, (H - 16) / 2, 18, 16);
         } else if (lyric) {
-            CGFloat c = MAX(0,H - 12);
-            self.cover.frame = CGRectMake(6, 6, c, c);
+            CGFloat c = MIN(56, MAX(0, MIN(H - 12, W / 3)));
+            self.cover.frame = CGRectMake(6, (H - c) / 2, c, c);
             self.barsView.frame = CGRectMake(W - 16 - 18, (H - 16) / 2, 18, 16);
             CGFloat x = 6 + c + 10, w = MAX(0,W - x - 16 - 18 - 10);
             if (two) {
@@ -2000,8 +2016,60 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     }
     self.recordDot.layer.cornerRadius = self.recordDot.bounds.size.width / 2;
     [self placeTextForSize:size lyric:(lyric || hang) two:two band:(hang ? bandHeight - 2 : bandHeight)];
+    [self layoutLyricContextForSize:size fit:fit two:two band:bandHeight];
     self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
     [self.content layoutIfNeeded];
+}
+
+// Keep the title (if selected) above the lyric block. Allocate whole rows only;
+// prefer the next cue in a single free slot, and use spare slots at song boundaries.
+- (void)layoutLyricContextForSize:(CGSize)size fit:(CGSize)fit two:(BOOL)two band:(CGFloat)band {
+    IKLineView *current = two ? self.row2 : self.row1;
+    CGFloat top = self.coversCutout ? band + 3 : 4;
+    CGFloat bottom = MIN(size.height, fit.height) - 5;
+    CGFloat heading = two ? CGRectGetHeight(self.row1.frame) : 0;
+    CGFloat active = CGRectGetHeight(current.frame);
+    CGFloat pitch = ceil(current.font.lineHeight) + 3;
+    NSInteger slots = 0;
+    if (self.textKind == IKTextKindLyric && (self.state == IKStateLyric || self.state == IKStateLyricHang) &&
+        !current.hidden && current.bounds.size.width >= 36 && pitch > 3)
+        slots = MAX(0, MIN(8, floor((bottom - top - heading - active) / pitch)));
+    NSInteger after = MIN((NSInteger)self.lyricsAfter.count, (slots + 1) / 2);
+    NSInteger before = MIN((NSInteger)self.lyricsBefore.count, slots - after);
+    after = MIN((NSInteger)self.lyricsAfter.count, slots - before);
+    NSInteger count = before + after;
+    for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
+    if (!count) return;
+
+    CGFloat height = heading + active + count * pitch;
+    CGFloat offset = self.lyricAlignment == 3 ? self.lyricOffsetY : 0;
+    CGFloat y = top + MAX(0, MIN(bottom - top - height, (bottom - top - height) / 2 + offset));
+    CGRect row = current.frame;
+    if (two) {
+        CGRect title = self.row1.frame;
+        title.origin.y = y;
+        self.row1.frame = title;
+        y += heading;
+    }
+    row.origin.y = y + before * pitch;
+    current.frame = row;
+    if (!self.contextLabels) self.contextLabels = [NSMutableArray array];
+    for (NSInteger i = 0; i < count; ++i) {
+        if (i == (NSInteger)self.contextLabels.count) {
+            UILabel *label = [UILabel new];
+            label.lineBreakMode = NSLineBreakByTruncatingTail;
+            [self.content addSubview:label];
+            [self.contextLabels addObject:label];
+        }
+        UILabel *label = self.contextLabels[i];
+        label.hidden = NO;
+        label.font = [UIFont systemFontOfSize:current.font.pointSize weight:UIFontWeightRegular];
+        label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:0.68];
+        label.text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
+        CGFloat width = MIN(row.size.width, ceil(label.intrinsicContentSize.width));
+        CGFloat x = IKTextOrigin(row.size.width, width, current.alignment, current.anchor);
+        label.frame = CGRectMake(row.origin.x + x, y + i * pitch + (i >= before ? active : 0), width, pitch);
+    }
 }
 
 // 歌词态的文字位置。居中和自定义都以整个胶囊的中线（= 屏幕中线）为基准，
