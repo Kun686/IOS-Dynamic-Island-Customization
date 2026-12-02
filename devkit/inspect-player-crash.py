@@ -58,14 +58,27 @@ def inspect_report(path):
     if not address:
         return prefix + "缺少故障地址，无法定位文件。"
     matches = set()
+    # The report header identifies the executable's slice. dyld on the same
+    # stack can have a different architecture on arm64e-capable devices.
+    host_uuid = header.get("slice_uuid")
+    if isinstance(host_uuid, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", host_uuid, re.I):
+        host_uuid = host_uuid.lower()
+    else:
+        host_uuid = None
+    host_arches = set()
     for image in report.get("usedImages") or []:
         if not isinstance(image, dict):
             continue
+        if (host_uuid and isinstance(image.get("uuid"), str) and image["uuid"].lower() == host_uuid
+                and image.get("arch") in ("arm64", "arm64e")):
+            host_arches.add(image["arch"])
         base, size = image.get("base"), image.get("size")
         if type(base) is int and type(size) is int and base <= address < base + size:
             name = image_name(image.get("path")) or image_name(image.get("name"))
             if name:
                 matches.add(name)
+    if len(host_arches) == 1:
+        prefix += f"主程序架构为 {host_arches.pop()}。"
     # Apple's arrow marks the faulting VM region. Only accept an explicit file
     # on that same row and independently verify its half-open address range.
     region_info = report.get("vmRegionInfo") or report.get("vmregioninfo") or ""

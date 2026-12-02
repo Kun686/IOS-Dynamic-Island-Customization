@@ -761,6 +761,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CGRect _dropStart, _dropTarget;
     CFTimeInterval _dropLastTime;
     BOOL _dropMoving;
+    BOOL _dropClockLimited;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1634,7 +1635,13 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 #pragma mark 布局
 
 - (BOOL)reduceGlassMotion {
-    return UIAccessibilityIsReduceMotionEnabled() || NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical;
+    return UIAccessibilityIsReduceMotionEnabled() || self.glassSurface.thermalState >= NSProcessInfoThermalStateCritical;
+}
+
+- (void)setDropClockLimited:(BOOL)limited {
+    if (_dropClockLimited == limited) return;
+    _dropClockLimited = limited;
+    self.sizeLink.preferredFramesPerSecond = limited ? 30 : 0;
 }
 
 - (void)morphGlassToFrame:(CGRect)target {
@@ -1660,6 +1667,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     _dropStart = self.frame;
     _dropTarget = target;
     if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart)) [self finishGlassMorph];
+    else [self setDropClockLimited:self.glassSurface.thermalState == NSProcessInfoThermalStateSerious];
 }
 
 - (void)cancelGlassMorph {
@@ -1684,6 +1692,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         [self finishGlassMorph];
         return;
     }
+    [self setDropClockLimited:self.glassSurface.thermalState == NSProcessInfoThermalStateSerious];
     CGSize from = _dropStart.size, to = _dropTarget.size;
     CGFloat allowance = self.coversCutout ? 0 : 3;
     CGFloat minW = MAX(1, MIN(from.width, to.width) - allowance);
@@ -1724,13 +1733,11 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (CADisplayLink *)newShellDisplayLink {
-    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
-    if (self.liquidGlass && NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious)
-        link.preferredFramesPerSecond = 30;
-    return link;
+    return [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
 }
 
 - (void)beginFollowingShell {
+    [self setDropClockLimited:NO];
     _dropMoving = NO;
     self.glassSurface.surfaceStrain = 0;
     if (self.resizingShell) return;
@@ -1744,6 +1751,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)endFollowingShell {
+    _dropClockLimited = NO;
     _dropMoving = NO;
     self.glassSurface.surfaceStrain = 0;
     self.resizingShell = NO;

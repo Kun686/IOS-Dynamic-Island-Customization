@@ -94,10 +94,11 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
-    CAShapeLayer *_caustic;
+    CALayer *_caustic;
     CGSize _mapSize;
     CGFloat _opticalRadius;
     BOOL _staticMaterial;
+    NSString *_reportedReason;
 }
 
 // A directional reflection and a separate dark grazing edge. Both are
@@ -108,11 +109,19 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     light.endPoint = CGPointMake(1 - direction.x, 1 - direction.y);
     light.colors = @[(id)color.CGColor, (id)[color colorWithAlphaComponent:0].CGColor];
     light.locations = @[@0, @0.62];
-    CAShapeLayer *stroke = [CAShapeLayer layer];
-    stroke.fillColor = nil;
-    stroke.strokeColor = UIColor.blackColor.CGColor;
+    CALayer *stroke = [CALayer layer];
+    stroke.borderColor = UIColor.blackColor.CGColor;
     light.mask = stroke;
     return light;
+}
+
+// CALayer draws the border inside its bounds. Align its centre with the
+// original stroke, including the inner highlight which moves with the shell.
+static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CGFloat width, CGFloat depth) {
+    CGFloat inset = MAX(0, depth - width / 2);
+    stroke.frame = CGRectInset(bounds, inset, inset);
+    stroke.borderWidth = width;
+    stroke.cornerRadius = MAX(0, radius - inset);
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -143,10 +152,8 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         _edge.layer.cornerCurve = kCACornerCurveContinuous;
         _edge.layer.borderColor = UIColor.blackColor.CGColor;
         _edge.layer.borderWidth = 0.75;
-        _caustic = [CAShapeLayer layer];
-        _caustic.fillColor = nil;
-        _caustic.strokeColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
-        _caustic.actions = @{@"path":NSNull.null, @"lineWidth":NSNull.null};
+        _caustic = [CALayer layer];
+        _caustic.borderColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
         if (!staticMaterial) [_edge.layer addSublayer:_caustic];
         _highlight.maskView = _edge;
         [self addSubview:_highlight];
@@ -167,8 +174,10 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
 }
 
 - (void)reportMaterial:(NSString *)status {
-    if ([_materialStatus isEqual:status]) return;
+    BOOL sameReason = _reportedReason == _fallbackReason || [_reportedReason isEqual:_fallbackReason];
+    if ([_materialStatus isEqual:status] && sameReason) return;
     _materialStatus = [status copy];
+    _reportedReason = [_fallbackReason copy];
     [NSNotificationCenter.defaultCenter postNotificationName:IKGlassMaterialDidChange object:self];
 }
 
@@ -240,12 +249,14 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     if (!_rimBands.count) return;
     BOOL calibrated = _mapSize.width > 0 && _mapSize.height > 0;
     BOOL atOriginalSize = CGSizeEqualToSize(_mapSize, rect.size);
-    if (calibrated && (self.geometryTransition || (atOriginalSize && _opticalRadius == radius))) {
+    CGFloat sx = calibrated ? rect.size.width / _mapSize.width : 0;
+    CGFloat sy = calibrated ? rect.size.height / _mapSize.height : 0;
+    BOOL withinBandTolerance = sx >= 0.8 && sx <= 1.25 && sy >= 0.8 && sy <= 1.25;
+    if (calibrated && ((self.geometryTransition && withinBandTolerance) || (atOriginalSize && _opticalRadius == radius))) {
         // Carry the verified backdrop and its mask together. Reinstalling four
         // live filters for every intermediate size is expensive on iOS 16.
         CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-        CGAffineTransform stretch = CGAffineTransformMakeScale(rect.size.width / _mapSize.width,
-                                                                rect.size.height / _mapSize.height);
+        CGAffineTransform stretch = CGAffineTransformMakeScale(sx, sy);
         for (UIView *view in _rimBands) {
             if (!CGAffineTransformEqualToTransform(view.transform, stretch)) view.transform = stretch;
             if (!CGPointEqualToPoint(view.center, center)) view.center = center;
@@ -304,8 +315,10 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
 }
 
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
+    _thermalState = thermal;
     BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateCritical;
-    BOOL limited = live && thermal == NSProcessInfoThermalStateSerious;
+    UIVisualEffect *effect = live && !_native ? [self nativeEffect] : nil;
+    BOOL limited = live && !_native && !effect && thermal == NSProcessInfoThermalStateSerious;
     if (!live || limited != (_rimBands.count == 1)) {
         for (UIView *band in _rimBands) [band removeFromSuperview];
         _rimBands = nil;
@@ -325,7 +338,6 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         if (!_rimBands) [self installRimBandsForReason:@"thermalSerious" count:1];
     } else if (!_native && !_lens && !_rimBands) {
         _fallbackReason = nil;
-        UIVisualEffect *effect = [self nativeEffect];
         if (effect) {
             _native = [[UIVisualEffectView alloc] initWithEffect:effect];
             [self insertSubview:_native atIndex:0];
@@ -453,14 +465,11 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     CGFloat band = MIN(self.refractionWidth, shortSide / 4);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
     BOOL detailedRim = _lens || _rimBands.count == 4;
-    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim;
+    _caustic.hidden = _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim || shortSide <= 0;
     if (detailedRim && shortSide > 0) {
-        CGFloat depth = band * 0.38;
-        _caustic.lineWidth = MAX(0.5, band * 0.14);
-        _caustic.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, depth, depth)
-                                                  cornerRadius:MAX(0, radius - depth)].CGPath;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        IKLayoutRimStroke(_caustic, _edge.bounds, radius, MAX(0.5, band * 0.14), band * 0.38);
         // A narrow secondary reflection sits just inside the opposite edge.
         // Move both reflections with the aspect-ratio strain, keeping the centre clear.
         _rimGlint.startPoint = CGPointMake(0.18 + 0.14 * _surfaceStrain, 0);
@@ -471,20 +480,14 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         for (CAGradientLayer *light in @[_rimGlint, _rimShade, _lowerReflection]) {
             CGFloat width = light == _rimGlint ? MAX(0.5, band * 0.18) : MAX(0.75, band * 0.28);
             light.frame = rect;
-            CAShapeLayer *mask = (CAShapeLayer *)light.mask;
-            mask.frame = light.bounds;
             CGFloat inset = width / 2;
             if (light == _lowerReflection) {
                 width = MAX(0.5, band * 0.13);
                 inset = band * (0.34 + 0.08 * _surfaceStrain);
             }
-            mask.lineWidth = width;
-            mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(light.bounds, inset, inset)
-                                                    cornerRadius:MAX(0, radius - inset)].CGPath;
+            IKLayoutRimStroke(light.mask, light.bounds, radius, width, inset);
         }
         [CATransaction commit];
-    } else {
-        _caustic.path = nil;
     }
 }
 

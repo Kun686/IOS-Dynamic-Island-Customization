@@ -59,6 +59,15 @@ class PlayerCrashTests(unittest.TestCase):
         self.report["vmRegionInfo"] = "--->  mapped file  1000-2000 [ 4K]  /private/B"
         self.assertIn("冲突", self.read().stdout)
 
+    def test_host_arch_comes_from_executable_slice(self):
+        self.header["slice_uuid"] = "6bd50856-765c-4578-ad40-e1a0b4e2ec15"
+        self.report["usedImages"][0].update(arch="arm64e", uuid="other-image")
+        self.assertNotIn("主程序架构", self.read().stdout)
+        self.report["usedImages"].append({"arch": "arm64", "uuid": self.header["slice_uuid"].upper()})
+        output = self.read().stdout
+        self.assertIn("主程序架构为 arm64。", output)
+        self.assertNotIn(self.header["slice_uuid"], output)
+
     def test_rpath_is_a_loading_stage_and_not_a_file_identity(self):
         symbols = ["dyld3::MachOFile::isMachO", "dyld3::MachOFile::forEachRPath",
                    "dyld4::JustInTimeLoader::loadDependents", "dyld4::prepare"]

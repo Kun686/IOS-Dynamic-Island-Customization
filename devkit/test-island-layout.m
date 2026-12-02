@@ -11,6 +11,7 @@
 
 // The fixture delivers explicit frame timestamps without a window server.
 @interface IKManualFrameClock : NSObject
+@property (nonatomic) NSInteger preferredFramesPerSecond;
 @end
 @implementation IKManualFrameClock
 - (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {}
@@ -83,6 +84,16 @@ static void verifyRimBands(void) {
     [unadvertised layoutIfNeeded];
     check([unadvertised.materialStatus isEqual:@"rimResample"] && [unadvertised.fallbackReason isEqual:@"mapKeysMissing"],
           "empty filter metadata selects the configured rim path and preserves its reason");
+    __block NSUInteger reasonChanges = 0;
+    id token = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:unadvertised
+            queue:nil usingBlock:^(NSNotification *note) { reasonChanges++; }];
+    [unadvertised setValue:@"mapInputs" forKey:@"fallbackReason"];
+    unadvertised.refractionWidth = 4;
+    [unadvertised layoutIfNeeded];
+    unadvertised.refractionWidth = 5;
+    [unadvertised layoutIfNeeded];
+    check(reasonChanges == 1, "a changed reason on the same material is reported once");
+    [NSNotificationCenter.defaultCenter removeObserver:token];
     IKLegacyGlass *ignored = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [ignored updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [[ignored valueForKey:@"lens"] removeFromSuperview];
@@ -164,24 +175,41 @@ static void verifyRimBands(void) {
     check(bands.count == 4 && [surface.materialStatus isEqual:@"rimResample"] &&
           [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores all four bands at the current size");
     CAShapeLayer *outerMask = (CAShapeLayer *)bands.firstObject.layer.mask;
-    CGPathRef originalPath = CGPathRetain(outerMask.path);
-    double originalScale = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    surface.bounds = CGRectMake(0, 0, 84, 34);
+    surface.refractionWidth = 6;
+    [surface layoutIfNeeded];
     surface.geometryTransition = YES;
-    for (NSUInteger i = 1; i <= 48; i++) {
-        surface.bounds = CGRectMake(0, 0, 320 - 3 * i, 90 - i);
+    CGPathRef previousPath = CGPathRetain(outerMask.path);
+    NSUInteger recalibrations = 0;
+    for (NSUInteger i = 1; i <= 96; i++) {
+        // Expand to the user's 360 pt lyric capsule, then reverse while still in motion.
+        CGFloat t = (i <= 48 ? i : 96 - i) / 48.0;
+        surface.bounds = CGRectMake(0, 0, 84 + 276 * t, 34 + 61 * t);
+        surface.surfaceStrain = 2 * t - 1;
         [surface layoutIfNeeded];
-        CGRect rim = bands.firstObject.frame;
-        check(near(CGRectGetMinX(rim), 0, 0.001) && near(CGRectGetMinY(rim), 0, 0.001) &&
-              near(rim.size.width, surface.bounds.size.width, 0.001) && near(rim.size.height, surface.bounds.size.height, 0.001) &&
-              outerMask.path == originalPath && [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] == originalScale,
-              "moving rim follows the capsule using its existing mask and filter parameters");
+        if (previousPath != outerMask.path) {
+            CGPathRelease(previousPath);
+            previousPath = CGPathRetain(outerMask.path);
+            recalibrations++;
+        }
+        UIView *outer = bands.firstObject;
+        check(outer.transform.a >= 0.8 && outer.transform.a <= 1.25 &&
+              outer.transform.d >= 0.8 && outer.transform.d <= 1.25 &&
+              near(outer.frame.size.width, surface.bounds.size.width, 0.001) &&
+              near(outer.frame.size.height, surface.bounds.size.height, 0.001),
+              "rim width stays bounded on the full 84 to 360 pt round trip");
     }
+    check(recalibrations > 0 && recalibrations < 24, "most changing frames reuse the rim masks");
+    CALayer *caustic = [surface valueForKey:@"caustic"];
+    check(![caustic isKindOfClass:CAShapeLayer.class] && caustic.borderWidth > 0 && !caustic.hidden &&
+          ![lower.mask isKindOfClass:CAShapeLayer.class] && lower.mask.borderWidth > 0 &&
+          CGRectContainsRect(lower.bounds, lower.mask.frame), "reusable rounded borders draw the moving reflections");
+    printf("Rim recalibrations on 96 moving frames: %lu\n", (unsigned long)recalibrations);
+    CGPathRelease(previousPath);
     surface.geometryTransition = NO;
     [surface layoutIfNeeded];
-    check(CGAffineTransformIsIdentity(bands.firstObject.transform) && outerMask.path != originalPath &&
-          [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > originalScale,
-          "settling recalibrates the four bands for the final geometry");
-    CGPathRelease(originalPath);
+    check(CGAffineTransformIsIdentity(bands.firstObject.transform) &&
+          CGRectEqualToRect(bands.firstObject.bounds, surface.bounds), "settled rim has exact geometry");
     [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
     check(![surface valueForKey:@"rimBands"] && !bands.firstObject.superview, "solid mode releases all backdrop bands");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -262,6 +290,23 @@ static void verifyDroplet(void) {
         check(CGRectEqualToRect(drop.frame, compact) && !drop.glassSurface && ![drop valueForKey:@"sizeLink"],
               "theme change ends the morph without leaving a clock");
     }
+    IKMotionFixture *warm = [[IKMotionFixture alloc] initWithFrame:compact];
+    warm.liquidGlass = YES;
+    [warm morphGlassToFrame:lyric];
+    CFTimeInterval tick = [[warm valueForKey:@"dropLastTime"] doubleValue];
+    IKManualFrameClock *clock = [warm valueForKey:@"sizeLink"];
+    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    check(clock && clock.preferredFramesPerSecond == 30, "an active water drop drops to 30 Hz when serious");
+    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    check(clock.preferredFramesPerSecond == 0 && clock == [warm valueForKey:@"sizeLink"], "cooldown restores the same clock");
+    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    [warm beginFollowingShell];
+    check(clock.preferredFramesPerSecond == 0 && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover restores default pacing");
+    [warm endFollowingShell];
+
     IKMotionFixture *unclocked = [[IKMotionFixture alloc] initWithFrame:compact];
     unclocked.noClock = YES;
     unclocked.liquidGlass = YES;
@@ -1114,7 +1159,19 @@ int main(void) { @autoreleasepool {
     BOOL native = [glass nativeEffect] != nil;
     check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "select the system material when available");
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
-    if (native) check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class], "install the native clear effect view");
+    if (native) {
+        UIVisualEffectView *original = [glass valueForKey:@"native"];
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+        [glass layoutIfNeeded];
+        check(original && original == [glass valueForKey:@"native"] && [glass.materialStatus isEqual:@"nativeClear"],
+              "keep the installed native material at serious temperature");
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+        [glass layoutIfNeeded];
+        check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class] &&
+              ![glass valueForKey:@"rimBands"], "recover directly into native glass while still serious");
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    }
     verifyRimBands();
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
