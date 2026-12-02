@@ -88,4 +88,8 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 - (BOOL)lookupBundle:(NSString *)bundleID title:(NSString *)title artist:(NSString *)artist
       artistReliable:(BOOL)artistReliable duration:(double)duration evidence:(NSArray<NSString *> *)evidence
           completion:(void (^)(IKNetLyricsResult *result))completion;
+// Cancel the returned progress to suppress follow-up requests and completion. A sent request may finish.
+- (NSProgress *)startLookupForBundle:(NSString *)bundleID title:(NSString *)title artist:(NSString *)artist
+      artistReliable:(BOOL)artistReliable duration:(double)duration evidence:(NSArray<NSString *> *)evidence
+          completion:(void (^)(IKNetLyricsResult *result))completion;
 @end

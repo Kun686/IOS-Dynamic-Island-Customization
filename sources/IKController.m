@@ -104,13 +104,8 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 // 录屏时点一下岛：在这个时刻之前把位置让给系统岛，好让用户点系统自己的录屏指示去停止录屏
 @property (nonatomic) CFAbsoluteTime yieldUntil;
 @property (nonatomic) CFAbsoluteTime pauseGraceUntil;   // 暂停后再显示几秒
-@property (nonatomic) CFAbsoluteTime pausedAt;          // 暂停的时刻，没在暂停时为 0。暂停期间歌词的进度不往前走
 @property (nonatomic) BOOL wasPlaying;
 
-@property (nonatomic, copy) NSString *lastSession;
-@property (nonatomic, copy) NSString *lastLyric;
-@property (nonatomic) CFAbsoluteTime lyricChangedAt;
-@property (nonatomic) double lyricInterval;             // 最近几句的平均间隔，用来估计填色时长
 @property (nonatomic, strong) NSTimer *lyricTimer;
 @property (nonatomic, strong) UIImage *colorSourceImage; // 已经取过主色的封面
 @property (nonatomic, strong) UIColor *artworkColor;
@@ -237,36 +232,14 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (self.wasPlaying && !m.isPlaying) {
-        self.pausedAt = now;
         self.pauseGraceUntil = now + 8;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self update];
         });
-    } else if (m.isPlaying && self.pausedAt > 0) {
-        // 继续播放：把当前这句歌词的起点顺延暂停的时长，填色和滚动从停下的地方接着走
-        self.lyricChangedAt += now - self.pausedAt;
-        self.pausedAt = 0;
     }
     self.wasPlaying = m.isPlaying;
 
-    [self trackLyricFields];
     [self update];
-}
-
-- (void)trackLyricFields {
-    IKMusicCenter *music = [IKMusicCenter shared];
-    NSString *session = music.recording[@"playSession"];
-    NSString *line = music.reportedLyric;
-    BOOL newTrack = ![(session ?: @"") isEqual:(self.lastSession ?: @"")];
-    if (!newTrack && [(line ?: @"") isEqual:(self.lastLyric ?: @"")]) return;
-    CFAbsoluteTime now = self.pausedAt > 0 ? self.pausedAt : CFAbsoluteTimeGetCurrent();
-    double gap = now - self.lyricChangedAt;
-    if (newTrack) self.lyricInterval = 0;
-    else if (self.lastLyric.length && line.length && gap > 0.5 && gap < 15)
-        self.lyricInterval = self.lyricInterval > 0 ? self.lyricInterval * 0.6 + gap * 0.4 : gap;
-    self.lyricChangedAt = now;
-    self.lastSession = session;
-    self.lastLyric = line;
 }
 
 - (void)refreshLyricText {
@@ -295,11 +268,8 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
         [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
     }
-    // 系统只给“当前这一句”，没有下一句，也没有每句的时长，所以填色时长按最近几句的间隔估计
-    double dur = self.lyricInterval > 0 ? MAX(1.5, MIN(self.lyricInterval, 8)) : 4;
-    CFAbsoluteTime ref = (!m.isPlaying && self.pausedAt > 0) ? self.pausedAt : CFAbsoluteTimeGetCurrent();
-    double elapsed = MAX(0, ref - self.lyricChangedAt);
-    [self.island setLyric:lyric title:(song ?: @"") lineDuration:dur elapsed:elapsed playing:m.isPlaying];
+    // A reported current line has no duration or word boundaries.
+    [self.island setLyric:lyric title:(song ?: @"") lineDuration:0 elapsed:0 playing:m.isPlaying];
 }
 
 // 从封面里取一个醒目的主色，用于歌词和进度环
@@ -348,7 +318,6 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 - (void)tick {
     IKMusicCenter *m = [IKMusicCenter shared];
     [m advanceLyricsBridge];
-    [self trackLyricFields];
     if ((self.island.state == IKStateLyric || self.island.state == IKStateLyricHang) && !self.demoActive) [self refreshLyricText];
     if (m.duration > 0) self.island.progress = [m currentElapsed] / m.duration;
     [self recordPlaybackView];
@@ -843,37 +812,52 @@ static const CGFloat IKFitMargin = 4.5;
 
 #pragma mark 过渡动画
 
+- (NSValue *)capsuleAdjustmentForState:(IKState)state {
+    NSDictionary *layouts = IKPrefs.shared.capsuleLayouts;
+    switch (state) {
+        case IKStateLyric: return layouts[@"lyric"];
+        case IKStateLyricHang: return layouts[@"hang"];
+        case IKStateMusicCompact: return layouts[@"compact"];
+        case IKStateNotif: return layouts[@"notification"];
+        default: return nil;
+    }
+}
+
+// Resize first, then translate. At the minimum, restore space on the edge(s) that
+// moved inward, so dragging one edge cannot push the opposite edge past its anchor.
+typedef struct { CGFloat origin, length; } IKLayoutSpan;
+static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, CGFloat far,
+                                 CGFloat move, CGFloat minimum, CGFloat limit) {
+    CGFloat start = MAX(0, origin - near);
+    CGFloat end = MIN(limit, origin + length + far);
+    CGFloat size = MIN(limit, MAX(minimum, end - start));
+    CGFloat shortfall = size - (end - start);
+    if (shortfall > 0) {
+        CGFloat inward = MAX(0, -near) + MAX(0, -far);
+        start -= shortfall * (inward > 0 ? MAX(0, -near) / inward : 0.5);
+    }
+    return (IKLayoutSpan){MIN(limit - size, MAX(0, start + move)), size};
+}
+
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn {
     CGRect base = [self automaticFrameForState:state musicOn:musicOn];
-    NSString *key;
-    switch (state) {
-        case IKStateLyric: key = @"lyric"; break;
-        case IKStateLyricHang: key = @"hang"; break;
-        case IKStateMusicCompact: key = @"compact"; break;
-        case IKStateNotif: key = @"notification"; break;
-        default: return base;
-    }
-    IKPrefs *prefs = IKPrefs.shared;
-    NSValue *value = prefs.capsuleLayouts[key];
+    NSValue *value = [self capsuleAdjustmentForState:state];
     if (!value) return base;
-    CGRect delta = value.CGRectValue;
-    if (CGPointEqualToPoint(delta.origin, CGPointZero) && CGSizeEqualToSize(delta.size, CGSizeZero)) return base;
+    IKCapsuleAdjustment adjustment;
+    [value getValue:&adjustment size:sizeof(adjustment)];
+    IKPrefs *prefs = IKPrefs.shared;
     CGFloat sw = [self screenWidth], sh = CGRectGetHeight(self.container.bounds);
     if (sw <= 0 || sh <= 0) return base;
     CGFloat minWidth = state == IKStateNotif ? 200 : state == IKStateMusicCompact ? 64 : 120;
     CGFloat minHeight = state == IKStateNotif || (state == IKStateLyric && prefs.lyricLines >= 2) ? 44 : 28;
-    CGFloat w = MIN(sw, MAX(minWidth, base.size.width + delta.size.width));
-    CGFloat x = MIN(sw - w, MAX(0, CGRectGetMidX(base) + delta.origin.x - w / 2));
-    CGFloat h = MIN(sh, MAX(minHeight, base.size.height + delta.size.height));
-    CGFloat y = MIN(sh - h, MAX(0, base.origin.y + delta.origin.y));
+    IKLayoutSpan horizontal = IKAdjustSpan(base.origin.x, base.size.width, adjustment.left, adjustment.right,
+                                           adjustment.x, minWidth, sw);
+    IKLayoutSpan vertical = IKAdjustSpan(base.origin.y, base.size.height, adjustment.top, adjustment.bottom,
+                                         adjustment.y, minHeight, sh);
+    CGFloat x = horizontal.origin, w = horizontal.length, y = vertical.origin, h = vertical.length;
+    CGFloat cx = x + w / 2;
     CGRect cutout = [self cutoutRect];
     if (prefs.placement != 0 && CGRectIntersectsRect(CGRectMake(x, y, w, h), cutout)) {
-        // The cover and waveform need room on both sides of the physical opening.
-        CGFloat side = [self fitsSystemIslandForState:state] ? 24 : 32;
-        w = MIN(sw, MAX(w, cutout.size.width + 2 * side));
-        CGFloat left = MAX(0, CGRectGetMaxX(cutout) + side - w);
-        CGFloat right = MIN(sw - w, CGRectGetMinX(cutout) - side);
-        x = left <= right ? MIN(right, MAX(left, CGRectGetMidX(base) + delta.origin.x - w / 2)) : (sw - w) / 2;
         CGFloat below = CGRectGetMaxY(cutout);
         CGFloat rows = 0;
         if (state == IKStateLyricHang) {
@@ -883,6 +867,11 @@ static const CGFloat IKFitMargin = 4.5;
             rows = (state == IKStateNotif || prefs.lyricLines >= 2) ? 51 : 33;
         }
         h = MIN(sh - y, MAX(h, below - y + rows));
+        CGFloat cover = MIN(sw, MAX(cutout.size.width + 64, [self coverWidthNeededForHeight:h]));
+        w = MAX(w, cover);
+        CGFloat left = MAX(0, (sw + cover) / 2 - w);
+        CGFloat right = MIN(sw - w, (sw - cover) / 2);
+        x = MIN(right, MAX(left, cx - w / 2));
     }
     return CGRectMake(x, y, w, h);
 }
@@ -1264,7 +1253,7 @@ static NSInteger IKStateKind(IKState state) {
     // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
     BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
     self.island.coversCutout = (p.placement != 0) && !hanging && CGRectIntersectsRect(frame, cutoutForText);
-    self.island.fitInset = fitted && self.island.coversCutout ? IKFitMargin : 0;
+    self.island.fitInset = fitted && ![self capsuleAdjustmentForState:target] && self.island.coversCutout ? IKFitMargin : 0;
     if (self.island.liquidGlass && !p.liquidGlass) [IKPrefs log:@"glass material=classic"];
     self.island.liquidGlass = p.liquidGlass;
     self.island.glassSurface.tintPercent = p.glassTintPercent;

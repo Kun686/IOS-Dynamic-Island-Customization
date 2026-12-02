@@ -350,6 +350,8 @@ struct NotifyView: View {
                 Text("选中的应用来通知时由灵动岛弹出。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
 
+            CapsuleLayoutSection(styles: [.notification])
+
             Section {
                 Picker("停留时长", selection: $store.s.notifDuration) {
                     Text("3 秒").tag(3.0)
@@ -894,12 +896,13 @@ struct LyricView: View {
                 Text(styleNote + "\n播放时点按岛，按“歌词态 → 悬挂歌词 → 紧凑态”循环切换；长按反向循环。")
             }
 
+            CapsuleLayoutSection(styles: [.lyric, .hang, .compact])
+            networkSection
             layoutSection
             effectSection
             colorSection
             sourceSection
             fileSection
-            networkSection
         }
         .navigationTitle("歌词")
         .navigationBarTitleDisplayMode(.inline)
@@ -1086,16 +1089,16 @@ struct LyricView: View {
     // 联网匹配：可选，默认关
     private var networkSection: some View {
         Section {
-            Toggle("联网匹配逐句歌词", isOn: $store.s.netLyrics)
+            Toggle("缺少本机歌词时联网补全", isOn: $store.s.netLyrics)
                 .onChange(of: store.s.netLyrics) { on in
                     // 悬浮窗收到开关后马上处理当前这首；联网结果一般几秒内回来，再刷新一次数据来源
                     refreshSource()
                     if on { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { refreshSource() } }
                 }
         } header: {
-            Text("联网匹配（可选）")
+            Text("歌词联动来源")
         } footer: {
-            Text("默认关闭，不需要可以一直关着。关闭时只用播放器自己的数据：QQ 音乐 / 网易云插件送来的时间轴，或播放器上报的当前句。打开后会把歌名和歌手发给 QQ 音乐 / 网易云的歌词接口取歌词；匹配不到时仍显示播放器上报的当前句。")
+            Text("默认只用本机。优先使用为当前录音绑定的歌词或播放器时间轴，也可跟随系统播放信息上报的当前句。开启补全后，缺少本机歌词时才用歌名和歌手查询 QQ 音乐或网易云。")
         }
     }
 }
@@ -1132,8 +1135,21 @@ struct CoverView: View {
 
 @available(iOS 16.0, *)
 private struct CapsuleLayoutSection: View {
+    var styles = CapsuleStyle.allCases
+
+    var body: some View {
+        Section("胶囊位置与大小") {
+            ForEach(styles, id: \.self) { style in
+                NavigationLink(style.title) { CapsuleLayoutEditor(style: style) }
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
-    @State private var style: CapsuleStyle = .lyric
+    let style: CapsuleStyle
 
     private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
         let key = style.rawValue
@@ -1145,20 +1161,29 @@ private struct CapsuleLayoutSection: View {
     }
 
     var body: some View {
-        Section {
-            Picker("调整样式", selection: $style) {
-                ForEach(CapsuleStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+        Form {
+            Section {
+                edge("上边", \.top)
+                edge("下边", \.bottom)
+                edge("左边", \.left)
+                edge("右边", \.right)
+            } header: {
+                Text("四边范围")
+            } footer: {
+                Text("正值将该边向外扩，负值向内收。到达屏幕边缘、内容最小尺寸或覆盖模式的系统岛边界时会停住。")
             }
-            SliderRow(title: "水平偏移", value: adjustment(\.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
-            SliderRow(title: "垂直偏移", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
-            SliderRow(title: "宽度增减", value: adjustment(\.width), range: -160...160, step: 1, format: "%.0f", unit: " pt")
-            SliderRow(title: "高度增减", value: adjustment(\.height), range: -80...80, step: 1, format: "%.0f", unit: " pt")
-            Button("还原此样式") { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
-        } header: {
-            Text("胶囊位置与大小")
-        } footer: {
-            Text("相对自动布局调整。正值向右、向下或增大。应用通知调节竖屏胶囊，实际范围受屏幕边缘和开孔下方的文字空间限制。")
+            Section("整体位置") {
+                SliderRow(title: "左右移动", value: adjustment(\.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+                SliderRow(title: "上下移动", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+            }
+            Button("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
         }
+        .navigationTitle(style.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func edge(_ title: String, _ field: WritableKeyPath<CapsuleAdjustment, Double>) -> some View {
+        SliderRow(title: title, value: adjustment(field), range: -80...80, step: 1, format: "%.1f", unit: " pt")
     }
 }
 
@@ -1531,10 +1556,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "四种胶囊样式可独立调节位置和大小，折射边带可调至 20 pt",
-        "修正玻璃岛边缘点按和播放截图的黑色遮盖，固定首页标题位置",
+        "歌词、悬挂歌词、紧凑、应用通知均可单独调节四边范围和整体位置",
+        "优先跟随本机当前句和本地时间轴，联网补全需在歌词页开启",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.33", "修正玻璃岛点按和播放截图，折射边带可调至 20 pt"),
         ("0.7.32", "按温控调节过渡帧率，水滴形变时复用遮罩"),
         ("0.7.31", "折射避开原生岛，播放诊断可查看胶囊切换的回调频率"),
         ("0.7.30", "限制大幅切换时的折射边带拉伸，温控变化时保留原生玻璃"),

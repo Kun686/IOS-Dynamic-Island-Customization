@@ -176,12 +176,20 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
             return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() &&
                    isfinite(v.doubleValue) ? clamp(v.doubleValue, -limit, limit) : 0;
         };
-        CGRect adjustment = CGRectMake(delta(@"x", 120), delta(@"y", 120), delta(@"width", 160), delta(@"height", 80));
-        adjustments[key] = [NSValue valueWithCGRect:adjustment];
+        BOOL edges = values[@"left"] || values[@"right"] || values[@"top"] || values[@"bottom"];
+        CGFloat x = delta(@"x", 120), y = delta(@"y", 120);
+        CGFloat left = edges ? delta(@"left", 80) : delta(@"width", 160) / 2;
+        CGFloat right = edges ? delta(@"right", 80) : left;
+        CGFloat top = edges ? delta(@"top", 80) : 0;
+        CGFloat bottom = delta(edges ? @"bottom" : @"height", 80);
+        if (left || right || top || bottom || x || y) {
+            IKCapsuleAdjustment adjustment = {top, left, bottom, right, x, y};
+            adjustments[key] = [NSValue valueWithBytes:&adjustment objCType:@encode(IKCapsuleAdjustment)];
+        }
     }
     self.capsuleLayouts = adjustments;
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
-    self.netLyrics      = b(@"netLyrics", NO);
+    self.netLyrics      = b(@"networkFallbackWhenMissing", NO);
     self.wechatLinkedAvatar = b(@"wechatLinkedAvatar", NO);
     self.douyinAvatarHost = [d[@"douyinAvatarHost"] isKindOfClass:NSString.class] ? d[@"douyinAvatarHost"] : @"";
     self.wechatAutoAvatar = b(@"wechatAutoAvatar", YES);

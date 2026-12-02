@@ -13,7 +13,7 @@ enum CapsuleStyle: String, CaseIterable {
 }
 
 struct CapsuleAdjustment {
-    var x: Double, y: Double, width: Double, height: Double
+    var x: Double, y: Double, left: Double, right: Double, top: Double, bottom: Double
 
     init(_ values: [String: Any] = [:]) {
         func read(_ key: String, limit: Double) -> Double {
@@ -24,10 +24,15 @@ struct CapsuleAdjustment {
         }
         x = read("x", limit: 120)
         y = read("y", limit: 120)
-        width = read("width", limit: 160)
-        height = read("height", limit: 80)
+        let hasEdges = ["left", "right", "top", "bottom"].contains { values[$0] != nil }
+        left = hasEdges ? read("left", limit: 80) : read("width", limit: 160) / 2
+        right = hasEdges ? read("right", limit: 80) : left
+        top = hasEdges ? read("top", limit: 80) : 0
+        bottom = read(hasEdges ? "bottom" : "height", limit: 80)
     }
-    var dict: [String: Double] { ["x": x, "y": y, "width": width, "height": height] }
+    var dict: [String: Double] {
+        ["x": x, "y": y, "left": left, "right": right, "top": top, "bottom": bottom]
+    }
 }
 
 // 与插件共用的配置文件。键名要和 Tweak/IKPrefs.m 保持一致
@@ -70,7 +75,6 @@ struct Settings {
     var capsuleLayouts: [String: CapsuleAdjustment] = [:]
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
-    var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
     var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
     var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
     var wechatLinkedAvatar = false
@@ -126,8 +130,7 @@ struct Settings {
             }
         }
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
-        netLyrics = d["netLyrics"] as? Bool ?? netLyrics
-        netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
+        netLyrics = d["networkFallbackWhenMissing"] as? Bool ?? netLyrics
         wechatLinkedAvatar = d["wechatLinkedAvatar"] as? Bool ?? false
         douyinAvatarHost = d["douyinAvatarHost"] as? String ?? ""
         wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
@@ -178,9 +181,9 @@ struct Settings {
             "coverExtraWidth": coverExtraWidth, "coverExtraHeight": coverExtraHeight,
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
-            "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "netLyrics": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "networkFallbackWhenMissing": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
             "wechatLinkedAvatar": wechatLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
-            "netLyricsDefaultOffApplied": netLyricsDefaultOffApplied, "wechatAutoAvatar": wechatAutoAvatar,
+            "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
             "glassTintPercent": glassTintPercent, "landscapeGlassTintPercent": landscapeGlassTintPercent,
@@ -254,14 +257,6 @@ final class Store: ObservableObject {
         // 上次如果在校准时被杀掉，描边不能一直留在屏幕上
         if s.calibrateUntil != 0 {
             s.calibrateUntil = 0
-            save()
-        }
-        // 0.6.8：联网匹配逐句歌词改成默认关。旧版本每次保存都会把当时的默认值 true 写进配置文件，
-        // 悬浮进程读到的还是 true，光改默认值对升级上来的用户不起作用。所以升级后第一次打开时关一次并记下来；
-        // 之后用户自己在歌词页打开，就一直保持打开
-        if !s.netLyricsDefaultOffApplied {
-            s.netLyrics = false
-            s.netLyricsDefaultOffApplied = true
             save()
         }
         // Store 和 App 同寿命，不需要注销

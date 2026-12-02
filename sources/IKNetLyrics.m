@@ -558,6 +558,7 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 @end
 
 @interface IKNetLookup : NSObject
+@property (nonatomic, strong) NSProgress *progress;
 @property (nonatomic, copy) IKNetTransport transport;
 @property (nonatomic, copy) NSArray<NSString *> *providers;
 @property (nonatomic, copy) NSString *title, *artist;
@@ -589,6 +590,7 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 }
 
 - (void)nextProvider {
+    if (self.progress.cancelled) return;
     if (self.providerIndex >= self.providers.count) { [self finish]; return; }
     NSString *query = self.title;
     if (self.artistReliable && self.artist.length) query = [NSString stringWithFormat:@"%@ %@", self.title, self.artist];
@@ -605,6 +607,7 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 }
 
 - (void)searched:(NSData *)data status:(NSInteger)status error:(NSError *)error {
+    if (self.progress.cancelled) return;
     if (error || status != 200) {
         [self record:@"error" reason:error ? @"network" : @"http" candidate:nil lines:0];
         [self advance];
@@ -619,6 +622,7 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 }
 
 - (void)fetchLyric {
+    if (self.progress.cancelled) return;
     NSDictionary *candidate = self.ranked[self.candidateIndex];
     NSURLRequest *request = IKNetLyricRequest(self.provider, candidate[@"id"]);
     if (!request) { [self record:@"error" reason:@"bad-request" candidate:candidate lines:0]; [self advance]; return; }
@@ -628,6 +632,7 @@ BOOL IKNetLinesContainEvidence(NSArray<NSDictionary *> *lines, NSArray<NSString 
 }
 
 - (void)fetched:(NSData *)data status:(NSInteger)status error:(NSError *)error candidate:(NSDictionary *)candidate {
+    if (self.progress.cancelled) return;
     if (error || status != 200) {
         [self record:@"error" reason:error ? @"network" : @"http" candidate:candidate lines:0];
         [self advance];
@@ -704,16 +709,25 @@ static NSString *IKNetFailureKey(NSString *bundleID, NSString *title, NSString *
 - (BOOL)lookupBundle:(NSString *)bundleID title:(NSString *)title artist:(NSString *)artist
       artistReliable:(BOOL)artistReliable duration:(double)duration evidence:(NSArray<NSString *> *)evidence
           completion:(void (^)(IKNetLyricsResult *result))completion {
-    if (!IKNetNormalize(title).length || !completion) return NO;
+    return [self startLookupForBundle:bundleID title:title artist:artist artistReliable:artistReliable
+                             duration:duration evidence:evidence completion:completion] != nil;
+}
+
+- (NSProgress *)startLookupForBundle:(NSString *)bundleID title:(NSString *)title artist:(NSString *)artist
+      artistReliable:(BOOL)artistReliable duration:(double)duration evidence:(NSArray<NSString *> *)evidence
+          completion:(void (^)(IKNetLyricsResult *result))completion {
+    if (!IKNetNormalize(title).length || !completion) return nil;
     BOOL reliable = artistReliable && IKNetNormalize(artist).length > 0;
     NSString *key = IKNetFailureKey(bundleID, title, reliable ? artist : @"", duration);
     double (^clock)(void) = self.clock ?: ^double { return NSProcessInfo.processInfo.systemUptime; };
     @synchronized (self) {
         NSDictionary *failure = _failures[key];
         // 失败过一次：retryAfter 之后放行一次；再失败就到本次运行结束都不再查
-        if (failure && ([failure[@"count"] integerValue] >= 2 || clock() - [failure[@"at"] doubleValue] < self.retryAfter)) return NO;
+        if (failure && ([failure[@"count"] integerValue] >= 2 || clock() - [failure[@"at"] doubleValue] < self.retryAfter)) return nil;
     }
     IKNetLookup *lookup = [IKNetLookup new];
+    NSProgress *progress = [NSProgress discreteProgressWithTotalUnitCount:1];
+    lookup.progress = progress;
     lookup.transport = self.transport ?: IKNetDefaultTransport();
     lookup.providers = IKNetProviderOrder(bundleID);
     lookup.title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -725,6 +739,8 @@ static NSString *IKNetFailureKey(NSString *bundleID, NSString *title, NSString *
     lookup.result = [IKNetLyricsResult new];
     lookup.result.durationDelta = -1;
     lookup.done = ^(IKNetLyricsResult *result) {
+        if (progress.cancelled) return;
+        progress.completedUnitCount = 1;
         @synchronized (self) {
             if ([result.status isEqual:@"hit"]) [self->_failures removeObjectForKey:key];
             else {
@@ -735,6 +751,6 @@ static NSString *IKNetFailureKey(NSString *bundleID, NSString *title, NSString *
         completion(result);
     };
     [lookup nextProvider];
-    return YES;
+    return progress;
 }
 @end

@@ -26,6 +26,14 @@ static void check(BOOL ok, const char *message) {
     checks++;
 }
 
+static void installSystemFrames(NSArray<NSValue *> *frames) {
+    [HarnessHUD setSystemFrames:frames];
+    double deadline = CACurrentMediaTime() + 1;
+    while (![IKSystemIslandMonitor.shared.frames isEqual:frames] && CACurrentMediaTime() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check([IKSystemIslandMonitor.shared.frames isEqual:frames], "system island monitor received fixture coordinates");
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
     fixtureDirectory = [NSString stringWithUTF8String:argv[1]];
@@ -142,7 +150,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     }
     [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender" message:@"Message" avatar:portrait];
     check(![[island valueForKey:@"dropMoving"] boolValue], "notification preempts an active music morph");
-    [HarnessHUD setSystemFrames:@[]];
+    installSystemFrames(@[]);
     check([@{@"liquidGlass":@YES, @"placement":@1, @"cutoutWidth":@132, @"cutoutHeight":@38,
              @"coverOffsetY":@2, @"coverExtraWidth":@80} writeToFile:IKPrefsPath atomically:YES], "configure a calibrated cutout");
     [prefs reload];
@@ -154,6 +162,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSDictionary *layouts = @{@"lyric":@{@"x":@7, @"y":@60, @"width":@(-24), @"height":@19},
                               @"hang":@{@"x":@(-4), @"height":@5}, @"compact":@{@"y":@12},
                               @"notification":@{@"x":@(-3), @"width":@30}};
+    installSystemFrames(@[[NSValue valueWithCGRect:calibrated]]);
     for (NSNumber *placement in @[@0, @1]) {
         NSMutableDictionary *settings = [@{@"liquidGlass":@YES, @"placement":placement} mutableCopy];
         [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
@@ -167,11 +176,47 @@ int main(int argc, char **argv) { @autoreleasepool {
         CGFloat dw[] = {-24, 0, 0, 30, 0}, dh[] = {19, 5, 0, 0, 0};
         for (NSUInteger i = 0; i < states.count; i++) {
             CGRect base = [bases[i] CGRectValue], f = [controller frameForState:[states[i] integerValue] musicOn:YES];
-            check(CGRectGetMidX(f) == CGRectGetMidX(base) + dx[i] && f.origin.y == base.origin.y + dy[i] &&
-                  f.size.width == base.size.width + dw[i] && f.size.height == base.size.height + dh[i],
-                  "each portrait style applies its own size and position in both placements");
+            CGRect expected = CGRectMake(CGRectGetMidX(base) + dx[i] - (base.size.width + dw[i]) / 2,
+                                         base.origin.y + dy[i], base.size.width + dw[i], base.size.height + dh[i]);
+            BOOL matches = fabs(f.origin.x - expected.origin.x) < 0.001 && fabs(f.origin.y - expected.origin.y) < 0.001 &&
+                           fabs(f.size.width - expected.size.width) < 0.001 && fabs(f.size.height - expected.size.height) < 0.001;
+            if (!matches) NSLog(@"placement %@ state %@ expected %@ received %@", placement, states[i],
+                                NSStringFromCGRect(expected), NSStringFromCGRect(f));
+            check(matches, "each portrait style applies its own size and position in both placements");
         }
     }
+    NSArray *keys = @[@"lyric", @"hang", @"compact", @"notification"];
+    NSArray *states = @[@(IKStateLyric), @(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateNotif)];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSMutableDictionary *settings = [@{@"placement":@0} mutableCopy];
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        CGRect base = [controller frameForState:[states[i] integerValue] musicOn:YES];
+        for (NSString *edge in @[@"top", @"bottom", @"left", @"right"]) {
+            settings[@"capsuleLayouts"] = @{keys[i]:@{edge:@8}};
+            [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+            CGRect f = [controller frameForState:[states[i] integerValue] musicOn:YES];
+            check(CGRectGetMinX(f) == CGRectGetMinX(base) - ([edge isEqual:@"left"] ? 8 : 0) &&
+                  CGRectGetMaxX(f) == CGRectGetMaxX(base) + ([edge isEqual:@"right"] ? 8 : 0) &&
+                  CGRectGetMinY(f) == CGRectGetMinY(base) - ([edge isEqual:@"top"] ? 8 : 0) &&
+                  CGRectGetMaxY(f) == CGRectGetMaxY(base) + ([edge isEqual:@"bottom"] ? 8 : 0),
+                  "one edge moves and the other three stay fixed");
+        }
+    }
+    [@{@"placement":@0, @"capsuleLayouts":@{@"compact":@{@"left":@(-80)}, @"lyric":@{@"right":@80}}} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect small = [controller frameForState:IKStateMusicCompact musicOn:YES];
+    CGRect wide = [controller frameForState:IKStateLyric musicOn:YES];
+    check(small.size.width == 64 && CGRectGetMaxX(small) == (root.bounds.size.width + 84) / 2,
+          "a left-edge shrink reaching minimum width preserves the right edge");
+    check(CGRectGetMinX(wide) == (root.bounds.size.width - 360) / 2 && CGRectGetMaxX(wide) == root.bounds.size.width,
+          "a right-edge expansion stops at the screen without moving the left edge");
+    CGRect native = CGRectMake(100, prefs.islandTop, 230, prefs.cutoutHeight);
+    installSystemFrames(@[[NSValue valueWithCGRect:native]]);
+    [@{@"placement":@1, @"capsuleLayouts":@{@"compact":@{@"left":@(-72), @"right":@(-72), @"x":@65}}} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect covered = [controller frameForState:IKStateMusicCompact musicOn:YES];
+    check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
+          "narrowing or shifting a fitted compact capsule preserves both native edges");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

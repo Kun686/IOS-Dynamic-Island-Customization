@@ -32,15 +32,27 @@ struct AppearanceSettingsTest {
         edited.backlightRadius = 45
         edited.capsuleLayouts["hang"] = CapsuleAdjustment(["x": 14.0, "height": 12.0])
         check(old.capsuleLayouts.isEmpty && CapsuleAdjustment(["x": Double.nan, "height": 200]).x == 0 &&
-              CapsuleAdjustment(["width": -200]).width == -160, "validate per-style layout bounds and legacy defaults")
+              CapsuleAdjustment(["width": -200]).left == -80, "validate per-style layout bounds and legacy defaults")
         check(Settings(dict: ["glassRefractionWidth": 21.0]).glassRefractionWidth == 20, "allow wider refraction")
+        check(!Settings(dict: ["netLyrics": true]).netLyrics && Settings(dict: ["networkFallbackWhenMissing": true]).netLyrics,
+              "only the new optional fallback enables network matching after upgrading")
+        for style in CapsuleStyle.allCases {
+            let v = CapsuleAdjustment(["width": 7, "height": -9])
+            check(v.left == 3.5 && v.right == 3.5 && v.top == 0 && v.bottom == -9, "migrate signed legacy sizes")
+            let edges = CapsuleAdjustment(["left": -12, "right": 200, "top": true, "bottom": Double.nan, "x": 5, "y": -7])
+            var settings = old
+            settings.capsuleLayouts[style.rawValue] = edges
+            let restored = Settings(dict: settings.dict).capsuleLayouts
+            check(restored.count == 1 && restored[style.rawValue]?.dict == ["left": -12, "right": 80, "top": 0, "bottom": 0, "x": 5, "y": -7],
+                  "round-trip independent sanitized edges")
+        }
         edited.landscapeFlyStyle = 5
         for opacity in [0.0, 45.0, 100.0] {
             edited.landscapeFlyOpacity = opacity
             let data = try PropertyListSerialization.data(fromPropertyList: edited.dict, format: .binary, options: 0)
             let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
             let saved = Settings(dict: plist as? [String: Any] ?? [:])
-            check(saved.capsuleLayouts["hang"]?.x == 14 && saved.capsuleLayouts["hang"]?.height == 12 &&
+            check(saved.capsuleLayouts["hang"]?.x == 14 && saved.capsuleLayouts["hang"]?.bottom == 12 &&
                   saved.capsuleLayouts["compact"] == nil, "persist an independent hang adjustment")
             check(saved.wechatLinkedAvatar && saved.douyinAvatarHost == "images.example.test", "persist explicit image origins")
             check(saved.backlightRadius == 45, "round-trip the backlight radius")

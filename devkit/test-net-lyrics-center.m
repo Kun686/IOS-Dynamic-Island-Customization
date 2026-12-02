@@ -130,7 +130,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
     // 0.6.8 起联网匹配默认关：这里模拟用户在设置里打开了它
     [NSFileManager.defaultManager createDirectoryAtPath:store withIntermediateDirectories:YES attributes:nil error:nil];
-    [@{@"netLyrics":@YES} writeToFile:prefsFile atomically:YES];
+    [@{@"networkFallbackWhenMissing":@YES} writeToFile:prefsFile atomically:YES];
     messages = [NSMutableArray array];
     requests = [NSMutableArray array];
     held = [NSMutableArray array];
@@ -174,9 +174,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings shows the net timeline mode");
 
     // 2. 同一会话复用时间轴。重播开启新会话并重新取得歌词。
-    play(@{@"Title":@"晴天", @"Artist":@"从出生那年就飘着", @"Duration":@269.4, @"ElapsedTime":@33, @"QueueIndex":@1});
+    play(@{@"Title":@"晴天", @"Artist":@"现场版的当前句", @"Duration":@269.4, @"ElapsedTime":@33, @"QueueIndex":@1});
     pump(0.5);
-    check(requests.count == 2 && m.lyricsBridgeActive && [m.bridgeLyric isEqual:@"从出生那年就飘着"], "car lyric updates do not re-query");
+    check(requests.count == 2 && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"现场版的当前句"] &&
+          [settingsTarget()[@"mode"] isEqual:@"本机联动 · 系统播放信息当前句"], "a device line supersedes even an already matched timeline");
     NSString *session = m.recording[@"playSession"];
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@0.5, @"QueueIndex":@2});
     check(![session isEqual:m.recording[@"playSession"]] && !m.lyricsBridgeActive && !m.netTimeline, "new session drops the old timeline");
@@ -252,7 +253,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(m.lyricsBridgeActive, "NetEase timeline returned for the current session");
     netEnabled = NO;
     check([m refreshLyricsBridge] && !m.lyricsBridgeActive, "turning the switch off drops the net timeline");
-    [@{@"netLyrics":@NO} writeToFile:prefsFile atomically:YES];
+    [@{@"networkFallbackWhenMissing":@NO} writeToFile:prefsFile atomically:YES];
     NSDictionary *target = settingsTarget();
     check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings mode follows the switch on disk");
     [NSFileManager.defaultManager removeItemAtPath:prefsFile error:nil];
@@ -294,7 +295,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
     // Original player, system clock only. Exercise manual selection and a word-timed file at a seek boundary.
     netEnabled = NO;
-    [@{@"netLyrics":@NO} writeToFile:prefsFile atomically:YES];
+    [@{@"networkFallbackWhenMissing":@NO} writeToFile:prefsFile atomically:YES];
     bundle = @"com.tencent.QQMusic";
     playing = NO;
     NSMutableDictionary *offline = [@{@"Title":@"本地逐字测试", @"Artist":@"测试歌手", @"Duration":@98,
@@ -313,6 +314,27 @@ int main(int argc, const char **argv) { @autoreleasepool {
     play(offline);
     check([m.bridgeLyric isEqual:@"下句"] && m.bridgeLyricElapsed == 0 &&
           m.bridgeLyricWords.count == 2 && requests.count == mark, "a system seek changes lines at the exact boundary offline");
+
+    playing = YES;
+    netEnabled = YES;
+    mark = requests.count;
+    play(@{@"Title":@"本机版", @"Artist":@"歌手", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@1});
+    play(@{@"Title":@"本机版", @"Artist":@"第一句现场词", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@9});
+    pump(0.5);
+    check(requests.count == mark && [m.currentLyricSource isEqual:@"systemLine"], "device line before settle prevents all requests");
+    play(@{@"Title":@"本机版", @"Artist":@"歌手", @"Duration":@206, @"QueueIndex":@16, @"ElapsedTime":@15});
+    pump(0.5);
+    check(requests.count == mark && !m.reportedLyric.length && !m.bridgeLyric.length, "local instrumental gap stays local");
+    holdReplies = YES;
+    play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@17, @"ElapsedTime":@10});
+    pump(0.5);
+    check(held.count == 1, "optional lookup pending before local metadata arrives");
+    play(@{@"Title":@"晴天", @"Artist":@"新的现场句", @"Duration":@269.4, @"QueueIndex":@17, @"ElapsedTime":@25});
+    NSUInteger sentBeforeLocal = requests.count;
+    flush(); pump(0.3);
+    check(requests.count == sentBeforeLocal, "a late search reply sends no lyric or second-provider request");
+    check(!m.netTimeline && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"新的现场句"], "late fallback cannot replace local lyrics");
+    holdReplies = NO;
 
     // 10. 导出诊断只带白名单里的联网记录
     NSString *log = @"11-28 20:00:00 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4\n"

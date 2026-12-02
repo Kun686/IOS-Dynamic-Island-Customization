@@ -16,6 +16,11 @@
 #define IKWindowLevelHigher    100000000.0
 #define IKWindowLevelHighest  2147483000.0
 
+typedef struct {
+    CGFloat top, left, bottom, right;
+    CGFloat x, y;
+} IKCapsuleAdjustment;
+
 @interface IKPrefs : NSObject
 + (instancetype)shared;
 - (void)reload;
@@ -40,7 +45,7 @@
 @property (nonatomic) CGFloat glassTintPercent;
 @property (nonatomic) CGFloat landscapeGlassTintPercent;
 @property (nonatomic) CGFloat glassRefractionWidth;
-// Per-style offsets from automatic layout. Values contain signed x, y, width and height deltas in points.
+// Values contain IKCapsuleAdjustment in points, relative to automatic layout.
 @property (nonatomic, copy) NSDictionary<NSString *, NSValue *> *capsuleLayouts;
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
