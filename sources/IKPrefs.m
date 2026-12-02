@@ -165,7 +165,21 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     double legacyTint = bounded(@"glassTintPercent", 12, 0, 60);
     self.glassTintPercent = bounded(@"glassTintPercent", 3, 0, 60);
     self.landscapeGlassTintPercent = bounded(@"landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0, 60);
-    self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 10);
+    self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 20);
+    NSDictionary *layouts = [d[@"capsuleLayouts"] isKindOfClass:NSDictionary.class] ? d[@"capsuleLayouts"] : nil;
+    NSMutableDictionary *adjustments = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"lyric", @"hang", @"compact", @"notification"]) {
+        NSDictionary *values = layouts[key];
+        if (![values isKindOfClass:NSDictionary.class]) continue;
+        CGFloat (^delta)(NSString *, CGFloat) = ^CGFloat(NSString *field, CGFloat limit) {
+            NSNumber *v = values[field];
+            return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() &&
+                   isfinite(v.doubleValue) ? clamp(v.doubleValue, -limit, limit) : 0;
+        };
+        CGRect adjustment = CGRectMake(delta(@"x", 120), delta(@"y", 120), delta(@"width", 160), delta(@"height", 80));
+        adjustments[key] = [NSValue valueWithCGRect:adjustment];
+    }
+    self.capsuleLayouts = adjustments;
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"netLyrics", NO);
     self.wechatLinkedAvatar = b(@"wechatLinkedAvatar", NO);

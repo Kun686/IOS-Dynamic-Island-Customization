@@ -12,6 +12,7 @@ static NSString *fixtureDirectory;
 #import "../sources/IKPrefs.m"
 
 @interface IKController (TapFixture)
+- (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
 @end
@@ -124,6 +125,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller refresh];
     IKIslandView *island = [controller valueForKey:@"island"];
     check(island.state == IKStateLyric, "start playback in lyrics view");
+    island.frame = CGRectMake(60, 45, 240, 54);
+    island.alpha = 1;
+    [island layoutIfNeeded];
+    for (NSValue *v in @[[NSValue valueWithCGPoint:CGPointMake(180, 72)], [NSValue valueWithCGPoint:CGPointMake(58, 72)],
+                          [NSValue valueWithCGPoint:CGPointMake(301, 72)], [NSValue valueWithCGPoint:CGPointMake(180, 44)]]) {
+        check([controller touchTargetAtPoint:v.CGPointValue fromView:root] == island, "visible glass and finger margin target the gesture owner");
+    }
+    check(![controller touchTargetAtPoint:CGPointMake(25, 80) fromView:root], "outside the visible shell passes through");
     for (NSNumber *expected in @[@(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateLyric)]) {
         [controller tapped:nil];
         check(island.state == expected.integerValue && [[controller valueForKey:@"shownState"] integerValue] == island.state &&
@@ -141,6 +150,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     CGRect calibrated = CGRectMake((root.bounds.size.width - 132) / 2, prefs.islandTop + 2, 132, 38);
     check(island.coversCutout && CGRectEqualToRect(island.nativeIslandFrame, calibrated),
           "missing system coordinates use the physical cutout without the wider cover margin");
+    check(!island.hasNativeActivity, "missing activity data never paints the physical cutout");
+    NSDictionary *layouts = @{@"lyric":@{@"x":@7, @"y":@60, @"width":@(-24), @"height":@19},
+                              @"hang":@{@"x":@(-4), @"height":@5}, @"compact":@{@"y":@12},
+                              @"notification":@{@"x":@(-3), @"width":@30}};
+    for (NSNumber *placement in @[@0, @1]) {
+        NSMutableDictionary *settings = [@{@"liquidGlass":@YES, @"placement":placement} mutableCopy];
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        NSArray *states = @[@(IKStateLyric), @(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateNotif), @(IKStateRecord)];
+        NSMutableArray *bases = [NSMutableArray array];
+        for (NSNumber *state in states)
+            [bases addObject:[NSValue valueWithCGRect:[controller frameForState:state.integerValue musicOn:YES]]];
+        settings[@"capsuleLayouts"] = layouts;
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        CGFloat dx[] = {7, -4, 0, -3, 0}, dy[] = {60, 0, 12, 0, 0};
+        CGFloat dw[] = {-24, 0, 0, 30, 0}, dh[] = {19, 5, 0, 0, 0};
+        for (NSUInteger i = 0; i < states.count; i++) {
+            CGRect base = [bases[i] CGRectValue], f = [controller frameForState:[states[i] integerValue] musicOn:YES];
+            check(CGRectGetMidX(f) == CGRectGetMidX(base) + dx[i] && f.origin.y == base.origin.y + dy[i] &&
+                  f.size.width == base.size.width + dw[i] && f.size.height == base.size.height + dh[i],
+                  "each portrait style applies its own size and position in both placements");
+        }
+    }
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

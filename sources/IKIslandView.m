@@ -1,6 +1,9 @@
 #import "IKCoverLayout.h"
 #import "IKFrameRate.h"
 #import "IKIslandView.h"
+#if __has_include("TrollSpeed-Swift.h")
+#import "TrollSpeed-Swift.h"
+#endif
 
 static void IKGlassTextShadow(UILabel *label, BOOL glass) {
     if (!label || label.layer.shadowOpacity == (glass ? 0.85f : 0)) return;
@@ -1242,7 +1245,8 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     self.backgroundColor = outlineOnly || self.liquidGlass ? UIColor.clearColor : UIColor.blackColor;
     self.opaque = !outlineOnly && !self.liquidGlass;
     self.glassSurface.hidden = outlineOnly;
-    self.nativeCover.hidden = outlineOnly || !self.coversCutout || CGRectIsEmpty(self.nativeIslandFrame);
+    if (outlineOnly) self.nativeCover.hidden = YES;
+    [self setNeedsLayout];
     // 红色在白底和黑色的系统岛上都看得清
     self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.33 alpha:1].CGColor;
     self.layer.borderWidth = outlineOnly ? 1.5 : 0;
@@ -1254,7 +1258,21 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     _liquidGlass = glass;
     if (glass) {
         self.nativeCover = [UIView new];
-        self.nativeCover.backgroundColor = UIColor.blackColor;
+        self.nativeCover.hidden = YES;
+        self.nativeCover.clipsToBounds = YES;
+#if __has_include("TrollSpeed-Swift.h")
+        UIView *ink = [UIView new];
+        ink.backgroundColor = UIColor.blackColor;
+        ink.userInteractionEnabled = NO;
+        ScreenshotInvisibleContainer *shield = [[ScreenshotInvisibleContainer alloc] initWithContent:ink];
+        [shield setupContainerAsHideContentInScreenshots];
+        UIView *canvas = shield.hiddenContainer;
+        if (canvas && ink.superview == canvas) {
+            shield.frame = self.nativeCover.bounds;
+            shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [self.nativeCover addSubview:shield];
+        }
+#endif
         self.nativeCover.userInteractionEnabled = NO;
         self.nativeCover.layer.cornerCurve = kCACornerCurveContinuous;
         [self insertSubview:self.nativeCover atIndex:0];
@@ -1282,6 +1300,12 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 - (void)setNativeIslandFrame:(CGRect)frame {
     if (CGRectEqualToRect(_nativeIslandFrame, frame)) return;
     _nativeIslandFrame = frame;
+    [self setNeedsLayout];
+}
+
+- (void)setHasNativeActivity:(BOOL)active {
+    if (_hasNativeActivity == active) return;
+    _hasNativeActivity = active;
     [self setNeedsLayout];
 }
 
@@ -1577,7 +1601,8 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
             ? [self convertRect:self.nativeIslandFrame fromView:self.superview] : CGRectZero;
         self.glassSurface.nativeCapsule = local;
         [self.glassSurface layoutIfNeeded];
-        self.nativeCover.hidden = self.outlineOnly || !self.coversCutout || CGRectIsEmpty(local) || !CGRectIntersectsRect(bounds, local);
+        self.nativeCover.hidden = !self.hasNativeActivity || self.outlineOnly || !self.coversCutout ||
+                                  CGRectIsEmpty(local) || !CGRectIntersectsRect(bounds, local);
         if (!self.nativeCover.hidden) {
             self.nativeCover.frame = local;
             self.nativeCover.layer.cornerRadius = CGRectGetHeight(self.nativeCover.bounds) / 2;

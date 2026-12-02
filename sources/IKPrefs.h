@@ -40,6 +40,8 @@
 @property (nonatomic) CGFloat glassTintPercent;
 @property (nonatomic) CGFloat landscapeGlassTintPercent;
 @property (nonatomic) CGFloat glassRefractionWidth;
+// Per-style offsets from automatic layout. Values contain signed x, y, width and height deltas in points.
+@property (nonatomic, copy) NSDictionary<NSString *, NSValue *> *capsuleLayouts;
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
 @property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）

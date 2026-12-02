@@ -94,17 +94,6 @@ struct HomeView: View {
                     Text("通知").tag(PreviewMode.notif)
                 }
                 .pickerStyle(.segmented)
-            } header: {
-                // 标题画在页面内容里，不用导航栏的大标题：从子页面返回时，大标题会从返回按钮的位置飞回来（用户 #185 觉得晃眼），
-                // 画在内容里就只跟着整页一起滑入，自己不动
-                Text("灵动岛")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.primary)
-                    .textCase(nil)
-                    .padding(.top, 4)
-                    .padding(.bottom, 10)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0))
-                    .accessibilityAddTraits(.isHeader)
             }
 
             Section {
@@ -135,10 +124,13 @@ struct HomeView: View {
             }
         }
         .listStyle(.insetGrouped)
-        // 标题仍然设置：子页面的返回按钮用它当文字。导航栏本身在首页隐藏
-        .navigationTitle("灵动岛")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Text("灵动岛").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            }
+        }
         .task {
             // 通知应用默认全部打开：只在第一次（配置里从来没有选过应用）做一次，之后完全听用户的
             guard !store.s.notifDefaultsApplied else { return }
@@ -815,7 +807,7 @@ struct LyricView: View {
             let (text, failure) = await Task.detached { () -> (String, String?) in
                 let history = IKMusicCenter.playbackDiagnosticReport()
                 // 第一行是本 App 临时目录和数据目录的情况，自定义图标、导出失败时靠它判断是不是权限问题
-                let requestStatus = hudResponded ? nil : "本次导出未收到悬浮窗应答，快照可能是上一次的记录。"
+                let requestStatus = hudResponded ? nil : "本次请求超时，下方为已保存的历史记录。需要当前快照时，请在首页确认悬浮窗已启动后再导出。"
                 let text = [IKAppStorageDiagnostic(), requestStatus, history, sample].compactMap { $0 }.joined(separator: "\n")
                 guard IKEnsureDataDirectoryWritable() else {
                     return (text, "数据目录 /var/mobile/Library/IslandKit 不可写，请在首页把运行开关关掉再打开后重试")
@@ -1139,6 +1131,38 @@ struct CoverView: View {
 // MARK: - 外观与动画
 
 @available(iOS 16.0, *)
+private struct CapsuleLayoutSection: View {
+    @EnvironmentObject var store: Store
+    @State private var style: CapsuleStyle = .lyric
+
+    private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
+        let key = style.rawValue
+        return Binding(get: {
+            (store.s.capsuleLayouts[key] ?? CapsuleAdjustment())[keyPath: field]
+        }, set: { value in
+            store.s.capsuleLayouts[key, default: CapsuleAdjustment()][keyPath: field] = value
+        })
+    }
+
+    var body: some View {
+        Section {
+            Picker("调整样式", selection: $style) {
+                ForEach(CapsuleStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            SliderRow(title: "水平偏移", value: adjustment(\.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+            SliderRow(title: "垂直偏移", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+            SliderRow(title: "宽度增减", value: adjustment(\.width), range: -160...160, step: 1, format: "%.0f", unit: " pt")
+            SliderRow(title: "高度增减", value: adjustment(\.height), range: -80...80, step: 1, format: "%.0f", unit: " pt")
+            Button("还原此样式") { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
+        } header: {
+            Text("胶囊位置与大小")
+        } footer: {
+            Text("相对自动布局调整。正值向右、向下或增大。应用通知调节竖屏胶囊，实际范围受屏幕边缘和开孔下方的文字空间限制。")
+        }
+    }
+}
+
+@available(iOS 16.0, *)
 struct AppearanceView: View {
     @EnvironmentObject var store: Store
     @State private var demoTick = 0
@@ -1181,13 +1205,15 @@ struct AppearanceView: View {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, band: store.s.glassRefractionWidth)
                     SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
                     if #unavailable(iOS 26.0) {
-                        SliderRow(title: "折射边带", value: $store.s.glassRefractionWidth, range: 2...10, step: 0.5, format: "%.1f", unit: " pt")
+                        SliderRow(title: "折射边带", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
+                        Text("实际边带最多占胶囊短边的四分之一。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
             glowSection
             transitionSection
             placementSection
+            CapsuleLayoutSection()
             if store.s.placement == 1 { coverSection }
             levelSection
 
@@ -1505,10 +1531,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "短时切换可请求高刷；严重温控时降至 30 Hz，降温后恢复",
-        "呼吸背光、封面旋转和歌词持续动画使用系统帧率；水滴形变复用原生岛避让遮罩",
+        "四种胶囊样式可独立调节位置和大小，折射边带可调至 20 pt",
+        "修正玻璃岛边缘点按和播放截图的黑色遮盖，固定首页标题位置",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.32", "按温控调节过渡帧率，水滴形变时复用遮罩"),
         ("0.7.31", "折射避开原生岛，播放诊断可查看胶囊切换的回调频率"),
         ("0.7.30", "限制大幅切换时的折射边带拉伸，温控变化时保留原生玻璃"),
         ("0.7.29", "旧系统玻璃在严重温控时保留一圈折射，歌词换句可继续回弹"),

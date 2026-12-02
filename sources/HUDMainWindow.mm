@@ -24,8 +24,7 @@
     IKController *controller = [IKController shared];
     // 窗口铺满屏幕，但只有可见的自定义胶囊可以成为触摸目标。
     // 其他位置返回 nil，保持系统灵动岛和屏幕其他区域的事件路径。
-    if (![controller shouldHandleTouchAtPoint:point]) return nil;
-    return [super hitTest:point withEvent:event];
+    return [controller touchTargetAtPoint:point fromView:self];
 }
 
 @end

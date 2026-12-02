@@ -683,13 +683,17 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
     return size.width <= size.height;
 }
 
-- (BOOL)shouldHandleTouchAtPoint:(CGPoint)point {
-    if (!self.island || self.island.hidden || self.island.alpha < 0.01 || !self.container) return NO;
-    UIWindow *window = self.container.window;
-    if (!window) return NO;
-    CGPoint localPoint = [self.container convertPoint:point fromView:window];
-    CGRect islandFrame = [self.island convertRect:self.island.bounds toView:self.container];
-    return CGRectContainsPoint(CGRectInset(islandFrame, -8, -8), localPoint);
+- (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
+    IKIslandView *island = self.island;
+    if (!source || (source != island.window && source.window != island.window) || self.suspended || !island.superview ||
+        self.shownState == IKStateHidden || island.hidden || !island.userInteractionEnabled) return nil;
+    CALayer *visible = island.layer.presentationLayer ?: island.layer;
+    if (visible.opacity < 0.01) return nil;
+    CGPoint local = [island.superview convertPoint:point fromView:source];
+    CGRect hit = CGRectInset(visible.frame, -8, -8);
+    if (!CGRectContainsPoint(hit, local)) return nil;
+    CGFloat radius = MIN(visible.cornerRadius + 8, MIN(hit.size.width, hit.size.height) / 2);
+    return [[UIBezierPath bezierPathWithRoundedRect:hit cornerRadius:radius] containsPoint:local] ? island : nil;
 }
 
 - (CGFloat)screenWidth {
@@ -783,7 +787,7 @@ static const CGFloat IKFitMargin = 4.5;
     return MIN(sw - 12, w + shoulder + MAX(0, p.coverExtraWidth));
 }
 
-- (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn {
+- (CGRect)automaticFrameForState:(IKState)state musicOn:(BOOL)musicOn {
     IKPrefs *p = [IKPrefs shared];
     CGFloat sw = [self screenWidth];
     if (state == IKStateHidden) return [self tuckedRect];
@@ -838,6 +842,50 @@ static const CGFloat IKFitMargin = 4.5;
 }
 
 #pragma mark 过渡动画
+
+- (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn {
+    CGRect base = [self automaticFrameForState:state musicOn:musicOn];
+    NSString *key;
+    switch (state) {
+        case IKStateLyric: key = @"lyric"; break;
+        case IKStateLyricHang: key = @"hang"; break;
+        case IKStateMusicCompact: key = @"compact"; break;
+        case IKStateNotif: key = @"notification"; break;
+        default: return base;
+    }
+    IKPrefs *prefs = IKPrefs.shared;
+    NSValue *value = prefs.capsuleLayouts[key];
+    if (!value) return base;
+    CGRect delta = value.CGRectValue;
+    if (CGPointEqualToPoint(delta.origin, CGPointZero) && CGSizeEqualToSize(delta.size, CGSizeZero)) return base;
+    CGFloat sw = [self screenWidth], sh = CGRectGetHeight(self.container.bounds);
+    if (sw <= 0 || sh <= 0) return base;
+    CGFloat minWidth = state == IKStateNotif ? 200 : state == IKStateMusicCompact ? 64 : 120;
+    CGFloat minHeight = state == IKStateNotif || (state == IKStateLyric && prefs.lyricLines >= 2) ? 44 : 28;
+    CGFloat w = MIN(sw, MAX(minWidth, base.size.width + delta.size.width));
+    CGFloat x = MIN(sw - w, MAX(0, CGRectGetMidX(base) + delta.origin.x - w / 2));
+    CGFloat h = MIN(sh, MAX(minHeight, base.size.height + delta.size.height));
+    CGFloat y = MIN(sh - h, MAX(0, base.origin.y + delta.origin.y));
+    CGRect cutout = [self cutoutRect];
+    if (prefs.placement != 0 && CGRectIntersectsRect(CGRectMake(x, y, w, h), cutout)) {
+        // The cover and waveform need room on both sides of the physical opening.
+        CGFloat side = [self fitsSystemIslandForState:state] ? 24 : 32;
+        w = MIN(sw, MAX(w, cutout.size.width + 2 * side));
+        CGFloat left = MAX(0, CGRectGetMaxX(cutout) + side - w);
+        CGFloat right = MIN(sw - w, CGRectGetMinX(cutout) - side);
+        x = left <= right ? MIN(right, MAX(left, CGRectGetMidX(base) + delta.origin.x - w / 2)) : (sw - w) / 2;
+        CGFloat below = CGRectGetMaxY(cutout);
+        CGFloat rows = 0;
+        if (state == IKStateLyricHang) {
+            if ([self fitsSystemIslandForState:state]) below = IKHangCutoutBottom(cutout, [self systemIslandState].frame);
+            rows = 22;
+        } else if (state == IKStateNotif || state == IKStateLyric) {
+            rows = (state == IKStateNotif || prefs.lyricLines >= 2) ? 51 : 33;
+        }
+        h = MIN(sh - y, MAX(h, below - y + rows));
+    }
+    return CGRectMake(x, y, w, h);
+}
 
 static const UIViewAnimationOptions IKAnimOptions =
     UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
@@ -1206,17 +1254,17 @@ static NSInteger IKStateKind(IKState state) {
     self.island.lyricAlignment = p.lyricAlignment;
     self.island.lyricOffsetX = p.lyricOffsetX;
     self.island.lyricOffsetY = p.lyricOffsetY;
-    self.island.cutoutWidth = p.cutoutWidth;
     // 贴合原生岛时胶囊的上沿是“原生岛上沿 − 外扩”，不是 coverBaseRect 的上沿，开孔下沿在胶囊里的位置按实际的 frame 算
     BOOL fitted = [self fitsSystemIslandForState:target];
-    self.island.fitInset = fitted ? IKFitMargin : 0;
     CGRect cutoutForText = [self cutoutRect];
+    self.island.cutoutWidth = p.cutoutWidth + 2 * fabs(CGRectGetMidX(frame) - CGRectGetMidX(cutoutForText));
     CGFloat textBandBottom = fitted && target == IKStateLyricHang
         ? IKHangCutoutBottom(cutoutForText, [self systemIslandState].frame) : CGRectGetMaxY(cutoutForText);
-    self.island.cutoutBand = textBandBottom - (fitted ? frame.origin.y : CGRectGetMinY([self coverBaseRect]));
+    self.island.cutoutBand = MAX(0, textBandBottom - frame.origin.y);
     // 只有录屏时胶囊挂在系统岛下面，是个独立的小胶囊，不用避让开孔（从它收起的那一下也按独立胶囊处理）
     BOOL hanging = target == IKStateRecord || (target == IKStateHidden && self.shownState == IKStateRecord);
-    self.island.coversCutout = (p.placement != 0) && !hanging;
+    self.island.coversCutout = (p.placement != 0) && !hanging && CGRectIntersectsRect(frame, cutoutForText);
+    self.island.fitInset = fitted && self.island.coversCutout ? IKFitMargin : 0;
     if (self.island.liquidGlass && !p.liquidGlass) [IKPrefs log:@"glass material=classic"];
     self.island.liquidGlass = p.liquidGlass;
     self.island.glassSurface.tintPercent = p.glassTintPercent;
@@ -1227,6 +1275,7 @@ static NSInteger IKStateKind(IKState state) {
         CGRect native = system.known ? system.frame : cutoutForText;
         if (system.known && screen) native = [self.container convertRect:native fromCoordinateSpace:screen];
         self.island.nativeIslandFrame = native;
+        self.island.hasNativeActivity = system.known && !CGRectContainsRect(CGRectInset(cutoutForText, -2, -2), native);
     }
     self.island.cover.image = m.artwork;
     self.miniCover.image = m.artwork;

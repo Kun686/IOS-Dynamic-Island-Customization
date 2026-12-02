@@ -31,7 +31,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 - (void)refresh;
 
 // 只有自定义胶囊范围内的触摸交给悬浮进程，其余区域继续走系统事件路径。
-- (BOOL)shouldHandleTouchAtPoint:(CGPoint)point;
+- (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source;
 
 // 该应用的通知是否由岛接管
 - (BOOL)shouldTakeBundle:(NSString *)bundleID;

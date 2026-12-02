@@ -27,7 +27,7 @@
 
 使用原版播放器时，主包可读取系统播放进度。在“歌词 → 为当前歌曲选择歌词文件”绑定对应录音的 LRC，或带逐字时间的明文 QRC、YRC，即可按时间换句或逐字填色。
 
-0.7.32 (54) 短时过渡按温控请求刷新率，常驻动画由系统调度。原生岛附近的折射边带在形变时复用遮罩。[本版验收](devkit/验收-0.7.32.md) · [Mango 气泡分析](devkit/验收-0.7.26.md)
+0.7.33 (55) 可在「外观与动画 → 胶囊位置与大小」单独调节四种竖屏样式。液态玻璃的折射边带可调至 20 pt。[本版验收](devkit/验收-0.7.33.md) · [Mango 气泡分析](devkit/验收-0.7.26.md)
 
 ## 安装
 
@@ -44,7 +44,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.32.tipa`，包标识 `com.YiChen.LDDMH`。本次交付主包。QQ 音乐注入后闪退时，可在原安装工具中还原播放器，使用系统进度与手动绑定的歌词。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
+主包为 `packages/灵动岛美化_0.7.33.tipa`，包标识 `com.YiChen.LDDMH`。本次交付主包。QQ 音乐注入后闪退时，可在原安装工具中还原播放器，使用系统进度与手动绑定的歌词。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
 
 把 `packages/` 里生成的 `.tipa` 传到手机，用巨魔安装。
 0.6.7 起包标识改成了 `com.YiChen.LDDMH`，巨魔会把它当成一个新 App 安装，**不会覆盖** 旧的“灵动岛”（`ch.xxtou.hudapp`）。装新版之前，请先在旧版首页关掉运行开关，再在巨魔里卸载旧版；两个都开着会出现两个岛，而且会抢同一个进程记录文件。设置（`com.islandkit.prefs.plist`）和数据目录不变，会沿用。

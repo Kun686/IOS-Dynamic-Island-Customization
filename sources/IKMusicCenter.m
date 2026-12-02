@@ -157,7 +157,7 @@ typedef struct {
 
 #define IKRequestHUDPlaybackDarwin "com.islandkit.lyrics/request-hud-playback"
 static const double IKLyricGapLogDelay = 10;
-static const double IKPlaybackSnapshotTimeout = 0.5;
+static const double IKPlaybackSnapshotTimeout = 1.0;
 
 static NSString *IKHUDPlaybackPath(void) {
     return [IKDataDir stringByAppendingPathComponent:@"hud-playback.plist"];
@@ -849,6 +849,11 @@ static NSURL *IKActiveRecordingDirectory(void) {
 - (void)requestHUDPlaybackSnapshot {
     self.hudSnapshotPending = YES;
     if (!self.playerReadPending) [self requestPlayerPacket];
+    // Prefer a fresh player reading, but a stalled reader must not prevent
+    // the HUD from acknowledging and returning its own last measured layout.
+    if (self.hudSnapshotPending) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self.hudSnapshotPending) [self publishHUDPlaybackSnapshot];
+    });
 }
 
 - (void)publishHUDPlaybackSnapshot {
@@ -869,7 +874,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
             IKPlayerPosition(self.nativeClock, self.mediaApplicationID, self.recording, self.isPlaying, now, wall, &position, &rate))
             sample[@"pluginClock"] = @{@"source":source, @"position":@(position), @"rate":@(rate)};
     }
-    [sample writeToFile:IKHUDPlaybackPath() atomically:YES];
+    if (![sample writeToFile:IKHUDPlaybackPath() atomically:YES]) [IKPrefs log:@"HUD playback snapshot write failed"];
 }
 
 - (void)applyInfo:(NSDictionary *)info playing:(BOOL)playing {
@@ -1236,7 +1241,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     NSURL *url = [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"island.log"]];
     NSString *log = [[NSString alloc] initWithData:IKReadLyricFile(url) ?: [NSData data] encoding:NSUTF8StringEncoding];
     NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]"
-        "|lyric field=[0-3]"
+        "|lyric field=[0-3]|HUD playback snapshot write failed"
         "|lyric gap seconds=\\d{1,8}\\.\\d clock=(?:system|item|metadata|estimated) position=-?\\d{1,8}\\.\\d{3} lines=\\d{1,4}(?: phase=(?:before|between|after) first=\\d{1,8}\\.\\d{3} last=\\d{1,8}\\.\\d{3})?"
         "|lyric hidden seconds=\\d{1,8}\\.\\d state=(?:2|4) selected=\\d{1,4} row=[12] hiddenRows=[0-3] contentVisible=[01] lyricText=[01]"
         "|lyric bridge app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=[a-z-]{1,24} errno=\\d{1,3} playing=[01]"

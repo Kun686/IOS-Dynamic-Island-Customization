@@ -29,6 +29,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic, readonly, strong) IKGlassSurface *glassSurface; // 经典主题下为 nil
 // 原生岛在父视图坐标系中的占位。玻璃覆盖原生岛时遮住系统自己的封面和音柱。
 @property (nonatomic) CGRect nativeIslandFrame;
+@property (nonatomic) BOOL hasNativeActivity;
 @property (nonatomic) IKState state;
 @property (nonatomic) NSInteger lyricLines;
 @property (nonatomic) NSInteger lyricAlignment;   // 0 左、1 中（按整个胶囊的中线）、2 右、3 自定义

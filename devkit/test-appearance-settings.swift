@@ -30,12 +30,18 @@ struct AppearanceSettingsTest {
         edited.landscapeGlassTintPercent = 8
         edited.glassRefractionWidth = 9.5
         edited.backlightRadius = 45
+        edited.capsuleLayouts["hang"] = CapsuleAdjustment(["x": 14.0, "height": 12.0])
+        check(old.capsuleLayouts.isEmpty && CapsuleAdjustment(["x": Double.nan, "height": 200]).x == 0 &&
+              CapsuleAdjustment(["width": -200]).width == -160, "validate per-style layout bounds and legacy defaults")
+        check(Settings(dict: ["glassRefractionWidth": 21.0]).glassRefractionWidth == 20, "allow wider refraction")
         edited.landscapeFlyStyle = 5
         for opacity in [0.0, 45.0, 100.0] {
             edited.landscapeFlyOpacity = opacity
             let data = try PropertyListSerialization.data(fromPropertyList: edited.dict, format: .binary, options: 0)
             let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
             let saved = Settings(dict: plist as? [String: Any] ?? [:])
+            check(saved.capsuleLayouts["hang"]?.x == 14 && saved.capsuleLayouts["hang"]?.height == 12 &&
+                  saved.capsuleLayouts["compact"] == nil, "persist an independent hang adjustment")
             check(saved.wechatLinkedAvatar && saved.douyinAvatarHost == "images.example.test", "persist explicit image origins")
             check(saved.backlightRadius == 45, "round-trip the backlight radius")
             check(saved.glassTintPercent == 38 && saved.glassRefractionWidth == 9.5 && saved.landscapeGlassTintPercent == 8,

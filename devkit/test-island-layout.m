@@ -1282,6 +1282,22 @@ int main(void) { @autoreleasepool {
     [island layoutIfNeeded];
     IKGlassSurface *glass = [island valueForKey:@"glassSurface"];
     UIView *occluder = [island valueForKey:@"nativeCover"];
+    check(occluder.hidden && CGColorGetAlpha((occluder.backgroundColor ?: UIColor.clearColor).CGColor) == 0 &&
+          !CGRectIsEmpty(glass.nativeCapsule), "the physical cutout has a sampling exclusion without a painted black pill");
+    island.hasNativeActivity = YES;
+    [island layoutIfNeeded];
+#if __has_include("TrollSpeed-Swift.h")
+    UITextField *shield = (id)occluder.subviews.firstObject;
+    if (shield) {
+        check([shield isKindOfClass:UITextField.class] && shield.secureTextEntry &&
+              CGRectEqualToRect(shield.frame, occluder.bounds) && ![foreground isDescendantOfView:shield],
+              "secure capture covers only the active system activity backing");
+        printf("Capture shield: secure field installed over the activity only\n");
+    } else {
+        check(occluder.backgroundColor == nil && !occluder.subviews.count, "an unsupported canvas leaves the backing transparent");
+        printf("Capture shield: transparent fallback on this host\n");
+    }
+#endif
     check(glass && !glass.userInteractionEnabled && !island.opaque && CGRectEqualToRect(glass.frame, island.bounds) &&
           [island.subviews indexOfObject:glass] < [island.subviews indexOfObject:foreground],
           "glass occupies only the shell below the original sharp content");
@@ -1370,6 +1386,11 @@ int main(void) { @autoreleasepool {
     check(![legacy.layer animationForKey:@"ik.glass.ripple"],
           "changing the preview band updates optics without shaking");
     verifyStripeRefraction(legacy, NO);
+    legacy.frame = CGRectMake(0, 0, 300, 90);
+    legacy.refractionWidth = 20;
+    [legacy layoutIfNeeded];
+    check(legacy.refractionWidth == 20, "wider shells accept a 20 pt refraction band");
+    verifyStripeRefraction(legacy, NO);
     legacy.refractionWidth = 6;
     legacy.tintPercent = 50;
     UIView *tintView = [legacy valueForKey:@"tint"];
@@ -1425,6 +1446,7 @@ int main(void) { @autoreleasepool {
     [island stopAnimations];
     check(!glass.geometryTransition, "interrupting a resize restores the material");
     island.outlineOnly = YES;
+    [island layoutIfNeeded];
     check(glass.hidden && occluder.hidden, "calibration shows only the outline in glass mode");
     island.nativeIslandFrame = CGRectZero;
     island.outlineOnly = NO;

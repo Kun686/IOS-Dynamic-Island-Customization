@@ -229,6 +229,15 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check(exported && !responded && NSProcessInfo.processInfo.systemUptime - requestedAt >= IKPlaybackSnapshotTimeout &&
           [IKSnapshot(IKHUDPlaybackPath())[@"publishedAt"] isEqual:lastPublishedAt],
           "a nonresponding HUD releases export after the deadline and preserves the old snapshot");
+    center.playerReadPending = YES;
+    [center requestHUDPlaybackSnapshot];
+    deadline = NSProcessInfo.processInfo.systemUptime + IKPlaybackSnapshotTimeout;
+    while (center.hudSnapshotPending && NSProcessInfo.processInfo.systemUptime < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check(!center.hudSnapshotPending && center.playerReadPending &&
+          [IKHUDPlaybackSample()[@"publishedAt"] doubleValue] > lastPublishedAt.doubleValue,
+          "the HUD can return its own cached layout while the player read is still pending");
+    center.playerReadPending = NO;
 }
 
 static void testLiveHandoff(IKMusicCenter *center) {

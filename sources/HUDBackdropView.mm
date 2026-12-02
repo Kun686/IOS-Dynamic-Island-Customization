@@ -444,7 +444,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
 }
 
 - (void)setRefractionWidth:(CGFloat)width {
-    width = isfinite(width) ? MIN(10, MAX(2, width)) : 6;
+    width = isfinite(width) ? MIN(20, MAX(2, width)) : 6;
     if (_refractionWidth == width) return;
     _refractionWidth = width;
     _mapSize = CGSizeZero;

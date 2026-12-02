@@ -1,5 +1,35 @@
 import SwiftUI
 
+enum CapsuleStyle: String, CaseIterable {
+    case lyric, hang, compact, notification
+    var title: String {
+        switch self {
+        case .lyric: return "歌词态"
+        case .hang: return "悬挂歌词"
+        case .compact: return "紧凑态"
+        case .notification: return "应用通知"
+        }
+    }
+}
+
+struct CapsuleAdjustment {
+    var x: Double, y: Double, width: Double, height: Double
+
+    init(_ values: [String: Any] = [:]) {
+        func read(_ key: String, limit: Double) -> Double {
+            guard let number = values[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite else { return 0 }
+            let n = number.doubleValue
+            return min(limit, max(-limit, n))
+        }
+        x = read("x", limit: 120)
+        y = read("y", limit: 120)
+        width = read("width", limit: 160)
+        height = read("height", limit: 80)
+    }
+    var dict: [String: Double] { ["x": x, "y": y, "width": width, "height": height] }
+}
+
 // 与插件共用的配置文件。键名要和 Tweak/IKPrefs.m 保持一致
 struct Settings {
     var enabled = true
@@ -37,6 +67,7 @@ struct Settings {
     var glassTintPercent = 3.0
     var landscapeGlassTintPercent = 55.0
     var glassRefractionWidth = 6.0
+    var capsuleLayouts: [String: CapsuleAdjustment] = [:]
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
     var netLyricsDefaultOffApplied = false // “联网匹配改成默认关”是否已经对旧配置做过（只做一次，见 Store.init）
@@ -86,7 +117,14 @@ struct Settings {
         let legacyTint = bounded("glassTintPercent", 12, 0...60)
         glassTintPercent = bounded("glassTintPercent", 3, 0...60)
         landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0...60)
-        glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...10)
+        glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...20)
+        if let layouts = d["capsuleLayouts"] as? [String: Any] {
+            for style in CapsuleStyle.allCases {
+                if let values = layouts[style.rawValue] as? [String: Any] {
+                    capsuleLayouts[style.rawValue] = CapsuleAdjustment(values)
+                }
+            }
+        }
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["netLyrics"] as? Bool ?? netLyrics
         netLyricsDefaultOffApplied = d["netLyricsDefaultOffApplied"] as? Bool ?? netLyricsDefaultOffApplied
@@ -147,6 +185,7 @@ struct Settings {
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
             "glassTintPercent": glassTintPercent, "landscapeGlassTintPercent": landscapeGlassTintPercent,
             "glassRefractionWidth": glassRefractionWidth,
+            "capsuleLayouts": capsuleLayouts.mapValues { $0.dict },
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
             "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,
             "fitSystemIsland": fitSystemIsland,
