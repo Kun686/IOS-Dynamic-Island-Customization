@@ -139,6 +139,49 @@ static void verifyRimBands(void) {
     CGFloat resized = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
     check(resized > 1 && resized < previousWidthScale && CGRectEqualToRect(bands.firstObject.frame, surface.bounds),
           "resize recalculates optical scale for the same point displacement");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    UIView *single = [[surface valueForKey:@"rimBands"] firstObject];
+    check([[surface valueForKey:@"rimBands"] count] == 1 && !bands.firstObject.superview &&
+          [surface.materialStatus isEqual:@"thermalRim"] && [surface.fallbackReason isEqual:@"thermalSerious"],
+          "serious thermal pressure retains one verified refracting rim");
+    CAShapeLayer *singleMask = (CAShapeLayer *)single.layer.mask;
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > 1 &&
+          !CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single rim bends only the edge");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    check(single == [[surface valueForKey:@"rimBands"] firstObject], "duplicate serious notification reuses the live layer");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
+    [surface layoutIfNeeded];
+    check(!single.superview && ![surface valueForKey:@"rimBands"] && [surface.materialStatus isEqual:@"thermal"] &&
+          [surface.fallbackReason isEqual:@"thermalCritical"], "critical thermal pressure stops all live sampling");
+    [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    check([surface.materialStatus isEqual:@"reduced"] && ![surface valueForKey:@"rimBands"], "Reduce Transparency takes priority");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
+    [surface layoutIfNeeded];
+    bands = [surface valueForKey:@"rimBands"];
+    check(bands.count == 4 && [surface.materialStatus isEqual:@"rimResample"] &&
+          [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores all four bands at the current size");
+    CAShapeLayer *outerMask = (CAShapeLayer *)bands.firstObject.layer.mask;
+    CGPathRef originalPath = CGPathRetain(outerMask.path);
+    double originalScale = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    surface.geometryTransition = YES;
+    for (NSUInteger i = 1; i <= 48; i++) {
+        surface.bounds = CGRectMake(0, 0, 320 - 3 * i, 90 - i);
+        [surface layoutIfNeeded];
+        CGRect rim = bands.firstObject.frame;
+        check(near(CGRectGetMinX(rim), 0, 0.001) && near(CGRectGetMinY(rim), 0, 0.001) &&
+              near(rim.size.width, surface.bounds.size.width, 0.001) && near(rim.size.height, surface.bounds.size.height, 0.001) &&
+              outerMask.path == originalPath && [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] == originalScale,
+              "moving rim follows the capsule using its existing mask and filter parameters");
+    }
+    surface.geometryTransition = NO;
+    [surface layoutIfNeeded];
+    check(CGAffineTransformIsIdentity(bands.firstObject.transform) && outerMask.path != originalPath &&
+          [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > originalScale,
+          "settling recalibrates the four bands for the final geometry");
+    CGPathRelease(originalPath);
     [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
     check(![surface valueForKey:@"rimBands"] && !bands.firstObject.superview, "solid mode releases all backdrop bands");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -1191,7 +1234,7 @@ int main(void) { @autoreleasepool {
     [glass updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
     check([glass.materialStatus isEqual:@"reduced"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) == 1,
           "Reduce Transparency releases the backdrop and uses a solid surface");
-    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
     check([glass.materialStatus isEqual:@"thermal"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) < 1,
           "thermal pressure leaves thin glass without live sampling");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];

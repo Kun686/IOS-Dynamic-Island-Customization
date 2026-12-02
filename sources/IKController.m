@@ -226,7 +226,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     IKGlassSurface *surface = note.object;
     NSString *mode = surface.materialStatus;
     if (surface.superview != self.island || !mode) return;
-    BOOL sampled = [mode isEqual:@"rimResample"] || [mode isEqual:@"displacementConfigured"];
+    BOOL sampled = [mode isEqual:@"rimResample"] || [mode isEqual:@"thermalRim"] || [mode isEqual:@"displacementConfigured"];
     [IKPrefs log:[NSString stringWithFormat:@"glass material=%@%@%@", mode,
                   surface.fallbackReason ? [@" reason=" stringByAppendingString:surface.fallbackReason] : @"",
                   sampled ? @" parameters=readback visual=unverified" : @""]];
@@ -1340,7 +1340,7 @@ static NSInteger IKStateKind(IKState state) {
     } else if (IKStateKind(previous) != IKStateKind(target)) {
         // 音乐和通知（或录屏提示）互相切换：收一下再按所选风格弹出来，见 switchToState:
         [self switchToState:target frame:frame alongside:settleMini];
-    } else if (previous != target && p.liquidGlass && musicShown && IKStateKind(previous) == 0) {
+    } else if (p.liquidGlass && musicShown && IKStateKind(previous) == 0) {
         self.transitionToken++; // retire a pending completion from a prior UIKit resize
         self.island.state = target;
         self.island.contentAlpha = 1;

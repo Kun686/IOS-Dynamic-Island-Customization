@@ -672,6 +672,12 @@ static void testNativeSync(void) {
           ![report containsString:@"12:01:01 glass material=rimResample"] &&
           ![report containsString:@"untrusted-detail"] && ![report containsString:@"reason=mapKeysMissing"],
           "the latest material reason remains available after forty events, using only known fields");
+    [noisy appendString:@"11-29 12:01:05 glass material=thermalRim reason=thermalSerious parameters=readback visual=unverified\n"
+                        @"11-29 12:01:06 glass material=thermal reason=thermalCritical\n"];
+    [noisy writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"thermalRim reason=thermalSerious parameters=readback visual=unverified"] &&
+          [report containsString:@"thermal reason=thermalCritical"], "export distinguishes reduced live refraction from a critical stop");
 }
 
 int main(int argc, const char **argv) { @autoreleasepool {

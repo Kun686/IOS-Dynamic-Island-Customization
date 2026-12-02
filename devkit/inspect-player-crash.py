@@ -70,10 +70,12 @@ def inspect_report(path):
     # on that same row and independently verify its half-open address range.
     region_info = report.get("vmRegionInfo") or report.get("vmregioninfo") or ""
     mapping_offset = None
+    mapping_size = None
     for region in REGION.finditer(region_info):
         start = int(region[1], 16)
         if start <= address < int(region[2], 16):
             mapping_offset = address - start
+            mapping_size = int(region[2], 16) - start
             path_match = re.search(r"\s(/[^\n]*?)\s*$", region[3])
             if path_match:
                 name = image_name(path_match[1])
@@ -95,8 +97,16 @@ def inspect_report(path):
             if type(index) is int and 0 <= index < len(images) and images[index].get("name") == "dyld":
                 if str(first.get("symbol", "")).startswith("dyld3::MachOFile::isMachO("):
                     evidence = "dyld 在检查 Mach-O 文件头时终止。"
+                    calls = {frame["symbol"].partition("(")[0] for frame in frames
+                             if isinstance(frame, dict) and frame.get("imageIndex") == index
+                             and isinstance(frame.get("symbol"), str)}
+                    if {"dyld3::MachOFile::forEachRPath", "dyld4::JustInTimeLoader::loadDependents",
+                        "dyld4::prepare"} <= calls:
+                        evidence += "故障线程正在启动时解析 @rpath 依赖。"
     if mapping_offset == 0:
         evidence += "故障地址位于报告标记的映射起点。"
+        if mapping_size % 1024 == 0:
+            evidence += f"该区间为 {mapping_size // 1024} KiB。"
     return prefix + evidence + "故障地址未匹配到具名映射，无法定位文件。"
 
 

@@ -465,6 +465,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
 
         override init(frame: CGRect) {
             super.init(frame: frame)
+            isUserInteractionEnabled = false // The enclosing SwiftUI button owns the tap.
             addSubview(island)
             island.liquidGlass = true
             island.lyricLines = 1

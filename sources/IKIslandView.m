@@ -1633,7 +1633,9 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 
 #pragma mark 布局
 
-- (BOOL)reduceGlassMotion { return UIAccessibilityIsReduceMotionEnabled(); }
+- (BOOL)reduceGlassMotion {
+    return UIAccessibilityIsReduceMotionEnabled() || NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical;
+}
 
 - (void)morphGlassToFrame:(CGRect)target {
     if (!_dropMoving) {
@@ -1722,7 +1724,10 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (CADisplayLink *)newShellDisplayLink {
-    return [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
+    if (self.liquidGlass && NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious)
+        link.preferredFramesPerSecond = 30;
+    return link;
 }
 
 - (void)beginFollowingShell {

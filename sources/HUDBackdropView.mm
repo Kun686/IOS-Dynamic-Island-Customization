@@ -202,7 +202,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
 // The older compositor can rescale a live backdrop even on systems without
 // displacementMap. Each band samples the backdrop at a different scale;
 // disjoint masks leave the flat centre untouched.
-- (void)installRimBandsForReason:(NSString *)reason {
+- (void)installRimBandsForReason:(NSString *)reason count:(NSUInteger)count {
     _fallbackReason = reason;
     [_lens removeFromSuperview];
     _lens = nil;
@@ -211,7 +211,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     NSMutableArray *bands = [NSMutableArray array];
     @try {
         if (HUDBackdropView.layerClass != CALayer.class) {
-            for (NSUInteger i = 0; i < 4; i++) {
+            for (NSUInteger i = 0; i < count; i++) {
                 CAFilter *filter = [CAFilter filterWithName:kCAFilterLanczosResize];
                 if (!filter) break;
                 [filter setValue:@1 forKey:@"inputScale"];
@@ -228,7 +228,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     } @catch (__unused NSException *exception) {
         [bands removeAllObjects];
     }
-    if (bands.count == 4) {
+    if (bands.count == count) {
         _rimBands = [bands copy];
         for (UIView *view in bands) [self insertSubview:view belowSubview:_tint];
     } else {
@@ -237,7 +237,21 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
 }
 
 - (void)layoutRimBands:(CGRect)rect radius:(CGFloat)radius band:(CGFloat)band {
-    if (!_rimBands.count || (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius)) return;
+    if (!_rimBands.count) return;
+    BOOL calibrated = _mapSize.width > 0 && _mapSize.height > 0;
+    BOOL atOriginalSize = CGSizeEqualToSize(_mapSize, rect.size);
+    if (calibrated && (self.geometryTransition || (atOriginalSize && _opticalRadius == radius))) {
+        // Carry the verified backdrop and its mask together. Reinstalling four
+        // live filters for every intermediate size is expensive on iOS 16.
+        CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+        CGAffineTransform stretch = CGAffineTransformMakeScale(rect.size.width / _mapSize.width,
+                                                                rect.size.height / _mapSize.height);
+        for (UIView *view in _rimBands) {
+            if (!CGAffineTransformEqualToTransform(view.transform, stretch)) view.transform = stretch;
+            if (!CGPointEqualToPoint(view.center, center)) view.center = center;
+        }
+        return;
+    }
     // Concentrate two bands on the steepest part of the surface.
     const CGFloat edges[] = {0, 0.10, 0.25, 0.50, 1};
     [CATransaction begin];
@@ -245,8 +259,10 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     BOOL accepted = YES;
     @try {
         for (NSUInteger i = 0; i < _rimBands.count; i++) {
-            CGFloat outer = edges[i] * band, inner = edges[i + 1] * band;
+            CGFloat start = edges[i], end = _rimBands.count == 1 ? 0.50 : edges[i + 1];
+            CGFloat outer = start * band, inner = end * band;
             HUDBackdropView *view = _rimBands[i];
+            view.transform = CGAffineTransformIdentity;
             view.frame = rect;
             CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
             mask.frame = view.bounds;
@@ -255,7 +271,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
             [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, inner, inner)
                                                         cornerRadius:MAX(0, radius - inner)]];
             mask.path = ring.CGPath;
-            CGFloat offset = band * IKRefractedOffset((edges[i] + edges[i + 1]) * 0.5);
+            CGFloat offset = band * IKRefractedOffset((start + end) * 0.5);
             CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
             CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
             CAFilter *filter = view.layer.filters.firstObject;
@@ -278,7 +294,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     if (accepted) {
         _mapSize = rect.size;
         _opticalRadius = radius;
-        [self reportMaterial:@"rimResample"];
+        [self reportMaterial:_rimBands.count == 1 ? @"thermalRim" : @"rimResample"];
     } else {
         for (UIView *view in _rimBands) [view removeFromSuperview];
         _rimBands = nil;
@@ -288,8 +304,9 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
 }
 
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
-    BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateSerious;
-    if (!live) {
+    BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateCritical;
+    BOOL limited = live && thermal == NSProcessInfoThermalStateSerious;
+    if (!live || limited != (_rimBands.count == 1)) {
         for (UIView *band in _rimBands) [band removeFromSuperview];
         _rimBands = nil;
         _fallbackReason = nil;
@@ -300,7 +317,12 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
         _displacement = nil;
         _mapSize = CGSizeZero;
         _opticalRadius = -1;
+    }
+    if (!live) {
+        if (!reduced && !_staticMaterial) _fallbackReason = @"thermalCritical";
         [self reportMaterial:reduced ? @"reduced" : (_staticMaterial ? @"staticBanner" : @"thermal")];
+    } else if (limited) {
+        if (!_rimBands) [self installRimBandsForReason:@"thermalSerious" count:1];
     } else if (!_native && !_lens && !_rimBands) {
         _fallbackReason = nil;
         UIVisualEffect *effect = [self nativeEffect];
@@ -329,7 +351,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
                 _displacement = nil;
                 _lens = nil;
             }
-            if (!_lens) [self installRimBandsForReason:reason];
+            if (!_lens) [self installRimBandsForReason:reason count:4];
         }
     }
     self.backgroundColor = reduced ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.clearColor;
@@ -422,7 +444,7 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
             failure = failure ?: @"mapApply";
         }
         if (map) CGImageRelease(map);
-        if (failure) [self installRimBandsForReason:failure];
+        if (failure) [self installRimBandsForReason:failure count:4];
     }
     _tint.frame = rect;
     _highlight.frame = rect;
@@ -430,8 +452,9 @@ static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
     _edge.layer.cornerRadius = radius;
     CGFloat band = MIN(self.refractionWidth, shortSide / 4);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
-    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !_lens && !_rimBands;
-    if ((_lens || _rimBands) && shortSide > 0) {
+    BOOL detailedRim = _lens || _rimBands.count == 4;
+    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim;
+    if (detailedRim && shortSide > 0) {
         CGFloat depth = band * 0.38;
         _caustic.lineWidth = MAX(0.5, band * 0.14);
         _caustic.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(rect, depth, depth)

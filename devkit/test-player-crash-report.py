@@ -59,6 +59,19 @@ class PlayerCrashTests(unittest.TestCase):
         self.report["vmRegionInfo"] = "--->  mapped file  1000-2000 [ 4K]  /private/B"
         self.assertIn("冲突", self.read().stdout)
 
+    def test_rpath_is_a_loading_stage_and_not_a_file_identity(self):
+        symbols = ["dyld3::MachOFile::isMachO", "dyld3::MachOFile::forEachRPath",
+                   "dyld4::JustInTimeLoader::loadDependents", "dyld4::prepare"]
+        frames = [{"imageIndex": 0, "symbol": name + "(...)"} for name in symbols]
+        self.report.update(faultingThread=0, threads=[{"frames": frames}],
+                           vmRegionInfo="--->  mapped file  1000-29000 [160K] r-x/rwx SM=COW")
+        line = self.read().stdout
+        self.assertIn("启动时解析 @rpath 依赖", line)
+        self.assertIn("160 KiB", line)
+        self.assertIn("无法定位文件", line)
+        frames[-1]["imageIndex"] = 1
+        self.assertNotIn("@rpath", self.read().stdout)
+
     def test_other_termination_or_missing_address(self):
         self.report["exception"] = {}
         self.assertIn("缺少故障地址", self.read().stdout)
