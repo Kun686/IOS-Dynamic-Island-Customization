@@ -1223,8 +1223,10 @@ static NSInteger IKStateKind(IKState state) {
     self.island.glassSurface.refractionWidth = p.glassRefractionWidth;
     if (p.liquidGlass) {
         IKSystemIslandState system = [self systemIslandState];
-        CGRect native = system.known ? system.frame : CGRectInset(cutoutForText, -MAX(0, (frame.size.width - cutoutForText.size.width) / 2), 0);
-        self.island.nativeIslandFrame = self.island.coversCutout ? native : CGRectZero;
+        id<UICoordinateSpace> screen = self.container.window.screen.coordinateSpace;
+        CGRect native = system.known ? system.frame : cutoutForText;
+        if (system.known && screen) native = [self.container convertRect:native fromCoordinateSpace:screen];
+        self.island.nativeIslandFrame = native;
     }
     self.island.cover.image = m.artwork;
     self.miniCover.image = m.artwork;

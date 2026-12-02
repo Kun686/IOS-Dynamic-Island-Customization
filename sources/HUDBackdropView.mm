@@ -4,6 +4,7 @@
 //
 
 #import "HUDBackdropView.h"
+#import "IKFrameRate.h"
 #import "../headers/CAFilter.h"
 
 #if __has_include(<UIKit/UIGlassEffect.h>)
@@ -82,6 +83,48 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 + (Class)layerClass { return CAGradientLayer.class; }
 @end
 
+// Keep the calibrated ring; only its visible part changes as the system
+// capsule moves through it. CALayer does not support nested mask layers.
+@interface IKSamplingMask : CAShapeLayer
+@property (nonatomic, strong) UIBezierPath *boundary;
+- (BOOL)exclude:(CGRect)hole radiusX:(CGFloat)radiusX;
+@end
+
+@implementation IKSamplingMask {
+    CGRect _lastHole;
+    CGFloat _lastRadiusX;
+    BOOL _dirty;
+}
+- (void)setBoundary:(UIBezierPath *)boundary {
+    _boundary = boundary;
+    _dirty = YES;
+}
+- (BOOL)exclude:(CGRect)hole radiusX:(CGFloat)rx {
+    if (!_dirty && CGRectEqualToRect(hole, _lastHole) && rx == _lastRadiusX) return NO;
+    _dirty = NO;
+    _lastHole = hole;
+    _lastRadiusX = rx;
+    if (CGRectIsEmpty(hole)) {
+        self.path = self.boundary.CGPath;
+    } else {
+        CGPathRef capsule = CGPathCreateWithRoundedRect(hole, rx, hole.size.height / 2, NULL);
+        CGPathRef visible = NULL;
+        if (@available(iOS 16.0, *))
+            visible = CGPathCreateCopyBySubtractingPath(self.boundary.CGPath, capsule, true);
+        self.path = visible;
+        if (visible) CGPathRelease(visible);
+        CGPathRelease(capsule);
+    }
+    return YES;
+}
+@end
+
+@interface IKGlassEffectMask : UIView
+@end
+@implementation IKGlassEffectMask
++ (Class)layerClass { return IKSamplingMask.class; }
+@end
+
 @implementation IKGlassSurface {
     HUDBackdropView *_lens;
     CAFilter *_displacement;
@@ -91,6 +134,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CAGradientLayer *_lowerReflection;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
+    IKGlassEffectMask *_nativeMask;
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
@@ -227,7 +271,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
                 [filter setValue:@1 forKey:@"inputAspectRatio"];
                 HUDBackdropView *view = [HUDBackdropView new];
                 view.opaque = NO;
-                CAShapeLayer *mask = [CAShapeLayer layer];
+                IKSamplingMask *mask = [IKSamplingMask layer];
                 mask.fillRule = kCAFillRuleEvenOdd;
                 view.layer.mask = mask;
                 view.layer.filters = @[filter];
@@ -275,13 +319,13 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             HUDBackdropView *view = _rimBands[i];
             view.transform = CGAffineTransformIdentity;
             view.frame = rect;
-            CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
+            IKSamplingMask *mask = (IKSamplingMask *)view.layer.mask;
             mask.frame = view.bounds;
             UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, outer, outer)
                                                              cornerRadius:MAX(0, radius - outer)];
             [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, inner, inner)
                                                         cornerRadius:MAX(0, radius - inner)]];
-            mask.path = ring.CGPath;
+            mask.boundary = ring;
             CGFloat offset = band * IKRefractedOffset((start + end) * 0.5);
             CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
             CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
@@ -390,6 +434,53 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     [self setNeedsLayout];
 }
 
+- (void)setNativeCapsule:(CGRect)capsule {
+    if (CGRectEqualToRect(_nativeCapsule, capsule)) return;
+    _nativeCapsule = capsule;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSamplingExclusion:(CGFloat)band {
+    CGRect guard = CGRectZero;
+    if (!CGRectIsEmpty(self.nativeCapsule)) {
+        // Both axes of a calibrated band can stretch to 1.25x. Also allow
+        // for the press ripple and a pixel of filtering at the silhouette.
+        CGFloat inset = hypot(1.25 * band, 1.25 * band) + 4;
+        CGRect padded = CGRectInset(self.nativeCapsule, -inset, -inset);
+        if (CGRectIntersectsRect(self.bounds, padded)) guard = padded;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (UIView *view in _rimBands) {
+        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [view convertRect:guard fromView:self];
+        CGFloat rx = CGRectIsEmpty(local) ? 0 : guard.size.height / 2 * local.size.width / guard.size.width;
+        [(IKSamplingMask *)view.layer.mask exclude:local radiusX:rx];
+    }
+    if (CGRectIsEmpty(guard)) {
+        _lens.layer.mask = nil;
+        if (_nativeMask) _native.maskView = nil;
+        _nativeMask = nil;
+    } else if (_lens || _native) {
+        IKSamplingMask *mask = (IKSamplingMask *)_lens.layer.mask;
+        if (_native) {
+            if (!_nativeMask) _nativeMask = [IKGlassEffectMask new];
+            mask = (IKSamplingMask *)_nativeMask.layer;
+        } else if (!mask) {
+            mask = [IKSamplingMask layer];
+            _lens.layer.mask = mask;
+        }
+        if (!mask.boundary || !CGRectEqualToRect(mask.frame, self.bounds)) {
+            if (_native) _nativeMask.frame = self.bounds;
+            else mask.frame = self.bounds;
+            mask.boundary = [UIBezierPath bezierPathWithRect:mask.bounds];
+        }
+        BOOL changed = [mask exclude:guard radiusX:guard.size.height / 2];
+        // UIKit copies the mask into the native effect's internal views.
+        if (_native && (changed || !_native.maskView)) _native.maskView = _nativeMask;
+    }
+    [CATransaction commit];
+}
+
 - (void)setGeometryTransition:(BOOL)transition {
     if (_geometryTransition == transition) return;
     _geometryTransition = transition;
@@ -464,6 +555,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     _edge.layer.cornerRadius = radius;
     CGFloat band = MIN(self.refractionWidth, shortSide / 4);
     if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
+    [self layoutSamplingExclusion:band];
     BOOL detailedRim = _lens || _rimBands.count == 4;
     _caustic.hidden = _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim || shortSide <= 0;
     if (detailedRim && shortSide > 0) {
@@ -510,7 +602,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeScale(x, y, 1)]];
     }
     wave.values = values;
-    [self.layer addAnimation:wave forKey:@"ik.glass.ripple"];
+    IKAddAnimation(self.layer, wave, @"ik.glass.ripple");
 }
 
 - (void)stopGeometryAnimations {

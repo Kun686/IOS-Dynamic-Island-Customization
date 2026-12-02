@@ -1,17 +1,20 @@
 // Exercise the shipping UIKit view, including its sublayers, without a player or window server.
 #import "IKIslandView.h"
 #import "IKCoverLayout.h"
+#import "IKFrameRate.h"
 
 @interface IKIslandView (LayoutFixture)
 - (void)layoutContentForSize:(CGSize)size;
 - (void)advanceGlassMorphToTime:(CFTimeInterval)time;
 - (BOOL)reduceGlassMotion;
 - (CADisplayLink *)newShellDisplayLink;
+- (void)followShell:(CADisplayLink *)link;
 @end
 
 // The fixture delivers explicit frame timestamps without a window server.
 @interface IKManualFrameClock : NSObject
-@property (nonatomic) NSInteger preferredFramesPerSecond;
+@property (nonatomic) CAFrameRateRange preferredFrameRateRange;
+@property (nonatomic) CFTimeInterval timestamp, targetTimestamp;
 @end
 @implementation IKManualFrameClock
 - (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {}
@@ -233,6 +236,62 @@ static CAAnimation *animationWithPrefix(CALayer *layer, NSString *prefix) {
     return nil;
 }
 
+// The screenshot uses a 10 pt band and the compact system capsule begins
+// 1.5 pt below the glass. The test samples a halo pixel *outside* the pill
+// as well as a point on the same ring which must keep bending the backdrop.
+static BOOL hasOpticsAt(IKGlassSurface *surface, CGPoint point) {
+    NSArray *bands = [surface valueForKey:@"rimBands"];
+    UIView *lens = [surface valueForKey:@"lens"];
+    if (lens) bands = @[lens];
+    for (UIView *band in bands) {
+        CGPoint local = [band convertPoint:point fromView:surface];
+        CAShapeLayer *mask = (CAShapeLayer *)band.layer.mask;
+        if (!mask || CGPathContainsPoint(mask.path, NULL, local, true)) return YES;
+    }
+    return NO;
+}
+
+static void verifyNativeSamplingExclusion(void) {
+    for (IKGlassSurface *s in @[[IKMissingMapGlass new], [IKLegacyGlass new]]) {
+        s.frame = CGRectMake(0, 0, 360, 94.7);
+        s.refractionWidth = 10;
+        s.nativeCapsule = CGRectMake(117.3, 1.5, 125.3, 36.7);
+        for (NSNumber *heat in @[@(NSProcessInfoThermalStateNominal), @(NSProcessInfoThermalStateSerious)]) {
+            [s updateLensForReducedTransparency:NO thermalState:heat.integerValue];
+            [s layoutIfNeeded];
+            check(!hasOpticsAt(s, CGPointMake(180, 2)) && !hasOpticsAt(s, CGPointMake(180, 0.5)) &&
+                  hasOpticsAt(s, CGPointMake(60, 0.5)), "protect both the native pill and its sampling halo");
+            s.geometryTransition = YES;
+            s.bounds = CGRectMake(0, 0, 333, 80);
+            s.nativeCapsule = CGRectMake(105, 1.5, 125.3, 36.7);
+            [s layoutIfNeeded];
+            check(!hasOpticsAt(s, CGPointMake(170, 0.5)) && hasOpticsAt(s, CGPointMake(50, 0.5)),
+                  "the cutout stays in surface coordinates while a sampling band stretches");
+            s.geometryTransition = NO;
+            s.bounds = CGRectMake(0, 0, 360, 94.7);
+            s.nativeCapsule = CGRectMake(117.3, 1.5, 125.3, 36.7);
+        }
+        s.nativeCapsule = CGRectZero;
+        [s layoutIfNeeded];
+        check(hasOpticsAt(s, CGPointMake(180, 0.5)), "standalone and cleared previews recover the whole rim");
+    }
+    IKMissingMapGlass *surface = [IKMissingMapGlass new];
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    surface.refractionWidth = 10;
+    surface.geometryTransition = YES;
+    CFTimeInterval start = CACurrentMediaTime();
+    for (NSUInteger i = 0; i < 96; i++) {
+        CGFloat t = (i < 48 ? i : 95 - i) / 47.0;
+        CGFloat width = 260 + 100 * t;
+        surface.bounds = CGRectMake(0, 0, width, 57 + 38 * t);
+        surface.nativeCapsule = CGRectMake((width - 125.3) / 2, 1.5, 125.3, 36.7);
+        [surface layoutIfNeeded];
+        check(!hasOpticsAt(surface, CGPointMake(width / 2, 0.5)) &&
+              hasOpticsAt(surface, CGPointMake(0.5, surface.bounds.size.height / 2)), "protected edge and unprotected outer rim track the moving shell");
+    }
+    printf("Masked four-band layout: 96 model frames in %.1f ms (host CPU)\n", (CACurrentMediaTime() - start) * 1000);
+}
+
 static void verifyDroplet(void) {
     CGRect compact = CGRectMake(138, 10, 84, 34);
     CGRect lyric = CGRectMake(20, 10, 320, 58);
@@ -297,15 +356,26 @@ static void verifyDroplet(void) {
     IKManualFrameClock *clock = [warm valueForKey:@"sizeLink"];
     [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
     [warm advanceGlassMorphToTime:(tick += 0.01)];
-    check(clock && clock.preferredFramesPerSecond == 30, "an active water drop drops to 30 Hz when serious");
+    CAFrameRateRange range = IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond);
+    check(clock && clock.preferredFrameRateRange.preferred == range.preferred &&
+          IKMotionFrameRate(120).preferred == 120 && IKMotionFrameRate(60).maximum == 60,
+          "prefer the screen peak during a transition with the system free to adapt");
+    for (NSUInteger i = 0; i < 4; i++) {
+        clock.timestamp = tick + i / 120.0;
+        clock.targetTimestamp = clock.timestamp + 1.0 / 120;
+        [warm followShell:(id)clock];
+    }
     [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
     [warm advanceGlassMorphToTime:(tick += 0.01)];
-    check(clock.preferredFramesPerSecond == 0 && clock == [warm valueForKey:@"sizeLink"], "cooldown restores the same clock");
+    check(clock.preferredFrameRateRange.preferred == range.preferred && clock == [warm valueForKey:@"sizeLink"], "cooldown keeps the same high refresh clock");
     [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
     [warm advanceGlassMorphToTime:(tick += 0.01)];
     [warm beginFollowingShell];
-    check(clock.preferredFramesPerSecond == 0 && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover restores default pacing");
+    check(clock.preferredFrameRateRange.preferred == range.preferred && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover keeps adaptive pacing");
     [warm endFollowingShell];
+    NSDictionary *sample = [warm playbackGeometryForLyricRow:1][@"motion"];
+    check([sample[@"intervals"] integerValue] == 3 && near([sample[@"callbackHz"] doubleValue], 120, 0.01) &&
+          near([sample[@"maxGapMs"] doubleValue], 1000.0 / 120, 0.01), "measure delivered display link intervals");
 
     IKMotionFixture *unclocked = [[IKMotionFixture alloc] initWithFrame:compact];
     unclocked.noClock = YES;
@@ -1145,6 +1215,7 @@ int main(void) { @autoreleasepool {
     check(![island valueForKey:@"glassSurface"] && [island.backgroundColor isEqual:UIColor.blackColor],
           "classic appearance starts with a black shell and no live backdrop");
     island.liquidGlass = YES;
+    island.coversCutout = YES;
     island.nativeIslandFrame = CGRectMake(120, 14, 150, 36);
     [island layoutIfNeeded];
     IKGlassSurface *glass = [island valueForKey:@"glassSurface"];
@@ -1152,6 +1223,9 @@ int main(void) { @autoreleasepool {
     check(glass && !glass.userInteractionEnabled && !island.opaque && CGRectEqualToRect(glass.frame, island.bounds) &&
           [island.subviews indexOfObject:glass] < [island.subviews indexOfObject:foreground],
           "glass occupies only the shell below the original sharp content");
+    check([island.subviews indexOfObject:occluder] > [island.subviews indexOfObject:glass] &&
+          [island.subviews indexOfObject:occluder] < [island.subviews indexOfObject:foreground] &&
+          CGRectEqualToRect(glass.nativeCapsule, occluder.frame), "native black cover over glass, content over the cover");
     check(!occluder.hidden && CGRectEqualToRect([island convertRect:occluder.frame toView:parent], island.nativeIslandFrame),
           "cover the system activity in the original coordinate space");
     [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -1161,6 +1235,11 @@ int main(void) { @autoreleasepool {
     printf("System material selected: %s\n", glass.materialStatus.UTF8String);
     if (native) {
         UIVisualEffectView *original = [glass valueForKey:@"native"];
+        CAShapeLayer *mask = (id)original.maskView.layer;
+        check(mask && !glass.layer.mask &&
+              !CGPathContainsPoint(mask.path, NULL, CGPointMake(150, 4), true) &&
+              CGPathContainsPoint(mask.path, NULL, CGPointMake(32, 4), true),
+              "only the native effect view receives its exclusion mask");
         [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
         [glass layoutIfNeeded];
         check(original && original == [glass valueForKey:@"native"] && [glass.materialStatus isEqual:@"nativeClear"],
@@ -1173,6 +1252,7 @@ int main(void) { @autoreleasepool {
         [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     }
     verifyRimBands();
+    verifyNativeSamplingExclusion();
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [legacy layoutIfNeeded];
@@ -1198,6 +1278,8 @@ int main(void) { @autoreleasepool {
     [legacy layoutIfNeeded];
     [legacy ripple];
     CAKeyframeAnimation *wave = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
+    if (wave) check(wave.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond).preferred,
+                    "the installed ripple animation carries the display rate preference");
     BOOL insideShell = YES;
     CGFloat minX = 1, minY = 1;
     for (NSValue *value in wave.values) {

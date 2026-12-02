@@ -1,4 +1,5 @@
 #import "IKCoverLayout.h"
+#import "IKFrameRate.h"
 #import "IKIslandView.h"
 
 static void IKGlassTextShadow(UILabel *label, BOOL glass) {
@@ -122,7 +123,7 @@ static void IKGlassTextShadow(UILabel *label, BOOL glass) {
     a.duration = self.period;
     a.repeatCount = HUGE_VALF;
     a.removedOnCompletion = NO;
-    [layer addAnimation:a forKey:@"ik.spin"];
+    IKAddAnimation(layer, a, @"ik.spin");
 }
 
 @end
@@ -188,7 +189,7 @@ static void IKGlassTextShadow(UILabel *label, BOOL glass) {
         a.repeatCount = HUGE_VALF;
         a.timeOffset = [delays[i] doubleValue];
         a.removedOnCompletion = NO;
-        [l addAnimation:a forKey:@"ik.bar"];
+        IKAddAnimation(l, a, @"ik.bar");
     }
 }
 
@@ -369,14 +370,14 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         fade.toValue = @1;
         fade.duration = duration;
         fade.timingFunction = ease;
-        [self.track.layer addAnimation:fade forKey:@"ik.lineFade"];
+        IKAddAnimation(self.track.layer, fade, @"ik.lineFade");
         if (push) {
             CABasicAnimation *rise = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
             rise.fromValue = @(travel);
             rise.toValue = @0;
             rise.duration = duration;
             rise.timingFunction = ease;
-            [self.track.layer addAnimation:rise forKey:@"ik.lineRise"];
+            IKAddAnimation(self.track.layer, rise, @"ik.lineRise");
         }
     }
 }
@@ -575,7 +576,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         s.autoreverses = YES;
         s.repeatCount = HUGE_VALF;
         s.removedOnCompletion = NO;
-        [trackLayer addAnimation:s forKey:@"ik.scroll"];
+        IKAddAnimation(trackLayer, s, @"ik.scroll");
         self.marqueeRunning = YES;
         return;
     }
@@ -620,7 +621,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         a.calculationMode = kCAAnimationLinear;
         a.fillMode = kCAFillModeForwards;
         a.removedOnCompletion = NO;
-        [self.fillMask addAnimation:a forKey:@"ik.fill"];
+        IKAddAnimation(self.fillMask, a, @"ik.fill");
     }
     if (scrolls) {
         CAKeyframeAnimation *s = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
@@ -630,7 +631,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         s.calculationMode = kCAAnimationLinear;
         s.fillMode = kCAFillModeForwards;
         s.removedOnCompletion = NO;
-        [trackLayer addAnimation:s forKey:@"ik.scroll"];
+        IKAddAnimation(trackLayer, s, @"ik.scroll");
     }
 }
 
@@ -761,7 +762,10 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CGRect _dropStart, _dropTarget;
     CFTimeInterval _dropLastTime;
     BOOL _dropMoving;
-    BOOL _dropClockLimited;
+    CFTimeInterval _firstTick, _previousTick, _largestTickGap;
+    NSUInteger _tickIntervals;
+    NSInteger _requestedHz;
+    NSDictionary *_lastMotionSample;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1033,7 +1037,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
             a.duration = MAX(1, self.glowSeconds);
             a.repeatCount = HUGE_VALF;
             a.removedOnCompletion = NO;
-            [spin addAnimation:a forKey:@"ik.glowSpin"];
+            IKAddAnimation(spin, a, @"ik.glowSpin");
         }
     } else {
         [spin removeAnimationForKey:@"ik.glowSpin"];
@@ -1050,7 +1054,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
         a.repeatCount = HUGE_VALF;
         a.removedOnCompletion = NO;
         a.timingFunction = ease;
-        [breath addAnimation:a forKey:@"ik.breath"];
+        IKAddAnimation(breath, a, @"ik.breath");
         for (UIView *caster in self.casters) {
             // 模糊半径跟着呼吸变：亮的时候光散得更开
             CABasicAnimation *blur = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
@@ -1061,7 +1065,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
             blur.repeatCount = HUGE_VALF;
             blur.removedOnCompletion = NO;
             blur.timingFunction = ease;
-            [caster.layer addAnimation:blur forKey:@"ik.breathBlur"];
+            IKAddAnimation(caster.layer, blur, @"ik.breathBlur");
         }
     } else if (!on) {
         [breath removeAnimationForKey:@"ik.breath"];
@@ -1088,8 +1092,10 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 }
 
 - (void)setFrame:(CGRect)frame {
+    BOOL moved = !CGPointEqualToPoint(self.frame.origin, frame.origin);
     [super setFrame:frame];
     self.backlight.frame = frame;
+    if (moved && self.glassSurface && !CGRectIsEmpty(self.nativeIslandFrame)) [self setNeedsLayout];
 }
 
 - (void)setTransform:(CGAffineTransform)transform {
@@ -1183,7 +1189,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     a.repeatCount = HUGE_VALF;
     a.removedOnCompletion = NO;
     a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [dot addAnimation:a forKey:@"ik.recordPulse"];
+    IKAddAnimation(dot, a, @"ik.recordPulse");
 }
 
 - (void)setCoversCutout:(BOOL)coversCutout {
@@ -1236,7 +1242,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     self.backgroundColor = outlineOnly || self.liquidGlass ? UIColor.clearColor : UIColor.blackColor;
     self.opaque = !outlineOnly && !self.liquidGlass;
     self.glassSurface.hidden = outlineOnly;
-    self.nativeCover.hidden = outlineOnly || CGRectIsEmpty(self.nativeIslandFrame);
+    self.nativeCover.hidden = outlineOnly || !self.coversCutout || CGRectIsEmpty(self.nativeIslandFrame);
     // 红色在白底和黑色的系统岛上都看得清
     self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.33 alpha:1].CGColor;
     self.layer.borderWidth = outlineOnly ? 1.5 : 0;
@@ -1254,7 +1260,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
         [self insertSubview:self.nativeCover atIndex:0];
         self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
         self.glassSurface.geometryTransition = self.resizingShell;
-        [self insertSubview:self.glassSurface aboveSubview:self.nativeCover];
+        [self insertSubview:self.glassSurface belowSubview:self.nativeCover];
         if (_pressed) self.content.transform = CGAffineTransformIdentity;
     } else {
         [self.glassSurface removeFromSuperview];
@@ -1370,7 +1376,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CAKeyframeAnimation *pulse = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
     pulse.values = @[@1, @0.975, @1];
     pulse.duration = 0.28;
-    [self.content.layer addAnimation:pulse forKey:@"interactionPulse"];
+    IKAddAnimation(self.content.layer, pulse, @"interactionPulse");
 }
 
 #pragma mark 文字
@@ -1419,8 +1425,11 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
 
 - (NSDictionary *)playbackGeometryForLyricRow:(NSUInteger)row {
     IKLineView *line = row == 1 ? self.row1 : row == 2 ? self.row2 : nil;
-    return @{@"capsule":IKDiagnosticFrame(IKPlaybackViewFrame(self)), @"row":IKDiagnosticFrame(IKPlaybackViewFrame(line)),
-             @"textWidth":@(line.textWidth), @"fitted":@(self.coversCutout && self.fitInset > 0)};
+    NSMutableDictionary *geometry = [@{@"capsule":IKDiagnosticFrame(IKPlaybackViewFrame(self)),
+        @"row":IKDiagnosticFrame(IKPlaybackViewFrame(line)), @"textWidth":@(line.textWidth),
+        @"fitted":@(self.coversCutout && self.fitInset > 0)} mutableCopy];
+    if (_lastMotionSample) geometry[@"motion"] = _lastMotionSample;
+    return geometry;
 }
 
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing {
@@ -1543,7 +1552,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         a.toValue = (__bridge id)path;
         a.duration = 0.25;
         a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        [shape addAnimation:a forKey:@"ik.progress"];
+        IKAddAnimation(shape, a, @"ik.progress");
     } else {
         [shape removeAnimationForKey:@"ik.progress"];
     }
@@ -1564,10 +1573,13 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     if (self.glassSurface) {
         self.glassSurface.frame = bounds;
         self.glassSurface.cornerLimit = radius;
+        CGRect local = self.superview && !CGRectIsEmpty(self.nativeIslandFrame)
+            ? [self convertRect:self.nativeIslandFrame fromView:self.superview] : CGRectZero;
+        self.glassSurface.nativeCapsule = local;
         [self.glassSurface layoutIfNeeded];
-        self.nativeCover.hidden = self.outlineOnly || CGRectIsEmpty(self.nativeIslandFrame);
-        if (!self.nativeCover.hidden && self.superview) {
-            self.nativeCover.frame = [self convertRect:self.nativeIslandFrame fromView:self.superview];
+        self.nativeCover.hidden = self.outlineOnly || !self.coversCutout || CGRectIsEmpty(local) || !CGRectIntersectsRect(bounds, local);
+        if (!self.nativeCover.hidden) {
+            self.nativeCover.frame = local;
             self.nativeCover.layer.cornerRadius = CGRectGetHeight(self.nativeCover.bounds) / 2;
         }
     }
@@ -1600,7 +1612,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     void (^add)(CALayer *, CAAnimation *, NSString *, NSTimeInterval) = ^(CALayer *layer, CAAnimation *a, NSString *key, NSTimeInterval wait) {
         a.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay + wait;
         a.fillMode = kCAFillModeBackwards;
-        [layer addAnimation:a forKey:key];
+        IKAddAnimation(layer, a, key);
     };
     CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
     pop.fromValue = @0.4;
@@ -1638,12 +1650,6 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     return UIAccessibilityIsReduceMotionEnabled() || self.glassSurface.thermalState >= NSProcessInfoThermalStateCritical;
 }
 
-- (void)setDropClockLimited:(BOOL)limited {
-    if (_dropClockLimited == limited) return;
-    _dropClockLimited = limited;
-    self.sizeLink.preferredFramesPerSecond = limited ? 30 : 0;
-}
-
 - (void)morphGlassToFrame:(CGRect)target {
     if (!_dropMoving) {
         CALayer *visible = self.layer.presentationLayer;
@@ -1667,7 +1673,6 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     _dropStart = self.frame;
     _dropTarget = target;
     if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart)) [self finishGlassMorph];
-    else [self setDropClockLimited:self.glassSurface.thermalState == NSProcessInfoThermalStateSerious];
 }
 
 - (void)cancelGlassMorph {
@@ -1692,7 +1697,6 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         [self finishGlassMorph];
         return;
     }
-    [self setDropClockLimited:self.glassSurface.thermalState == NSProcessInfoThermalStateSerious];
     CGSize from = _dropStart.size, to = _dropTarget.size;
     CGFloat allowance = self.coversCutout ? 0 : 3;
     CGFloat minW = MAX(1, MIN(from.width, to.width) - allowance);
@@ -1737,7 +1741,6 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)beginFollowingShell {
-    [self setDropClockLimited:NO];
     _dropMoving = NO;
     self.glassSurface.surfaceStrain = 0;
     if (self.resizingShell) return;
@@ -1746,12 +1749,20 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     self.drawnSize = (self.layer.presentationLayer ?: self.layer).bounds.size;
     self.drawnFit = self.drawnSize;
     self.sizeLink = [self newShellDisplayLink];
+    UIScreen *screen = self.window.screen ?: UIScreen.mainScreen;
+    _requestedHz = screen.maximumFramesPerSecond > 0 ? screen.maximumFramesPerSecond : 60;
+    if (@available(iOS 15.0, *)) self.sizeLink.preferredFrameRateRange = IKMotionFrameRate(_requestedHz);
+    else self.sizeLink.preferredFramesPerSecond = _requestedHz;
+    _firstTick = _previousTick = _largestTickGap = 0;
+    _tickIntervals = 0;
     [self.sizeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self setNeedsLayout];
 }
 
 - (void)endFollowingShell {
-    _dropClockLimited = NO;
+    if (self.sizeLink && _tickIntervals >= 2 && _previousTick > _firstTick)
+        _lastMotionSample = @{@"preferred":@(_requestedHz), @"intervals":@(_tickIntervals),
+            @"callbackHz":@(_tickIntervals / (_previousTick - _firstTick)), @"maxGapMs":@(_largestTickGap * 1000)};
     _dropMoving = NO;
     self.glassSurface.surfaceStrain = 0;
     self.resizingShell = NO;
@@ -1764,6 +1775,15 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)followShell:(CADisplayLink *)link {
+    if (link != self.sizeLink) return;
+    CFTimeInterval tick = link.timestamp;
+    if (tick > _previousTick) {
+        if (_previousTick > 0) {
+            _tickIntervals++;
+            _largestTickGap = MAX(_largestTickGap, tick - _previousTick);
+        } else _firstTick = tick;
+        _previousTick = tick;
+    }
     if (_dropMoving) {
         [self advanceGlassMorphToTime:link.targetTimestamp];
         return;
@@ -2233,7 +2253,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     pop.keyTimes = @[@0, @0.3, @0.6, @0.8, @1];
     pop.duration = 0.55;
     pop.beginTime = [self.iconView.layer convertTime:now fromLayer:nil] + untilSeen;
-    [self.iconView.layer addAnimation:pop forKey:@"ik.pop"];
+    IKAddAnimation(self.iconView.layer, pop, @"ik.pop");
     if (self.style == IKFlyStyleEcho) {
         CABasicAnimation *travel = [CABasicAnimation animationWithKeyPath:@"position.x"];
         travel.fromValue = @3;
@@ -2250,19 +2270,18 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
         pulse.duration = travel.duration;
         pulse.repeatCount = HUGE_VALF;
         pulse.beginTime = [self.echoArc convertTime:now fromLayer:nil];
-        [self.echoArc addAnimation:pulse forKey:@"ik.echo"];
+        IKAddAnimation(self.echoArc, pulse, @"ik.echo");
     } else if (self.style == IKFlyStyleComet) {
         // 光尾像火苗一样一伸一缩
-        [self.tailLayer addAnimation:IKFlySwing(@"transform.scale.x", @0.8, @1.05, 0.42, 0) forKey:@"ik.flutter"];
-        [self.tailLayer addAnimation:IKFlySwing(@"opacity", @0.7, @1, 0.42, 0) forKey:@"ik.glow"];
+        IKAddAnimation(self.tailLayer, IKFlySwing(@"transform.scale.x", @0.8, @1.05, 0.42, 0), @"ik.flutter");
+        IKAddAnimation(self.tailLayer, IKFlySwing(@"opacity", @0.7, @1, 0.42, 0), @"ik.glow");
     } else if (self.style == IKFlyStylePlane) {
         // 横幅轻轻起伏；纸飞机起伏得快一点、大一点，机头跟着一抬一低，线跟着它动
-        [self.layer addAnimation:IKFlySwing(@"transform.translation.y", @(-2), @2, 0.9, begin) forKey:@"ik.bob"];
+        IKAddAnimation(self.layer, IKFlySwing(@"transform.translation.y", @(-2), @2, 0.9, begin), @"ik.bob");
         CFTimeInterval planeBegin = [self.planeLayer convertTime:now fromLayer:nil];
-        [self.planeLayer addAnimation:IKFlySwing(@"transform.translation.y", @(-3.5), @3.5, 0.6, planeBegin) forKey:@"ik.bob"];
-        [self.planeLayer addAnimation:IKFlySwing(@"transform.rotation.z", @0.13, @(-0.13), 0.6, planeBegin - 0.3) forKey:@"ik.tilt"];
-        [self.ropeLayer addAnimation:IKFlySwing(@"path", (__bridge id)[self ropePathWithLift:-3.5], (__bridge id)[self ropePathWithLift:3.5], 0.6, planeBegin)
-                              forKey:@"ik.rope"];
+        IKAddAnimation(self.planeLayer, IKFlySwing(@"transform.translation.y", @(-3.5), @3.5, 0.6, planeBegin), @"ik.bob");
+        IKAddAnimation(self.planeLayer, IKFlySwing(@"transform.rotation.z", @0.13, @(-0.13), 0.6, planeBegin - 0.3), @"ik.tilt");
+        IKAddAnimation(self.ropeLayer, IKFlySwing(@"path", (__bridge id)[self ropePathWithLift:-3.5], (__bridge id)[self ropePathWithLift:3.5], 0.6, planeBegin), @"ik.rope");
     } else if (self.style == IKFlyStyleBounce) {
         // 跳一下（起跳拉长、落地压扁、回弹），然后滑一段。节拍对着同一个时钟：同时在场的几条一起跳，上下两行不会一上一下碰到
         CFTimeInterval beat = floor(now / IKFlyHopCycle) * IKFlyHopCycle;
@@ -2285,7 +2304,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
             hop.duration = IKFlyHopCycle;
             hop.repeatCount = HUGE_VALF;
             hop.beginTime = hopBegin;
-            [self.layer addAnimation:hop forKey:[@"ik.hop." stringByAppendingString:keyPath]];
+            IKAddAnimation(self.layer, hop, [@"ik.hop." stringByAppendingString:keyPath]);
         }
         // 落地时图标晃两下
         CAKeyframeAnimation *wiggle = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
@@ -2294,7 +2313,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
         wiggle.duration = IKFlyHopCycle;
         wiggle.repeatCount = HUGE_VALF;
         wiggle.beginTime = [self.iconView.layer convertTime:beat fromLayer:nil];
-        [self.iconView.layer addAnimation:wiggle forKey:@"ik.wiggle"];
+        IKAddAnimation(self.iconView.layer, wiggle, @"ik.wiggle");
     }
 }
 
@@ -2447,7 +2466,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     // 不钉的话动画从提交那一刻才开始：now 取得早、之后主线程又被别的事（比如写日志）拖住时，
     // 横幅实际比放行时间算的晚进场，同一行的下一条可能贴上它的尾巴（审查 #292）
     fly.beginTime = [item.layer convertTime:now fromLayer:nil];
-    [item.layer addAnimation:fly forKey:@"ik.fly"];
+    IKAddAnimation(item.layer, fly, @"ik.fly");
     [item startStyleAnimationsAt:now from:from speed:self.speed stageWidth:W];
     __weak typeof(self) weak = self;
     __weak IKFlyByItem *weakItem = item;

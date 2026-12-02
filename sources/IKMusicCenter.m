@@ -1148,6 +1148,12 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
             [sample[@"lyricRow"] isKindOfClass:NSNumber.class] ? [sample[@"lyricRow"] unsignedLongValue] : 0UL];
     NSDictionary *geometry = [sample[@"geometry"] isKindOfClass:NSDictionary.class] ? sample[@"geometry"] : nil;
     if (!geometry.count) return summary;
+    NSDictionary *motion = [geometry[@"motion"] isKindOfClass:NSDictionary.class] ? geometry[@"motion"] : nil;
+    if (IKNumber(motion[@"intervals"]) >= 2) {
+        summary = [summary stringByAppendingFormat:@"\n  最近一次胶囊过渡 preferred=%.0f Hz callback=%.1f Hz maxGap=%.1f ms intervals=%.0f",
+                   IKNumber(motion[@"preferred"]), IKNumber(motion[@"callbackHz"]),
+                   IKNumber(motion[@"maxGapMs"]), IKNumber(motion[@"intervals"])];
+    }
     return [summary stringByAppendingFormat:@"\n  geometry fitted=%d capsule=%@ row=%@ textWidth=%.1f native=%@ cutoutBottom=%.1f",
         IKNumber(geometry[@"fitted"]) != 0, IKHUDRectSummary(geometry[@"capsule"]), IKHUDRectSummary(geometry[@"row"]),
         IKNumber(geometry[@"textWidth"]), IKHUDRectSummary(geometry[@"native"]), IKNumber(geometry[@"cutoutBottom"])];

@@ -20,6 +20,8 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @property (nonatomic) CGFloat cornerLimit;
 @property (nonatomic) CGFloat tintPercent;
 @property (nonatomic) CGFloat refractionWidth;
+// System capsule in the surface's coordinates. CGRectZero for isolated previews.
+@property (nonatomic) CGRect nativeCapsule;
 @property (nonatomic) BOOL geometryTransition;
 @property (nonatomic, readonly) NSProcessInfoThermalState thermalState;
 @property (nonatomic) CGFloat surfaceStrain; // signed rate of stretch, normalized to -1...1

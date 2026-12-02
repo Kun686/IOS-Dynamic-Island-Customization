@@ -153,7 +153,8 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check([center.bridgeLyric isEqual:@"上句"] && center.currentElapsed < 3,
           "prefer a known system position even to a newer metadata snapshot");
     NSDictionary *geometry = @{@"fitted":@YES, @"capsule":@[@10,@8,@190,@65], @"row":@[@20,@51,@170,@16],
-                               @"native":@[@15,@12,@180,@36], @"textWidth":@183.5, @"cutoutBottom":@46};
+                               @"native":@[@15,@12,@180,@36], @"textWidth":@183.5, @"cutoutBottom":@46,
+                               @"motion":@{@"preferred":@120, @"intervals":@20, @"callbackHz":@80, @"maxGapMs":@25}};
     [NSFileManager.defaultManager removeItemAtPath:IKHUDPlaybackPath() error:nil];
     [center recordHUDPlaybackState:2 hiddenRows:2 visible:YES lyricText:YES lyricRow:1 geometry:geometry];
     check(![NSFileManager.defaultManager fileExistsAtPath:IKHUDPlaybackPath()], "rendering keeps the snapshot in memory");
@@ -171,6 +172,8 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
           "diagnostic exports the selected lyric number and layout without lyric text");
     check([report containsString:@"geometry fitted=1 capsule=[10.0 8.0 190.0 65.0] row=[20.0 51.0 170.0 16.0] textWidth=183.5 native=[15.0 12.0 180.0 36.0] cutoutBottom=46.0"],
           "export the screen layout and the calibrated cutout as numeric geometry");
+    check([report containsString:@"preferred=120 Hz callback=80.0 Hz maxGap=25.0 ms intervals=20"],
+          "export actual callback cadence separately from the requested rate");
     NSMutableDictionary *beforeSleep = [center.hudPlaybackSnapshot mutableCopy];
     beforeSleep[@"wall"] = @([beforeSleep[@"wall"] doubleValue] - 120);
     center.hudPlaybackSnapshot = beforeSleep;

@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 
 #import "HUDPresetPosition.h"
+#import "IKFrameRate.h"
 #import "HUDRootViewController.h"
 #import "HUDBackdropLabel.h"
 #import "IKController.h"
@@ -1221,7 +1222,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animation.removedOnCompletion = YES;
     animation.fillMode = kCAFillModeForwards;
     animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [_lockedView.layer addAnimation:animation forKey:@"opacity"];
+    IKAddAnimation(_lockedView.layer, animation, @"opacity");
 
     [_speedLabel.layer removeAllAnimations];
     CABasicAnimation *animationReverse = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -1233,7 +1234,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animationReverse.removedOnCompletion = YES;
     animationReverse.fillMode = kCAFillModeForwards;
     animationReverse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [_speedLabel.layer addAnimation:animationReverse forKey:@"opacity"];
+    IKAddAnimation(_speedLabel.layer, animationReverse, @"opacity");
 }
 
 - (void)panGestureRecognized:(UIPanGestureRecognizer *)sender
