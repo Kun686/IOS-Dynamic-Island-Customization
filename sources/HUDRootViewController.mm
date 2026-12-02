@@ -1222,7 +1222,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animation.removedOnCompletion = YES;
     animation.fillMode = kCAFillModeForwards;
     animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    IKAddAnimation(_lockedView.layer, animation, @"opacity");
+    IKAddTransition(_lockedView.layer, animation, @"opacity");
 
     [_speedLabel.layer removeAllAnimations];
     CABasicAnimation *animationReverse = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -1234,7 +1234,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animationReverse.removedOnCompletion = YES;
     animationReverse.fillMode = kCAFillModeForwards;
     animationReverse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    IKAddAnimation(_speedLabel.layer, animationReverse, @"opacity");
+    IKAddTransition(_speedLabel.layer, animationReverse, @"opacity");
 }
 
 - (void)panGestureRecognized:(UIPanGestureRecognizer *)sender

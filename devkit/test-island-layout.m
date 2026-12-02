@@ -24,9 +24,15 @@
 @interface IKMotionFixture : IKIslandView
 @property (nonatomic) BOOL reduced;
 @property (nonatomic) BOOL noClock;
+@property (nonatomic) NSProcessInfoThermalState fixtureHeat;
 @end
 @implementation IKMotionFixture
 - (BOOL)reduceGlassMotion { return self.reduced; }
+- (NSProcessInfoThermalState)shellThermalState { return self.fixtureHeat; }
+- (void)setFixtureHeat:(NSProcessInfoThermalState)heat {
+    _fixtureHeat = heat;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoThermalStateDidChangeNotification object:nil];
+}
 - (CADisplayLink *)newShellDisplayLink { return self.noClock ? nil : (id)[IKManualFrameClock new]; }
 @end
 
@@ -55,6 +61,19 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 @interface IKMissingMapGlass : IKLegacyGlass @end
 @implementation IKMissingMapGlass
 - (id)displacementFilter { return nil; }
+@end
+
+@interface IKSamplingMask : CAShapeLayer
+@property (nonatomic, strong) UIBezierPath *boundary;
+- (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED;
+@end
+@interface IKFaultableMask : IKSamplingMask
+@property (nonatomic) BOOL fail;
+@end
+@implementation IKFaultableMask
+- (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED {
+    return self.fail ? NULL : [super newVisiblePathOutside:capsule];
+}
 @end
 
 @interface IKFilterWithoutInputKeys : NSObject @end
@@ -280,16 +299,49 @@ static void verifyNativeSamplingExclusion(void) {
     surface.refractionWidth = 10;
     surface.geometryTransition = YES;
     CFTimeInterval start = CACurrentMediaTime();
+    CGPathRef lastPath = NULL;
+    NSUInteger changes = 0;
     for (NSUInteger i = 0; i < 96; i++) {
         CGFloat t = (i < 48 ? i : 95 - i) / 47.0;
         CGFloat width = 260 + 100 * t;
         surface.bounds = CGRectMake(0, 0, width, 57 + 38 * t);
         surface.nativeCapsule = CGRectMake((width - 125.3) / 2, 1.5, 125.3, 36.7);
         [surface layoutIfNeeded];
+        UIView *outer = [[surface valueForKey:@"rimBands"] firstObject];
+        CGPathRef path = ((CAShapeLayer *)outer.layer.mask).path;
+        if (path != lastPath) {
+            if (lastPath) CGPathRelease(lastPath);
+            lastPath = CGPathRetain(path);
+            changes++;
+        }
         check(!hasOpticsAt(surface, CGPointMake(width / 2, 0.5)) &&
               hasOpticsAt(surface, CGPointMake(0.5, surface.bounds.size.height / 2)), "protected edge and unprotected outer rim track the moving shell");
     }
-    printf("Masked four-band layout: 96 model frames in %.1f ms (host CPU)\n", (CACurrentMediaTime() - start) * 1000);
+    if (lastPath) CGPathRelease(lastPath);
+    printf("Masked four-band layout: %lu outer mask changes on 96 model frames in %.1f ms (host CPU)\n",
+           (unsigned long)changes, (CACurrentMediaTime() - start) * 1000);
+    check(changes < 48, "reuse the calibrated exclusion for most frames even as the shell and cutout move");
+    surface.geometryTransition = NO;
+    [surface layoutIfNeeded];
+    UIView *outer = [[surface valueForKey:@"rimBands"] firstObject];
+    IKFaultableMask *fault = [IKFaultableMask layer];
+    fault.boundary = [(IKSamplingMask *)outer.layer.mask boundary];
+    fault.fail = YES;
+    outer.layer.mask = fault;
+    [surface setNeedsLayout]; [surface layoutIfNeeded];
+    check(!fault.path && [surface.fallbackReason isEqual:@"maskSubtract"], "mask failure hides the band and reports its cause");
+    fault.fail = NO;
+    surface.nativeCapsule = CGRectMake(-500, -500, 1200, 1200);
+    [surface layoutIfNeeded];
+    check(fault.path && CGPathIsEmpty(fault.path) && [surface.fallbackReason isEqual:@"mapFilter"],
+          "a completely covered ring is a valid empty result and clears the failure");
+    surface.nativeCapsule = CGRectMake(67.5, -36.7-17, 125.3, 36.7);
+    [surface layoutIfNeeded];
+    check(hasOpticsAt(surface, CGPointMake(130, 0.5)), "a hanging shell beyond the 16.5 pt halo keeps its full top rim");
+    surface.nativeCapsule = CGRectOffset(surface.nativeCapsule, 0, 3);
+    [surface layoutIfNeeded];
+    check(!hasOpticsAt(surface, CGPointMake(130, 0.5)) && hasOpticsAt(surface, CGPointMake(0.5, 28)),
+          "a nearby hanging shell excludes just the part that could sample the system island");
 }
 
 static void verifyDroplet(void) {
@@ -354,28 +406,31 @@ static void verifyDroplet(void) {
     [warm morphGlassToFrame:lyric];
     CFTimeInterval tick = [[warm valueForKey:@"dropLastTime"] doubleValue];
     IKManualFrameClock *clock = [warm valueForKey:@"sizeLink"];
-    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    warm.fixtureHeat = NSProcessInfoThermalStateSerious;
     [warm advanceGlassMorphToTime:(tick += 0.01)];
-    CAFrameRateRange range = IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond);
-    check(clock && clock.preferredFrameRateRange.preferred == range.preferred &&
-          IKMotionFrameRate(120).preferred == 120 && IKMotionFrameRate(60).maximum == 60,
-          "prefer the screen peak during a transition with the system free to adapt");
-    for (NSUInteger i = 0; i < 4; i++) {
-        clock.timestamp = tick + i / 120.0;
-        clock.targetTimestamp = clock.timestamp + 1.0 / 120;
-        [warm followShell:(id)clock];
-    }
-    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
+    CAFrameRateRange range = IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfoThermalStateFair);
+    check(clock && clock.preferredFrameRateRange.maximum <= 30 &&
+          IKMotionFrameRate(120, NSProcessInfoThermalStateNominal).preferred == 120 &&
+          IKMotionFrameRate(60, NSProcessInfoThermalStateFair).maximum == 60 &&
+          IKMotionFrameRate(120, NSProcessInfoThermalStateSerious).maximum == 30,
+          "serious heat caps an already running transition at 30 Hz");
+    warm.fixtureHeat = NSProcessInfoThermalStateFair;
     [warm advanceGlassMorphToTime:(tick += 0.01)];
     check(clock.preferredFrameRateRange.preferred == range.preferred && clock == [warm valueForKey:@"sizeLink"], "cooldown keeps the same high refresh clock");
-    [warm.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    warm.fixtureHeat = NSProcessInfoThermalStateSerious;
     [warm advanceGlassMorphToTime:(tick += 0.01)];
     [warm beginFollowingShell];
-    check(clock.preferredFrameRateRange.preferred == range.preferred && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover keeps adaptive pacing");
+    check(clock.preferredFrameRateRange.preferred == 30 && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover keeps the thermal cap");
+    for (NSUInteger i = 0; i < 4; i++) {
+        clock.timestamp = tick + i / 30.0;
+        clock.targetTimestamp = clock.timestamp + 1.0 / 30;
+        [warm followShell:(id)clock];
+    }
     [warm endFollowingShell];
     NSDictionary *sample = [warm playbackGeometryForLyricRow:1][@"motion"];
-    check([sample[@"intervals"] integerValue] == 3 && near([sample[@"callbackHz"] doubleValue], 120, 0.01) &&
-          near([sample[@"maxGapMs"] doubleValue], 1000.0 / 120, 0.01), "measure delivered display link intervals");
+    check([sample[@"preferred"] integerValue] == 30 && [sample[@"intervals"] integerValue] == 3 &&
+          near([sample[@"callbackHz"] doubleValue], 30, 0.01) && near([sample[@"maxGapMs"] doubleValue], 1000.0 / 30, 0.01),
+          "measure delivered intervals at the current request after a thermal change");
 
     IKMotionFixture *unclocked = [[IKMotionFixture alloc] initWithFrame:compact];
     unclocked.noClock = YES;
@@ -789,6 +844,8 @@ int main(void) { @autoreleasepool {
     [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:0 playing:YES];
     [k layoutIfNeeded];
     CAKeyframeAnimation *fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill && CAFrameRateRangeIsEqualToRange(fill.preferredFrameRateRange, CAFrameRateRangeDefault),
+          "continuous karaoke fill keeps the system frame rate");
     check([fill isKindOfClass:CAKeyframeAnimation.class] && fill.values.count == 4 && near(fill.duration, 3.5, 0.01) &&
           near([fill.keyTimes[1] doubleValue], 1 / 3.5, 0.01) && near([fill.keyTimes[2] doubleValue], 2 / 3.5, 0.01) &&
           near([fill.values[1] doubleValue], 0.5, 0.06) && near([fill.values[2] doubleValue], 0.5, 0.06) && [fill.values[3] doubleValue] == 1,
@@ -1093,6 +1150,9 @@ int main(void) { @autoreleasepool {
     CABasicAnimation *cometFly = (CABasicAnimation *)[comet.layer animationForKey:@"ik.fly"];
     CGFloat cw = comet.bounds.size.width, cometTrail = [[comet valueForKey:@"trail"] doubleValue];
     CAGradientLayer *tail = [comet valueForKey:@"tailLayer"];
+    CAAnimation *flutter = [tail animationForKey:@"ik.flutter"];
+    check(flutter && CAFrameRateRangeIsEqualToRange(flutter.preferredFrameRateRange, CAFrameRateRangeDefault),
+          "continuous flight decoration leaves pacing to Core Animation");
     CAEmitterLayer *sparks = [comet valueForKey:@"sparkLayer"];
     check(comet.style == IKFlyStyleComet && [[comet valueForKey:@"lead"] doubleValue] == 0 && cometTrail >= 84 && tail.superlayer == comet.layer &&
           sparks.superlayer == comet.layer && CGRectGetMaxX(tail.frame) > cw + 80 && CGRectGetMinX(tail.frame) < cw &&
@@ -1109,6 +1169,8 @@ int main(void) { @autoreleasepool {
           CGColorEqualToColor(comet.layer.shadowColor, green.CGColor) && sparks.emitterCells.firstObject.color, "a tint recolours the glow, the tail and the sparks");
     CALayer *cometIcon = ((UIView *)[comet valueForKey:@"iconView"]).layer;
     CAKeyframeAnimation *cometPop = (CAKeyframeAnimation *)[cometIcon animationForKey:@"ik.pop"];
+    check(cometPop && cometPop.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfo.processInfo.thermalState).preferred,
+          "the same banner requests the thermal-aware rate for its entrance");
     check([tail animationForKey:@"ik.flutter"] && cometPop && cometPop.beginTime > cometFly.beginTime && cometPop.beginTime < cometFly.beginTime + cometFly.duration,
           "the tail flutters and the icon pops once it has come into view");
     // 纸飞机：飞机和线在前面，所以起点更靠右；横幅和飞机各自起伏，幅度小于行距
@@ -1278,7 +1340,7 @@ int main(void) { @autoreleasepool {
     [legacy layoutIfNeeded];
     [legacy ripple];
     CAKeyframeAnimation *wave = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
-    if (wave) check(wave.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond).preferred,
+    if (wave) check(wave.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfo.processInfo.thermalState).preferred,
                     "the installed ripple animation carries the display rate preference");
     BOOL insideShell = YES;
     CGFloat minX = 1, minY = 1;

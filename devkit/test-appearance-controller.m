@@ -133,6 +133,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     }
     [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender" message:@"Message" avatar:portrait];
     check(![[island valueForKey:@"dropMoving"] boolValue], "notification preempts an active music morph");
+    [HarnessHUD setSystemFrames:@[]];
+    check([@{@"liquidGlass":@YES, @"placement":@1, @"cutoutWidth":@132, @"cutoutHeight":@38,
+             @"coverOffsetY":@2, @"coverExtraWidth":@80} writeToFile:IKPrefsPath atomically:YES], "configure a calibrated cutout");
+    [prefs reload];
+    [controller refresh];
+    CGRect calibrated = CGRectMake((root.bounds.size.width - 132) / 2, prefs.islandTop + 2, 132, 38);
+    check(island.coversCutout && CGRectEqualToRect(island.nativeIslandFrame, calibrated),
+          "missing system coordinates use the physical cutout without the wider cover margin");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

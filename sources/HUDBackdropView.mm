@@ -87,42 +87,47 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 // capsule moves through it. CALayer does not support nested mask layers.
 @interface IKSamplingMask : CAShapeLayer
 @property (nonatomic, strong) UIBezierPath *boundary;
-- (BOOL)exclude:(CGRect)hole radiusX:(CGFloat)radiusX;
+@property (nonatomic, readonly) BOOL subtractionFailed;
+- (void)exclude:(CGRect)hole radius:(CGSize)radius;
 @end
 
 @implementation IKSamplingMask {
     CGRect _lastHole;
-    CGFloat _lastRadiusX;
+    CGSize _lastRadius;
     BOOL _dirty;
 }
 - (void)setBoundary:(UIBezierPath *)boundary {
     _boundary = boundary;
     _dirty = YES;
 }
-- (BOOL)exclude:(CGRect)hole radiusX:(CGFloat)rx {
-    if (!_dirty && CGRectEqualToRect(hole, _lastHole) && rx == _lastRadiusX) return NO;
+- (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED {
+    if (@available(iOS 16.0, *))
+        return CGPathCreateCopyBySubtractingPath(self.boundary.CGPath, capsule, true);
+    return NULL;
+}
+- (void)exclude:(CGRect)hole radius:(CGSize)radius {
+    if (!_dirty && CGRectEqualToRect(hole, _lastHole) && CGSizeEqualToSize(radius, _lastRadius)) return;
     _dirty = NO;
     _lastHole = hole;
-    _lastRadiusX = rx;
+    _lastRadius = radius;
+    _subtractionFailed = NO;
     if (CGRectIsEmpty(hole)) {
         self.path = self.boundary.CGPath;
     } else {
-        CGPathRef capsule = CGPathCreateWithRoundedRect(hole, rx, hole.size.height / 2, NULL);
-        CGPathRef visible = NULL;
-        if (@available(iOS 16.0, *))
-            visible = CGPathCreateCopyBySubtractingPath(self.boundary.CGPath, capsule, true);
+        CGPathRef capsule = CGPathCreateWithRoundedRect(hole, radius.width, radius.height, NULL);
+        CGPathRef visible = capsule ? [self newVisiblePathOutside:capsule] : NULL;
+        _subtractionFailed = visible == NULL;
         self.path = visible;
         if (visible) CGPathRelease(visible);
-        CGPathRelease(capsule);
+        if (capsule) CGPathRelease(capsule);
     }
-    return YES;
 }
 @end
 
 @interface IKGlassEffectMask : UIView
 @end
 @implementation IKGlassEffectMask
-+ (Class)layerClass { return IKSamplingMask.class; }
++ (Class)layerClass { return CAShapeLayer.class; }
 @end
 
 @implementation IKGlassSurface {
@@ -135,6 +140,9 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CGFloat _mapScale;
     UIVisualEffectView *_native;
     IKGlassEffectMask *_nativeMask;
+    CGRect _solidMaskBounds, _solidMaskHole;
+    CGFloat _solidMaskRadius;
+    BOOL _maskFailed;
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
@@ -143,6 +151,11 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CGFloat _opticalRadius;
     BOOL _staticMaterial;
     NSString *_reportedReason;
+}
+@synthesize fallbackReason = _fallbackReason;
+
+- (NSString *)fallbackReason {
+    return _maskFailed ? @"maskSubtract" : _fallbackReason;
 }
 
 // A directional reflection and a separate dark grazing edge. Both are
@@ -218,10 +231,11 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
 }
 
 - (void)reportMaterial:(NSString *)status {
-    BOOL sameReason = _reportedReason == _fallbackReason || [_reportedReason isEqual:_fallbackReason];
+    NSString *reason = self.fallbackReason;
+    BOOL sameReason = _reportedReason == reason || [_reportedReason isEqual:reason];
     if ([_materialStatus isEqual:status] && sameReason) return;
     _materialStatus = [status copy];
-    _reportedReason = [_fallbackReason copy];
+    _reportedReason = [reason copy];
     [NSNotificationCenter.defaultCenter postNotificationName:IKGlassMaterialDidChange object:self];
 }
 
@@ -354,6 +368,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         for (UIView *view in _rimBands) [view removeFromSuperview];
         _rimBands = nil;
         _fallbackReason = @"rimParameters";
+        _maskFailed = NO;
         [self reportMaterial:@"unavailable"];
     }
 }
@@ -366,10 +381,12 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     if (!live || limited != (_rimBands.count == 1)) {
         for (UIView *band in _rimBands) [band removeFromSuperview];
         _rimBands = nil;
+        _maskFailed = NO;
         _fallbackReason = nil;
         [_native removeFromSuperview];
         [_lens removeFromSuperview];
         _native = nil;
+        _nativeMask = nil;
         _lens = nil;
         _displacement = nil;
         _mapSize = CGSizeZero;
@@ -442,43 +459,77 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
 
 - (void)layoutSamplingExclusion:(CGFloat)band {
     CGRect guard = CGRectZero;
+    CGFloat guardRadius = MIN(self.nativeCapsule.size.width, self.nativeCapsule.size.height) / 2;
     if (!CGRectIsEmpty(self.nativeCapsule)) {
         // Both axes of a calibrated band can stretch to 1.25x. Also allow
         // for the press ripple and a pixel of filtering at the silhouette.
-        CGFloat inset = hypot(1.25 * band, 1.25 * band) + 4;
+        CGFloat inset = 1.25 * band + 4;
+        // Independent x/y travel sweeps a box around the native shape.
+        // Its expanded rounded rect retains the original corner radius.
         CGRect padded = CGRectInset(self.nativeCapsule, -inset, -inset);
         if (CGRectIntersectsRect(self.bounds, padded)) guard = padded;
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (UIView *view in _rimBands) {
-        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [view convertRect:guard fromView:self];
-        CGFloat rx = CGRectIsEmpty(local) ? 0 : guard.size.height / 2 * local.size.width / guard.size.width;
-        [(IKSamplingMask *)view.layer.mask exclude:local radiusX:rx];
+    // All rings share one calibrated coordinate system. Round outward only
+    // during motion: expanding the box and rounding the corner radii down
+    // keeps the entire moving capsule inside the cached exclusion.
+    BOOL failed = NO;
+    if (_rimBands.count) {
+        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [_rimBands.firstObject convertRect:guard fromView:self];
+        CGSize radius = CGSizeZero;
+        if (!CGRectIsEmpty(local)) {
+            radius = CGSizeMake(guardRadius * local.size.width / guard.size.width,
+                                guardRadius * local.size.height / guard.size.height);
+            if (self.geometryTransition) {
+                const CGFloat step = 4;
+                CGFloat x = floor(CGRectGetMinX(local) / step) * step, y = floor(CGRectGetMinY(local) / step) * step;
+                local = CGRectMake(x, y, ceil(CGRectGetMaxX(local) / step) * step - x,
+                                   ceil(CGRectGetMaxY(local) / step) * step - y);
+                radius = CGSizeMake(floor(radius.width / step) * step, floor(radius.height / step) * step);
+            }
+        }
+        for (UIView *view in _rimBands) {
+            IKSamplingMask *mask = (IKSamplingMask *)view.layer.mask;
+            [mask exclude:local radius:radius];
+            failed |= mask.subtractionFailed;
+        }
     }
     if (CGRectIsEmpty(guard)) {
         _lens.layer.mask = nil;
         if (_nativeMask) _native.maskView = nil;
         _nativeMask = nil;
     } else if (_lens || _native) {
-        IKSamplingMask *mask = (IKSamplingMask *)_lens.layer.mask;
+        CAShapeLayer *mask = (CAShapeLayer *)_lens.layer.mask;
         if (_native) {
             if (!_nativeMask) _nativeMask = [IKGlassEffectMask new];
-            mask = (IKSamplingMask *)_nativeMask.layer;
+            mask = (CAShapeLayer *)_nativeMask.layer;
         } else if (!mask) {
-            mask = [IKSamplingMask layer];
+            mask = [CAShapeLayer layer];
             _lens.layer.mask = mask;
         }
-        if (!mask.boundary || !CGRectEqualToRect(mask.frame, self.bounds)) {
+        if (!mask.path || !CGRectEqualToRect(_solidMaskBounds, self.bounds) ||
+            !CGRectEqualToRect(_solidMaskHole, guard) || _solidMaskRadius != guardRadius) {
+            _solidMaskBounds = self.bounds;
+            _solidMaskHole = guard;
+            _solidMaskRadius = guardRadius;
             if (_native) _nativeMask.frame = self.bounds;
             else mask.frame = self.bounds;
-            mask.boundary = [UIBezierPath bezierPathWithRect:mask.bounds];
+            // The outer contour contains the entire hole, including any
+            // part outside the effect bounds. Even-odd fill punches it once.
+            UIBezierPath *path = [UIBezierPath bezierPathWithRect:CGRectUnion(self.bounds, guard)];
+            [path appendPath:[UIBezierPath bezierPathWithRoundedRect:guard cornerRadius:guardRadius]];
+            mask.fillRule = kCAFillRuleEvenOdd;
+            mask.path = path.CGPath;
+            // UIKit copies its mask and needs a fresh assignment on resize.
+            if (_native) _native.maskView = _nativeMask;
         }
-        BOOL changed = [mask exclude:guard radiusX:guard.size.height / 2];
-        // UIKit copies the mask into the native effect's internal views.
-        if (_native && (changed || !_native.maskView)) _native.maskView = _nativeMask;
     }
     [CATransaction commit];
+    if (_maskFailed != failed) {
+        _maskFailed = failed;
+        if (_materialStatus) [self reportMaterial:_materialStatus];
+    }
 }
 
 - (void)setGeometryTransition:(BOOL)transition {
@@ -602,7 +653,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         [values addObject:[NSValue valueWithCATransform3D:CATransform3DMakeScale(x, y, 1)]];
     }
     wave.values = values;
-    IKAddAnimation(self.layer, wave, @"ik.glass.ripple");
+    IKAddTransition(self.layer, wave, @"ik.glass.ripple");
 }
 
 - (void)stopGeometryAnimations {
