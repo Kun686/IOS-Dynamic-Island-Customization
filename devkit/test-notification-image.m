@@ -27,6 +27,7 @@ static BOOL presentedAsSender, requestedPortraitWait, fixtureIslandRoute;
 
 @implementation IKPrefs
 @synthesize wechatLinkedAvatar = _wechatLinkedAvatar, douyinAvatarHost = _douyinAvatarHost;
+@synthesize wechatWorkLinkedAvatar;
 @synthesize wechatAutoAvatar = _wechatAutoAvatar;
 @synthesize notifDuration = _notifDuration;
 + (instancetype)shared {
@@ -724,6 +725,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         check(!IKPortraitLink(packet(wx, invalid), wx), "restrict WeChat fetches to its exact HTTPS image origin");
     }
     FixtureBulletin *wechat = packet(wx, wxLink);
+    wechat.communicationContext = @{@"sender":@{@"customHandle":@"sender-a"}};
     NSUInteger shown = presentations;
     [linked handleBulletin:wechat feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations == shown + 1; }, "show the original notification with network disabled");
@@ -741,6 +743,22 @@ int main(int argc, char **argv) { @autoreleasepool {
     waitFor(^BOOL{ return linked.pendingPortraits.count == 0; }, "finish offline WeChat image response");
     check(presentedAsSender && presentedImage.size.width == 160 && presentations == shown + 1,
           "decoded portrait updates the same visible notification once");
+    for (NSString *handle in @[@"sender-a", @"sender-b", @""]) {
+        FixtureBulletin *missing = bulletin(nil, nil);
+        missing.sectionID = wx;
+        missing.communicationContext = @{@"sender":@{@"customHandle":handle}};
+        NSUInteger before = presentations;
+        [linked handleBulletin:missing feed:1 fresh:YES];
+        waitFor(^BOOL{ return presentations > before; }, "deliver a notification without an image link");
+        check(presentedAsSender == [handle isEqual:@"sender-a"] && linked.requests == 1,
+              "reuse only the identified sender's authorized cached portrait");
+    }
+    NSURL *work = IKPortraitLink(packet(wx, @"https://wework.qpic.cn/test-image"), wx);
+    check(work && !IKPortraitLinkEnabled(work, wx), "an existing WeChat grant excludes the newly observed host");
+    prefs.wechatWorkLinkedAvatar = YES;
+    check(IKPortraitLinkEnabled(work, wx) && !IKPortraitLink(packet(wx, @"https://wework.qpic.cn.other.test/image"), wx),
+          "the independent grant accepts only the exact corporate WeChat HTTPS host");
+    prefs.wechatWorkLinkedAvatar = NO;
     NSString *dyLink = @"https://images.example.test/fixture";
     FixtureBulletin *dy = packet(aweme, dyLink);
     check(!IKPortraitLinkEnabled(IKPortraitLink(dy, aweme), aweme), "discovery does not authorize Douyin downloads");
@@ -876,6 +894,23 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSString *actualTarget = [NSString stringWithFormat:@"头像展示 target=portrait token=%lu source=payloadLink display=applied",
                               (unsigned long)activeNotificationToken];
     check([networkLog containsString:actualTarget], "diagnostic target follows the presentation token even when orientation differs");
+    prefs.wechatWorkLinkedAvatar = YES;
+    FixtureBulletin *external = packet(wx, work.absoluteString);
+    external.communicationContext = @{@"sender":@{@"handle":@"external-contact"}};
+    seen = linked.requests;
+    [linked handleBulletin:external feed:1 fresh:YES];
+    waitFor(^BOOL{ return linked.requests == seen + 1; }, "the selected corporate host follows the normal notification path");
+    linked.pending(bytes, 200, nil);
+    waitFor(^BOOL{ return !linked.pendingPortraits.count; }, "finish corporate sender image");
+    check(presentedAsSender, "display the returned image on the notification");
+    prefs.wechatWorkLinkedAvatar = NO;
+    FixtureBulletin *revoked = bulletin(nil, nil);
+    revoked.sectionID = wx;
+    revoked.communicationContext = external.communicationContext;
+    shown = presentations;
+    [linked handleBulletin:revoked feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations > shown; }, "accept the same sender after consent changes");
+    check(!presentedAsSender && linked.requests == seen + 1, "revoking the host grant also stops sender cache reuse");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

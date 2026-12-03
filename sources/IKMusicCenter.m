@@ -1211,6 +1211,9 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
         summary = [summary stringByAppendingFormat:@"\n  lyricSource=%@", sample[@"lyricSource"]];
     NSDictionary *geometry = [sample[@"geometry"] isKindOfClass:NSDictionary.class] ? sample[@"geometry"] : nil;
     if (!geometry.count) return summary;
+    if ([@[@"word", @"line", @"currentOnly"] containsObject:geometry[@"lyricTiming"] ?: @""])
+        summary = [summary stringByAppendingFormat:@"\n  lyricTiming=%@ wordCount=%.0f fillEnabled=%d",
+            geometry[@"lyricTiming"], IKNumber(geometry[@"wordCount"]), IKNumber(geometry[@"fillEnabled"]) != 0];
     if ([geometry[@"contextRows"] isKindOfClass:NSNumber.class])
         summary = [summary stringByAppendingFormat:@"\n  contextRows=%lu", (unsigned long)MIN(8UL, [geometry[@"contextRows"] unsignedIntegerValue])];
     NSDictionary *motion = [geometry[@"motion"] isKindOfClass:NSDictionary.class] ? geometry[@"motion"] : nil;
@@ -1308,7 +1311,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
         "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|notif fly orientation=[0-4] lane=(?:[0-2](?: from=queue)?|queued dropped=[0-9]{1,3})|notif fly skipped reason=emptyStage"
         "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
-        "|glass material=((?:classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|nativeClear|reduced|thermal|thermalRim|unavailable)(?: reason=(?:mapFilter|mapKeysMissing|mapInputs|mapSetup|mapAllocation|mapApply|mapReadback|rimParameters|maskSubtract|thermalSerious|thermalCritical))?(?: parameters=readback visual=unverified)?)"
+        "|glass material=((?:classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|surfaceResample|thermalSurface|nativeClear|reduced|thermal|thermalRim|unavailable)(?: reason=(?:mapFilter|mapKeysMissing|mapInputs|mapSetup|mapAllocation|mapApply|mapReadback|rimParameters|maskSubtract|thermalSerious|thermalCritical))?(?: parameters=readback visual=unverified)?)"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"
         "|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?"

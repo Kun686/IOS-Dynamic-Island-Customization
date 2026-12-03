@@ -15,6 +15,7 @@ static NSString *fixtureDirectory;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
+- (void)setPreviewingNotification:(BOOL)active;
 @end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
@@ -217,22 +218,39 @@ int main(int argc, char **argv) { @autoreleasepool {
     CGRect covered = [controller frameForState:IKStateMusicCompact musicOn:YES];
     check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
           "narrowing or shifting a fitted compact capsule preserves both native edges");
-    IKIslandView *preview = [IKIslandView new];
+    [controller dismissNotification];
+    [controller setPreviewingNotification:YES];
     for (NSNumber *placement in @[@0, @1]) {
         for (NSNumber *side in @[@0, @12]) {
             [@{@"placement":placement, @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
                 writeToFile:IKPrefsPath atomically:YES];
-            for (NSNumber *music in @[@NO, @YES]) {
-                CGRect f = [controller configureNotificationPreview:preview musicPlaying:music.boolValue
-                    outsets:UIEdgeInsetsMake(0, 0, 20, side.doubleValue) translation:CGPointMake(0, 8)];
-                [preview layoutIfNeeded];
-                check(fabs(CGRectGetMinY(preview.frame) - CGRectGetMinY(f)) < 0.001 &&
-                      fabs(CGRectGetMinX(preview.frame) - CGRectGetMinX(f)) < 0.001 && CGSizeEqualToSize(preview.frame.size, f.size) && CGRectEqualToRect(f, [controller frameForState:IKStateNotif musicOn:music.boolValue]) &&
-                      preview.state == IKStateNotif && ![(UIView *)[preview valueForKey:@"row2"] isHidden] &&
-                      [[preview valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"模拟通知"], "editor shows real notification geometry and sample content");
-            }
+            [prefs reload];
+            [controller refresh];
+            check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
+                  CGRectEqualToRect([[controller valueForKey:@"targetFrame"] CGRectValue], [controller frameForState:IKStateNotif musicOn:YES]) &&
+                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"示例联系人"],
+                  "slider changes resize the notification in the attached HUD");
         }
     }
+    CGRect editedFrame = [[controller valueForKey:@"targetFrame"] CGRectValue];
+    CGRect actualFrame = island.frame;
+    BOOL atTarget = fabs(actualFrame.origin.x - editedFrame.origin.x) < 0.001 && fabs(actualFrame.origin.y - editedFrame.origin.y) < 0.001 &&
+        fabs(actualFrame.size.width - editedFrame.size.width) < 0.001 && fabs(actualFrame.size.height - editedFrame.size.height) < 0.001;
+    if (!atTarget) NSLog(@"edited %@ actual %@", NSStringFromCGRect(editedFrame), NSStringFromCGRect(actualFrame));
+    check(atTarget, "the actual HUD frame settles to subpixel precision while editing");
+    check(![controller touchTargetAtPoint:island.center fromView:root], "pass preview touches to the editor below");
+    NSUInteger actual = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Actual"
+                                                        message:@"Delivered" avatar:portrait];
+    [controller setPreviewingNotification:YES];
+    check([controller isCurrentNotificationToken:actual] && [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"],
+          "a real notification owns its content and token during preview");
+    [controller dismissNotification];
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"示例联系人"], "resume preview after a notification leaves");
+    [[controller valueForKey:@"notificationPreviewLease"] fire];
+    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "an expired editor lease restores playback");
+    [controller setPreviewingNotification:YES];
+    [controller setPreviewingNotification:NO];
+    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "closing the editor restores playback immediately");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

@@ -99,12 +99,12 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 
 #import "IKGlassDisplacementProof.h"
 
-static void verifyRimBands(void) {
+static void verifyContinuousBackdrop(void) {
     IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     check(![unadvertised valueForKey:@"lens"], "a filter with no advertised inputs cannot select the displacement path");
     [unadvertised layoutIfNeeded];
-    check([unadvertised.materialStatus isEqual:@"rimResample"] && [unadvertised.fallbackReason isEqual:@"mapKeysMissing"],
+    check([unadvertised.materialStatus isEqual:@"surfaceResample"] && [unadvertised.fallbackReason isEqual:@"mapKeysMissing"],
           "empty filter metadata selects the configured rim path and preserves its reason");
     __block NSUInteger reasonChanges = 0;
     id token = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:unadvertised
@@ -124,21 +124,24 @@ static void verifyRimBands(void) {
     [ignored insertSubview:discarding atIndex:0];
     ignored.refractionWidth = 7;
     [ignored layoutIfNeeded];
-    check([ignored.materialStatus isEqual:@"rimResample"] && [ignored.fallbackReason isEqual:@"mapReadback"] &&
+    check([ignored.materialStatus isEqual:@"surfaceResample"] && [ignored.fallbackReason isEqual:@"mapReadback"] &&
           !discarding.superview, "a setter silently ignored by the installed layer falls back after readback");
 
     IKMissingMapGlass *surface = [[IKMissingMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [surface layoutIfNeeded];
-    NSArray<UIView *> *bands = [surface valueForKey:@"rimBands"];
-    check([surface.materialStatus isEqual:@"rimResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
-          bands.count == 4, "missing displacement filter selects four live sampling bands");
+    UIView *sample = [surface valueForKey:@"resample"];
+    check([surface.materialStatus isEqual:@"surfaceResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
+          sample.superview == surface && sample.layer.filters.count == 1, "one backdrop and one live filter");
+    NSUInteger backdrops = 0;
+    for (UIView *view in surface.subviews) if ([view isKindOfClass:HUDBackdropView.class]) backdrops++;
+    check(backdrops == 1, "only one copy of background text can be sampled");
     CAGradientLayer *glint = [surface valueForKey:@"rimGlint"], *lower = [surface valueForKey:@"lowerReflection"];
     CGPoint resting = glint.startPoint;
     surface.surfaceStrain = 0.8;
     [surface layoutIfNeeded];
     check(glint.startPoint.x > resting.x && lower.startPoint.x < 0.77 && lower.opacity > 0.64f &&
-          !lower.hidden && lower.mask != nil, "localized reflections move in opposite directions on the device's four-band path");
+          !lower.hidden && lower.mask != nil, "localized reflections move in opposite directions on the device's single backdrop");
     surface.surfaceStrain = 0;
     [surface layoutIfNeeded];
     check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflections to rest");
@@ -146,24 +149,12 @@ static void verifyRimBands(void) {
     for (NSNumber *width in @[@2, @10]) {
         surface.refractionWidth = width.doubleValue;
         [surface layoutIfNeeded];
-        CGFloat previous = CGFLOAT_MAX;
-        for (UIView *band in bands) {
-            CAShapeLayer *mask = (CAShapeLayer *)band.layer.mask;
-            check([band isKindOfClass:HUDBackdropView.class] && band.layer.filters.count == 1 &&
-                  [mask.fillRule isEqual:kCAFillRuleEvenOdd], "each backdrop owns one filter and one ring mask");
-            check(!CGPathContainsPoint(mask.path, NULL, CGPointMake(120, 30), true), "the centre remains clear");
-            CGFloat scale = [[band.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
-            check(scale >= 1 && scale < previous, "sample displacement decays from outside to inside");
-            previous = scale;
+        for (NSUInteger i = 0; i < 30; i++) {
+            CGPoint point = CGPointMake(120, i + 0.5);
+            check(CGPathContainsPoint(((CAShapeLayer *)sample.layer.mask).path, NULL, point, true),
+                  "one uninterrupted sample spans the old seams and the centre");
         }
-        for (NSUInteger i = 0; i < 20; i++) {
-            CGPoint point = CGPointMake(120, 1.6 * width.doubleValue * (i + 0.5) / 20);
-            NSUInteger matches = 0;
-            for (UIView *band in bands)
-                matches += CGPathContainsPoint(((CAShapeLayer *)band.layer.mask).path, NULL, point, true);
-            check(matches == 1, "every rim sample belongs to exactly one band");
-        }
-        CGFloat top = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+        CGFloat top = [[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
         check(top > previousWidthScale, "widening the rim increases its outer displacement");
         previousWidthScale = top;
     }
@@ -172,26 +163,26 @@ static void verifyRimBands(void) {
     surface.refractionWidth = 20;
     [surface layoutIfNeeded];
     check(near(stroke, shade.borderWidth, 0.001) && stroke <= 1, "a growing drop does not thicken the shadow");
-    check([[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > previousWidthScale,
-          "a fuller water cap bends the four-band fallback more strongly");
+    check([[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > previousWidthScale,
+          "a fuller water cap bends the single backdrop more strongly");
     surface.refractionWidth = 10;
     [surface layoutIfNeeded];
     surface.bounds = CGRectMake(0, 0, 320, 90);
     [surface layoutIfNeeded];
-    CGFloat resized = [[bands.firstObject.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
-    check(resized > 1 && resized < previousWidthScale && CGRectEqualToRect(bands.firstObject.frame, surface.bounds),
+    CGFloat resized = [[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    check(resized > 1 && resized < previousWidthScale && CGRectEqualToRect(sample.frame, surface.bounds),
           "resize recalculates optical scale for the same point displacement");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
     [surface layoutIfNeeded];
-    UIView *single = [[surface valueForKey:@"rimBands"] firstObject];
-    check([[surface valueForKey:@"rimBands"] count] == 1 && !bands.firstObject.superview &&
-          [surface.materialStatus isEqual:@"thermalRim"] && [surface.fallbackReason isEqual:@"thermalSerious"],
+    UIView *single = [surface valueForKey:@"resample"];
+    check(single != nil && !sample.superview &&
+          [surface.materialStatus isEqual:@"thermalSurface"] && [surface.fallbackReason isEqual:@"thermalSerious"],
           "serious thermal pressure retains one verified refracting rim");
     CAShapeLayer *singleMask = (CAShapeLayer *)single.layer.mask;
     check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > 1 &&
-          !CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single rim bends only the edge");
+          CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single surface includes the centre");
     check(CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 14), true),
-          "a serious-thermal single layer covers the same footprint as four rings");
+          "a serious-thermal single layer covers the interior as well as the edge");
     surface.bounds = CGRectMake(0, 0, 160, 34);
     surface.refractionWidth = 14;
     [surface layoutIfNeeded];
@@ -205,20 +196,20 @@ static void verifyRimBands(void) {
     [surface layoutIfNeeded];
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
     [surface layoutIfNeeded];
-    check(single == [[surface valueForKey:@"rimBands"] firstObject], "duplicate serious notification reuses the live layer");
+    check(single == [surface valueForKey:@"resample"], "duplicate serious notification reuses the live layer");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
     [surface layoutIfNeeded];
-    check(!single.superview && ![surface valueForKey:@"rimBands"] && [surface.materialStatus isEqual:@"thermal"] &&
+    check(!single.superview && ![surface valueForKey:@"resample"] && [surface.materialStatus isEqual:@"thermal"] &&
           [surface.fallbackReason isEqual:@"thermalCritical"], "critical thermal pressure stops all live sampling");
     [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateSerious];
     [surface layoutIfNeeded];
-    check([surface.materialStatus isEqual:@"reduced"] && ![surface valueForKey:@"rimBands"], "Reduce Transparency takes priority");
+    check([surface.materialStatus isEqual:@"reduced"] && ![surface valueForKey:@"resample"], "Reduce Transparency takes priority");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
     [surface layoutIfNeeded];
-    bands = [surface valueForKey:@"rimBands"];
-    check(bands.count == 4 && [surface.materialStatus isEqual:@"rimResample"] &&
-          [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores all four bands at the current size");
-    CAShapeLayer *outerMask = (CAShapeLayer *)bands.firstObject.layer.mask;
+    sample = [surface valueForKey:@"resample"];
+    check(sample && [surface.materialStatus isEqual:@"surfaceResample"] &&
+          [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores the single backdrop at the current size");
+    CAShapeLayer *outerMask = (CAShapeLayer *)sample.layer.mask;
     surface.bounds = CGRectMake(0, 0, 84, 34);
     surface.refractionWidth = 6;
     [surface layoutIfNeeded];
@@ -236,7 +227,7 @@ static void verifyRimBands(void) {
             previousPath = CGPathRetain(outerMask.path);
             recalibrations++;
         }
-        UIView *outer = bands.firstObject;
+        UIView *outer = sample;
         check(outer.transform.a >= 0.8 && outer.transform.a <= 1.25 &&
               outer.transform.d >= 0.8 && outer.transform.d <= 1.25 &&
               near(outer.frame.size.width, surface.bounds.size.width, 0.001) &&
@@ -252,13 +243,13 @@ static void verifyRimBands(void) {
     CGPathRelease(previousPath);
     surface.geometryTransition = NO;
     [surface layoutIfNeeded];
-    check(CGAffineTransformIsIdentity(bands.firstObject.transform) &&
-          CGRectEqualToRect(bands.firstObject.bounds, surface.bounds), "settled rim has exact geometry");
+    check(CGAffineTransformIsIdentity(sample.transform) &&
+          CGRectEqualToRect(sample.bounds, surface.bounds), "settled rim has exact geometry");
     [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
-    check(![surface valueForKey:@"rimBands"] && !bands.firstObject.superview, "solid mode releases all backdrop bands");
+    check(![surface valueForKey:@"resample"] && !sample.superview, "solid mode releases all backdrop bands");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     [surface layoutIfNeeded];
-    check([surface.materialStatus isEqual:@"rimResample"] && [[surface valueForKey:@"rimBands"] count] == 4,
+    check([surface.materialStatus isEqual:@"surfaceResample"] && [surface valueForKey:@"resample"] != nil,
           "restore the live rim after accessibility mode clears");
 }
 
@@ -281,15 +272,10 @@ static CAAnimation *animationWithPrefix(CALayer *layer, NSString *prefix) {
 // 1.5 pt below the glass. The test samples a halo pixel *outside* the pill
 // as well as a point on the same ring which must keep bending the backdrop.
 static BOOL hasOpticsAt(IKGlassSurface *surface, CGPoint point) {
-    NSArray *bands = [surface valueForKey:@"rimBands"];
-    UIView *lens = [surface valueForKey:@"lens"];
-    if (lens) bands = @[lens];
-    for (UIView *band in bands) {
-        CGPoint local = [band convertPoint:point fromView:surface];
-        CAShapeLayer *mask = (CAShapeLayer *)band.layer.mask;
-        if (!mask || CGPathContainsPoint(mask.path, NULL, local, true)) return YES;
-    }
-    return NO;
+    UIView *view = [surface valueForKey:@"lens"] ?: [surface valueForKey:@"resample"];
+    if (!view) return NO;
+    CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
+    return !mask || CGPathContainsPoint(mask.path, NULL, [view convertPoint:point fromView:surface], true);
 }
 
 static void verifyNativeSamplingExclusion(void) {
@@ -329,7 +315,7 @@ static void verifyNativeSamplingExclusion(void) {
         surface.bounds = CGRectMake(0, 0, width, 57 + 38 * t);
         surface.nativeCapsule = CGRectMake((width - 125.3) / 2, 1.5, 125.3, 36.7);
         [surface layoutIfNeeded];
-        UIView *outer = [[surface valueForKey:@"rimBands"] firstObject];
+        UIView *outer = [surface valueForKey:@"resample"];
         CGPathRef path = ((CAShapeLayer *)outer.layer.mask).path;
         if (path != lastPath) {
             if (lastPath) CGPathRelease(lastPath);
@@ -340,12 +326,12 @@ static void verifyNativeSamplingExclusion(void) {
               hasOpticsAt(surface, CGPointMake(0.5, surface.bounds.size.height / 2)), "protected edge and unprotected outer rim track the moving shell");
     }
     if (lastPath) CGPathRelease(lastPath);
-    printf("Masked four-band layout: %lu outer mask changes on 96 model frames in %.1f ms (host CPU)\n",
+    printf("Masked single-backdrop layout: %lu outer mask changes on 96 model frames in %.1f ms (host CPU)\n",
            (unsigned long)changes, (CACurrentMediaTime() - start) * 1000);
     check(changes < 48, "reuse the calibrated exclusion for most frames even as the shell and cutout move");
     surface.geometryTransition = NO;
     [surface layoutIfNeeded];
-    UIView *outer = [[surface valueForKey:@"rimBands"] firstObject];
+    UIView *outer = [surface valueForKey:@"resample"];
     IKFaultableMask *fault = [IKFaultableMask layer];
     fault.boundary = [(IKSamplingMask *)outer.layer.mask boundary];
     fault.fail = YES;
@@ -907,6 +893,10 @@ int main(void) { @autoreleasepool {
           near([fill.keyTimes[1] doubleValue], 1 / 3.5, 0.01) && near([fill.keyTimes[2] doubleValue], 2 / 3.5, 0.01) &&
           near([fill.values[1] doubleValue], 0.5, 0.06) && near([fill.values[2] doubleValue], 0.5, 0.06) && [fill.values[3] doubleValue] == 1,
           "playing: the fill follows each character's time and holds between them");
+    [kMask removeAnimationForKey:@"ik.fill"];
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:0.05 playing:YES];
+    check([kMask animationForKey:@"ik.fill"] && [[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"word"],
+          "the next sample restores a lost fill animation at the word clock");
     [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:2.75 playing:YES];
     [k layoutIfNeeded];
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
@@ -928,6 +918,10 @@ int main(void) { @autoreleasepool {
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
     check(fill.values.count == 2 && [fill.values[0] doubleValue] <= 0.001 && [fill.values[1] doubleValue] == 1 && near(fill.duration, 3.5, 0.01),
           "without character times the fill is one straight line");
+    check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"line"], "identify line-timed fill");
+    [k setLyric:@"上句" title:@"歌名" lineDuration:0 elapsed:0 playing:YES];
+    check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"currentOnly"] &&
+          ![kMask animationForKey:@"ik.fill"], "untimed current text has no fabricated word progress");
     // ---- 横屏时飞过屏幕的消息（0.7.11）----
     UIView *portraitContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
     IKFlyByStage *stage = [IKFlyByStage new];
@@ -1383,10 +1377,10 @@ int main(void) { @autoreleasepool {
         [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
         [glass layoutIfNeeded];
         check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class] &&
-              ![glass valueForKey:@"rimBands"], "recover directly into native glass while still serious");
+              ![glass valueForKey:@"resample"], "recover directly into native glass while still serious");
         [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
     }
-    verifyRimBands();
+    verifyContinuousBackdrop();
     verifyNativeSamplingExclusion();
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];

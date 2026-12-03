@@ -397,7 +397,10 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     if (self.applied && fabs(duration - self.duration) < 0.01 && playing == self.playing && fill == self.fill && sameWords) {
         // 控制器每 0.25 秒会重新送一次参数，没有实质变化就不要打断正在跑的动画
         if (duration <= 0) return;
-        if (playing ? fabs(start - self.startTime) < 0.3 : fabs(frac - self.pausedFraction) < 0.02) return;
+        BOOL missingFill = playing && fill && self.highlightColor && self.textWidth > 0 &&
+            elapsed + 0.01 < duration && ![self.fillMask animationForKey:@"ik.fill"];
+        if (!missingFill && (playing ? fabs(start - self.startTime) < 0.3 :
+                             fabs(frac - self.pausedFraction) * duration < 0.001)) return;
     }
     self.duration = duration;
     self.startTime = start;
@@ -1467,6 +1470,12 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     NSUInteger neighbors = 0;
     for (UILabel *label in self.contextLabels) if (!label.hidden) neighbors++;
     geometry[@"contextRows"] = @(neighbors);
+    if (line && self.textKind == IKTextKindLyric) {
+        NSString *timing = line.words.count && line.duration > 0 ? @"word" : line.duration > 0 ? @"line" : @"currentOnly";
+        geometry[@"lyricTiming"] = timing;
+        geometry[@"fillEnabled"] = @(line.fill);
+        geometry[@"wordCount"] = @(line.words.count);
+    }
     if (_lastMotionSample) geometry[@"motion"] = _lastMotionSample;
     return geometry;
 }

@@ -23,11 +23,6 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 @class IKIslandView;
 @interface IKController : NSObject
 + (instancetype)shared;
-- (instancetype)initWithLayoutMonitor:(IKSystemIslandMonitor *)monitor;
-// Settings preview uses portrait screen coordinates and the same notification layout as the HUD.
-- (CGRect)configureNotificationPreview:(IKIslandView *)preview musicPlaying:(BOOL)playing
-                               outsets:(UIEdgeInsets)outsets translation:(CGPoint)translation
-    NS_SWIFT_NAME(configureNotificationPreview(_:musicPlaying:outsets:translation:));
 // 宿主（悬浮 HUD 进程的根视图）准备好后调用一次。container 应铺满屏幕、背景透明
 - (void)attachToContainerView:(UIView *)container;
 

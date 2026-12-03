@@ -90,7 +90,8 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
-@property (nonatomic, strong) IKSystemIslandMonitor *layoutMonitor;
+@property (nonatomic, strong) NSTimer *notificationPreviewLease;
+@property (nonatomic, strong) UIImage *notificationPreviewIcon;
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
 @property (nonatomic, strong) UIView *miniHolder;
@@ -141,6 +142,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 - (void)update;
 - (void)updateIsland;
 - (void)playTransitionDemo;
+- (void)setPreviewingNotification:(BOOL)active;
 @end
 
 static void IKPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef i) {
@@ -157,6 +159,12 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     });
 }
 
+static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                                           const void *object, CFDictionaryRef info) {
+    BOOL active = CFEqual(name, CFSTR("com.islandkit.preview/notification"));
+    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared setPreviewingNotification:active]; });
+}
+
 @implementation IKController
 
 + (instancetype)shared {
@@ -166,9 +174,16 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     return s;
 }
 
-- (instancetype)initWithLayoutMonitor:(IKSystemIslandMonitor *)monitor {
-    if ((self = [super init])) _layoutMonitor = monitor;
-    return self;
+- (void)setPreviewingNotification:(BOOL)active {
+    BOOL wasActive = self.notificationPreviewLease != nil;
+    [self.notificationPreviewLease invalidate];
+    self.notificationPreviewLease = nil;
+    if (active) {
+        self.notificationPreviewLease = [NSTimer scheduledTimerWithTimeInterval:8 repeats:NO block:^(NSTimer *timer) {
+            if (self.notificationPreviewLease == timer) [self setPreviewingNotification:NO];
+        }];
+    }
+    if (wasActive != active) [self update];
 }
 
 - (void)attachToContainerView:(UIView *)container {
@@ -222,6 +237,11 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
                                     CFSTR(IKDemoTransitionDarwin), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 
+    for (NSString *name in @[@"com.islandkit.preview/notification", @"com.islandkit.preview/end"]) {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKNotificationPreviewRequested,
+                                        (__bridge CFStringRef)name, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+
     [[IKMusicCenter shared] start];
     [[IKNotificationSource shared] start];
     [[IKSystemIslandMonitor shared] start];
@@ -234,7 +254,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     IKGlassSurface *surface = note.object;
     NSString *mode = surface.materialStatus;
     if (surface.superview != self.island || !mode) return;
-    BOOL sampled = [mode isEqual:@"rimResample"] || [mode isEqual:@"thermalRim"] || [mode isEqual:@"displacementConfigured"];
+    BOOL sampled = [mode isEqual:@"surfaceResample"] || [mode isEqual:@"thermalSurface"] || [mode isEqual:@"displacementConfigured"];
     [IKPrefs log:[NSString stringWithFormat:@"glass material=%@%@%@", mode,
                   surface.fallbackReason ? [@" reason=" stringByAppendingString:surface.fallbackReason] : @"",
                   sampled ? @" parameters=readback visual=unverified" : @""]];
@@ -444,7 +464,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     self.notifMessage = message ?: @"";
     [self.island setNotifIcon:icon appName:appName round:avatarIsSender];
 
-    BOOL replay = self.notifActive && self.island.contentAlpha > 0;
+    BOOL replay = (self.notifActive || self.shownState == IKStateNotif) && self.island.contentAlpha > 0;
     self.notifActive = YES;
     NSUInteger token = ++self.notifToken;
     [self update];
@@ -502,6 +522,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 }
 
 - (void)tapped:(UITapGestureRecognizer *)gesture {
+    if (self.notificationPreviewLease && !self.notifActive && self.shownState == IKStateNotif) return;
     [IKPrefs log:[NSString stringWithFormat:@"interaction tap state=%ld notif=%d",
                   (long)self.shownState, self.notifActive]];
     if (self.notifActive) {
@@ -668,6 +689,7 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
 
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
     IKIslandView *island = self.island;
+    if (self.notificationPreviewLease && !self.notifActive && self.shownState == IKStateNotif) return nil;
     if (!source || (source != island.window && source.window != island.window) || self.suspended || !island.superview ||
         self.shownState == IKStateHidden || island.hidden || !island.userInteractionEnabled) return nil;
     CALayer *visible = island.layer.presentationLayer ?: island.layer;
@@ -721,7 +743,7 @@ static const CGFloat IKFitMargin = 4.5;
 
 - (IKSystemIslandState)systemIslandState {
     IKSystemIslandState state = { NO, NO, 0, CGRectNull, NO };
-    NSArray<NSValue *> *frames = (self.layoutMonitor ?: IKSystemIslandMonitor.shared).frames;
+    NSArray<NSValue *> *frames = IKSystemIslandMonitor.shared.frames;
     if (![frames isKindOfClass:[NSArray class]] || frames.count == 0) return state;
     CGFloat sw = [self screenWidth];
     CGRect cutout = [self cutoutRect];
@@ -893,29 +915,6 @@ static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, C
         x = MIN(right, MAX(left, cx - w / 2));
     }
     return CGRectMake(x, y, w, h);
-}
-
-- (CGRect)configureNotificationPreview:(IKIslandView *)preview musicPlaying:(BOOL)playing
-                               outsets:(UIEdgeInsets)outsets translation:(CGPoint)translation {
-    IKPrefs *p = IKPrefs.shared;
-    [p reload];
-    IKCapsuleAdjustment adjustment = {outsets.top, outsets.left, outsets.bottom, outsets.right, translation.x, translation.y};
-    CGRect frame = [self frameForState:IKStateNotif musicOn:playing adjustment:adjustment];
-    CGRect cutout = [self cutoutRect];
-    preview.state = IKStateNotif;
-    preview.frame = frame;
-    preview.coversCutout = p.placement != 0 && CGRectIntersectsRect(frame, cutout);
-    preview.cutoutWidth = cutout.size.width + 2 * fabs(CGRectGetMidX(frame) - CGRectGetMidX(cutout));
-    preview.cutoutBand = MAX(0, CGRectGetMaxY(cutout) - frame.origin.y);
-    preview.liquidGlass = p.liquidGlass;
-    preview.glassSurface.tintPercent = p.glassTintPercent;
-    preview.glassSurface.refractionWidth = p.glassRefractionWidth;
-    preview.nativeIslandFrame = cutout;
-    preview.notifTitleColor = p.notifTitleColor;
-    preview.notifMessageColor = p.notifMessageColor;
-    [preview setNotifIcon:[UIImage systemImageNamed:@"message.fill"] appName:@"信息" round:NO];
-    [preview setNotifTitle:@"模拟通知" message:@"这是一条消息预览。"];
-    return frame;
 }
 
 static const UIViewAnimationOptions IKAnimOptions =
@@ -1206,7 +1205,7 @@ static NSInteger IKStateKind(IKState state) {
 }
 
 - (void)recordPlaybackView {
-    if (self.demoActive || self.demoRetracting) return;
+    if (self.demoActive || self.demoRetracting || (self.notificationPreviewLease && !self.notifActive)) return;
     IKIslandView *island = self.island;
     IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
     NSUInteger lyricRow = state == IKStateLyric ? (island.lyricLines >= 2 ? 2 : 1) : state == IKStateLyricHang ? 1 : 0;
@@ -1253,13 +1252,14 @@ static NSInteger IKStateKind(IKState state) {
         && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
-    BOOL demo = usable && self.demoActive && !self.notifActive;
+    BOOL preview = usable && self.notificationPreviewLease && !self.notifActive;
+    BOOL demo = !preview && usable && self.demoActive && !self.notifActive;
     BOOL recordOn = usable && self.screenRecording && p.recordIndicator;
 
     IKState styled = self.currentStyle == 1 ? IKStateMusicCompact
         : (self.currentStyle == 2 ? IKStateLyricHang : IKStateLyric);
     IKState target = IKStateHidden;
-    if (usable && self.notifActive) target = IKStateNotif;
+    if (preview || (usable && self.notifActive)) target = IKStateNotif;
     else if (demo) target = IKStateLyric;
     else if (self.demoRetracting) target = IKStateHidden;
     else if (musicOn) target = p.lyricEnabled ? styled : IKStateMusicCompact;
@@ -1330,7 +1330,17 @@ static NSInteger IKStateKind(IKState state) {
     [self.miniCover setSpinning:spin period:p.spinSeconds];
     [self.island setBarsAnimating:playing];
 
-    if (target == IKStateNotif) {
+    if (preview) {
+        if (!self.notificationPreviewIcon) {
+            if ([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
+                self.notificationPreviewIcon = [UIImage _applicationIconImageForBundleIdentifier:@"com.apple.MobileSMS"
+                    format:2 scale:UIScreen.mainScreen.scale];
+            }
+            if (!self.notificationPreviewIcon) self.notificationPreviewIcon = [UIImage systemImageNamed:@"message.fill"];
+        }
+        [self.island setNotifIcon:self.notificationPreviewIcon appName:@"信息" round:NO];
+        [self.island setNotifTitle:@"示例联系人" message:@"收到一条新消息"];
+    } else if (target == IKStateNotif) {
         [self.island setNotifTitle:self.notifTitle message:self.notifMessage];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
@@ -1423,6 +1433,14 @@ static NSInteger IKStateKind(IKState state) {
     } else if (IKStateKind(previous) != IKStateKind(target)) {
         // 音乐和通知（或录屏提示）互相切换：收一下再按所选风格弹出来，见 switchToState:
         [self switchToState:target frame:frame alongside:settleMini];
+    } else if (preview && previous == IKStateNotif) {
+        [self snapIsland:^(IKIslandView *island) {
+            island.state = IKStateNotif;
+            island.frame = frame;
+            island.alpha = 1;
+            island.contentAlpha = 1;
+            settleMini();
+        }];
     } else if (p.liquidGlass && musicShown && IKStateKind(previous) == 0) {
         self.transitionToken++; // retire a pending completion from a prior UIKit resize
         self.island.state = target;

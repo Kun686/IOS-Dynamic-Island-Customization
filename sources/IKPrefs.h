@@ -51,6 +51,7 @@ typedef struct {
 @property (nonatomic) BOOL fitSystemIsland;      // 录屏时在岛上提示（默认开）
 @property (nonatomic) BOOL netLyrics;            // 联网匹配逐句歌词时间轴（0.6.8 起默认关，用户要的是播放器原生同步）
 @property (nonatomic) BOOL wechatLinkedAvatar;
+@property (nonatomic) BOOL wechatWorkLinkedAvatar;
 @property (nonatomic, copy) NSString *douyinAvatarHost;
 @property (nonatomic) BOOL wechatAutoAvatar;     // 微信：自动向系统要发送者头像（默认开）
 // 流光描边和呼吸背光

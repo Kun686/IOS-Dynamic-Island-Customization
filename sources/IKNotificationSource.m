@@ -995,7 +995,7 @@ static NSURL *IKPortraitLinkInInfo(id info, BOOL wechat) {
     NSString *host = IKPayloadDNSHost(parts);
     if (!host || ![parts.scheme.lowercaseString isEqual:@"https"] || parts.user != nil || parts.password != nil ||
         (parts.port && ![parts.port isEqual:@443]) || ![host isEqual:parts.host.lowercaseString]) return nil;
-    if (wechat && ![host isEqual:@"wx.qlogo.cn"]) return nil;
+    if (wechat && ![host isEqual:@"wx.qlogo.cn"] && ![host isEqual:@"wework.qpic.cn"]) return nil;
     for (NSString *suffix in @[@".local", @".localhost", @".internal", @".home.arpa", @".lan", @".localdomain", @".onion"])
         if ([host hasSuffix:suffix]) return nil;
     parts.fragment = nil;
@@ -1014,7 +1014,11 @@ static NSURL *IKPortraitLink(id bulletin, NSString *bundle) {
 static BOOL IKPortraitLinkEnabled(NSURL *url, NSString *app) {
     if (!url) return NO;
     IKPrefs *prefs = IKPrefs.shared;
-    if ([app isEqual:@"com.tencent.xin"]) return prefs.wechatAutoAvatar && prefs.wechatLinkedAvatar;
+    if ([app isEqual:@"com.tencent.xin"]) {
+        if (!prefs.wechatAutoAvatar) return NO;
+        if ([url.host.lowercaseString isEqual:@"wework.qpic.cn"]) return prefs.wechatWorkLinkedAvatar;
+        return [url.host.lowercaseString isEqual:@"wx.qlogo.cn"] && prefs.wechatLinkedAvatar;
+    }
     return [app.lowercaseString isEqual:@"com.ss.iphone.ugc.aweme"] && [url.host.lowercaseString isEqual:prefs.douyinAvatarHost];
 }
 
@@ -1462,7 +1466,7 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
 
         // 发送者头像（聊天类通知）。不同应用放的位置不一样，逐个地方找
         id context = IKValue(bulletin, @"communicationContext");
-        id sender = IKValue(context, @"sender");
+        id sender = IKPayloadField(context, @"sender");
         id content = IKValue(bulletin, @"content");
         id modalContent = IKValue(bulletin, @"modalAlertContent");
         id starkContent = IKValue(bulletin, @"starkBannerContent");
@@ -1523,9 +1527,17 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
             else if ((avatar = IKFindImageEnhanced(attachments, 0))) avatarFrom = @"additionalAttachments";
             else if ((avatar = IKFindImageEnhanced(IKValue(bulletin, @"userInfo"), 0))) avatarFrom = @"userInfo";
         } @catch (__unused NSException *e) {}
-        NSString *senderID = IKString(sender, @"customIdentifier");
-        if (!senderID.length) senderID = IKString(sender, @"handle");
-        NSArray *senderKey = senderID.length ? @[bundleID, senderID] : nil;
+        // Only sender identifiers qualify; conversation titles and group IDs can refer to several people.
+        NSArray *senderKey = nil;
+        for (NSString *field in @[@"customIdentifier", @"handle", @"customHandle", @"cnContactIdentifier"]) {
+            NSString *identifier = IKString(sender, field);
+            if (identifier.length && identifier.length <= 512) {
+                senderKey = @[bundleID, field, identifier];
+                break;
+            }
+        }
+        NSURL *candidate = [self linkedCandidate:bulletin app:bundleID];
+        NSArray *senderLinkKey = senderKey ? @[@"senderLink", senderKey] : nil;
         if (avatar && senderKey && ([avatarFrom isEqual:@"deliveredSender"] || [avatarFrom isEqual:@"sender"] || [avatarFrom isEqual:@"communicationContext"])) {
             [IKAvatarCache() setObject:avatar forKey:senderKey cost:avatar.CGImage ?
                 CGImageGetBytesPerRow(avatar.CGImage) * CGImageGetHeight(avatar.CGImage) : 65536];
@@ -1533,6 +1545,16 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
         if (!avatar && senderKey && autoAvatar) {
             avatar = [IKAvatarCache() objectForKey:senderKey];
             if (avatar) avatarFrom = @"senderCache";
+        }
+        if (!avatar && !candidate && autoAvatar && senderLinkKey) {
+            NSURL *remembered = [IKAvatarCache() objectForKey:senderLinkKey];
+            if (IKPortraitLinkEnabled(remembered, bundleID)) {
+                NSArray *cached = [IKAvatarCache() objectForKey:@[@"payloadLink", bundleID.lowercaseString, remembered.absoluteString]];
+                if ([cached[1] doubleValue] > NSProcessInfo.processInfo.systemUptime) {
+                    avatar = cached[0];
+                    avatarFrom = @"linkedSenderCache";
+                }
+            }
         }
         if (!avatar) {
             NSURL *iconFile = [self.avatarStore imageForBundle:bundleID title:nil];
@@ -1546,7 +1568,6 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                 avatarFrom = @"applicationIcon";
             }
         }
-        NSURL *candidate = [self linkedCandidate:bulletin app:bundleID];
         if (autoAvatar) IKLogPortraitPayload(bulletin, bundleID);
         IKNotifLog(@"头像：%@ from=%@ imageName.len=%lu bundle=%d candidates=sender:%d context:%d content:%d attachment:%d accessory:%d icon:%d senderField=%@",
                    bundleID, avatarFrom, (unsigned long)imageName.length, sectionBundle != nil,
@@ -1596,7 +1617,7 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
         self.presentedToken = notificationToken;
         self.updateDeliveredImage = nil;
         // 用户指定的会话头像和已经收到的真实头像不需要被替换。
-        if (autoAvatar && (appIcon || [avatarFrom isEqual:@"senderCache"] || imageIsAttachment)) {
+        if (autoAvatar && (appIcon || [avatarFrom isEqual:@"senderCache"] || [avatarFrom isEqual:@"linkedSenderCache"] || imageIsAttachment)) {
             BOOL (^automaticEnabled)(void) = ^BOOL{
                 return ![bundleID isEqualToString:@"com.tencent.xin"] || [IKPrefs shared].wechatAutoAvatar;
             };
@@ -1622,6 +1643,7 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                     BOOL applied = [ctl updateNotificationImage:image isSender:YES token:notificationToken];
                     if (applied) {
                         linkedApplied = YES;
+                        if (senderLinkKey) [IKAvatarCache() setObject:url forKey:senderLinkKey];
                         IKNotifLog(@"头像展示 target=%@ token=%lu source=payloadLink display=applied", target,
                                    (unsigned long)notificationToken);
                     }

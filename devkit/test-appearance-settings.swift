@@ -21,9 +21,10 @@ struct AppearanceSettingsTest {
         check(Settings(dict: ["backlightRadius": Double.nan]).backlightRadius == 32 &&
               Settings(dict: ["backlightRadius": 75.0]).backlightRadius == 48 &&
               Settings(dict: ["backlightRadius": 4.0]).backlightRadius == 16, "clamp malformed and out-of-range radii")
-        check(!old.wechatLinkedAvatar && old.douyinAvatarHost.isEmpty, "existing settings grant no avatar network access")
+        check(!old.wechatWorkLinkedAvatar && !old.wechatLinkedAvatar && old.douyinAvatarHost.isEmpty, "existing settings grant no avatar network access")
         var edited = old
         edited.wechatLinkedAvatar = true
+        edited.wechatWorkLinkedAvatar = true
         edited.douyinAvatarHost = "images.example.test"
         edited.liquidGlass = true
         edited.glassTintPercent = 38
@@ -54,7 +55,7 @@ struct AppearanceSettingsTest {
             let saved = Settings(dict: plist as? [String: Any] ?? [:])
             check(saved.capsuleLayouts["hang"]?.x == 14 && saved.capsuleLayouts["hang"]?.bottom == 12 &&
                   saved.capsuleLayouts["compact"] == nil, "persist an independent hang adjustment")
-            check(saved.wechatLinkedAvatar && saved.douyinAvatarHost == "images.example.test", "persist explicit image origins")
+            check(saved.wechatWorkLinkedAvatar && saved.wechatLinkedAvatar && saved.douyinAvatarHost == "images.example.test", "persist explicit image origins")
             check(saved.backlightRadius == 45, "round-trip the backlight radius")
             check(saved.glassTintPercent == 38 && saved.glassRefractionWidth == 9.5 && saved.landscapeGlassTintPercent == 8,
                   "round-trip island and banner optics independently")

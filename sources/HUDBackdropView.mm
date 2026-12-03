@@ -93,7 +93,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 + (Class)layerClass { return CAGradientLayer.class; }
 @end
 
-// Keep the calibrated ring; only its visible part changes as the system
+// Keep the calibrated silhouette; only its visible part changes as the system
 // capsule moves through it. CALayer does not support nested mask layers.
 @interface IKSamplingMask : CAShapeLayer
 @property (nonatomic, strong) UIBezierPath *boundary;
@@ -143,7 +143,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 @implementation IKGlassSurface {
     HUDBackdropView *_lens;
     CAFilter *_displacement;
-    NSArray<HUDBackdropView *> *_rimBands;
+    HUDBackdropView *_resample;
     CAGradientLayer *_rimGlint;
     CAGradientLayer *_rimShade;
     CAGradientLayer *_lowerReflection;
@@ -276,98 +276,61 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     return [CAFilter filterWithType:@"displacementMap"];
 }
 
-// The older compositor can rescale a live backdrop even on systems without
-// displacementMap. Each band samples the backdrop at a different scale;
-// disjoint masks leave the flat centre untouched.
-- (void)installRimBandsForReason:(NSString *)reason count:(NSUInteger)count {
+// A single live sample has continuous coordinates across the capsule, including
+// text and straight lines crossing the former annular boundaries.
+- (void)installResampleForReason:(NSString *)reason {
     _fallbackReason = reason;
     [_lens removeFromSuperview];
     _lens = nil;
     _displacement = nil;
     _mapSize = CGSizeZero;
-    NSMutableArray *bands = [NSMutableArray array];
     @try {
-        if (HUDBackdropView.layerClass != CALayer.class) {
-            for (NSUInteger i = 0; i < count; i++) {
-                CAFilter *filter = [CAFilter filterWithName:kCAFilterLanczosResize];
-                if (!filter) break;
-                [filter setValue:@1 forKey:@"inputScale"];
-                [filter setValue:@1 forKey:@"inputAspectRatio"];
-                HUDBackdropView *view = [HUDBackdropView new];
-                view.opaque = NO;
-                IKSamplingMask *mask = [IKSamplingMask layer];
-                mask.fillRule = kCAFillRuleEvenOdd;
-                view.layer.mask = mask;
-                view.layer.filters = @[filter];
-                [bands addObject:view];
-            }
+        CAFilter *filter = [CAFilter filterWithName:kCAFilterLanczosResize];
+        if (filter && HUDBackdropView.layerClass != CALayer.class) {
+            _resample = [HUDBackdropView new];
+            _resample.opaque = NO;
+            _resample.layer.filters = @[filter];
+            _resample.layer.mask = [IKSamplingMask layer];
+            [self insertSubview:_resample belowSubview:_tint];
+            return;
         }
     } @catch (__unused NSException *exception) {
-        [bands removeAllObjects];
+        [_resample removeFromSuperview];
+        _resample = nil;
     }
-    if (bands.count == count) {
-        _rimBands = [bands copy];
-        for (UIView *view in bands) [self insertSubview:view belowSubview:_tint];
-    } else {
-        [self reportMaterial:@"unavailable"];
-    }
+    [self reportMaterial:@"unavailable"];
 }
 
-- (void)layoutRimBands:(CGRect)rect radius:(CGFloat)radius band:(CGFloat)band {
-    if (!_rimBands.count) return;
-    BOOL calibrated = _mapSize.width > 0 && _mapSize.height > 0;
-    BOOL atOriginalSize = CGSizeEqualToSize(_mapSize, rect.size);
-    CGFloat sx = calibrated ? rect.size.width / _mapSize.width : 0;
-    CGFloat sy = calibrated ? rect.size.height / _mapSize.height : 0;
-    BOOL withinBandTolerance = sx >= 0.8 && sx <= 1.25 && sy >= 0.8 && sy <= 1.25;
-    if (calibrated && ((self.geometryTransition && withinBandTolerance) || (atOriginalSize && _opticalRadius == radius))) {
-        // Carry the verified backdrop and its mask together. Reinstalling four
-        // live filters for every intermediate size is expensive on iOS 16.
-        CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-        CGAffineTransform stretch = CGAffineTransformMakeScale(sx, sy);
-        for (UIView *view in _rimBands) {
-            if (!CGAffineTransformEqualToTransform(view.transform, stretch)) view.transform = stretch;
-            if (!CGPointEqualToPoint(view.center, center)) view.center = center;
+- (void)layoutResample:(CGRect)rect radius:(CGFloat)radius footprint:(CGFloat)footprint {
+    if (!_resample) return;
+    if (_mapSize.width > 0 && _mapSize.height > 0) {
+        CGFloat sx = rect.size.width / _mapSize.width, sy = rect.size.height / _mapSize.height;
+        if ((self.geometryTransition && sx >= 0.8 && sx <= 1.25 && sy >= 0.8 && sy <= 1.25) ||
+            (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius)) {
+            _resample.transform = CGAffineTransformMakeScale(sx, sy);
+            _resample.center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+            return;
         }
-        return;
     }
-    // Concentrate two bands on the steepest part of the surface.
-    const CGFloat edges[] = {0, 0.15, 0.36, 0.65, 1};
+    CGFloat offset = footprint * IKDropOffset(0, IKDropContact(self.refractionWidth));
+    CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
+    CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    BOOL accepted = YES;
+    BOOL accepted = NO;
     @try {
-        for (NSUInteger i = 0; i < _rimBands.count; i++) {
-            CGFloat start = edges[i], end = _rimBands.count == 1 ? 1.0 : edges[i + 1];
-            CGFloat outer = start * band, inner = end * band;
-            HUDBackdropView *view = _rimBands[i];
-            view.transform = CGAffineTransformIdentity;
-            view.frame = rect;
-            IKSamplingMask *mask = (IKSamplingMask *)view.layer.mask;
-            mask.frame = view.bounds;
-            UIBezierPath *ring = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(view.bounds, outer, outer)
-                                                             cornerRadius:MAX(0, radius - outer)];
-            CGRect inside = CGRectInset(view.bounds, inner, inner);
-            if (!CGRectIsEmpty(inside))
-                [ring appendPath:[UIBezierPath bezierPathWithRoundedRect:inside cornerRadius:MAX(0, radius - inner)]];
-            mask.boundary = ring;
-            CGFloat offset = band * IKDropOffset((start + end) * 0.5, IKDropContact(self.refractionWidth));
-            // Match the normal displacement at the middle of this annulus.
-            CGFloat depth = (outer + inner) / 2;
-            CGFloat rx = rect.size.width / 2 - depth, ry = rect.size.height / 2 - depth;
-            CGFloat sx = rx / (rx - offset), sy = ry / (ry - offset);
-            CAFilter *filter = view.layer.filters.firstObject;
-            [filter setValue:@(sy) forKey:@"inputScale"];
-            [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
-            view.layer.filters = @[filter];
-            CAFilter *installed = view.layer.filters.firstObject;
-            double installedScale = [[installed valueForKey:@"inputScale"] doubleValue];
-            double installedAspect = [[installed valueForKey:@"inputAspectRatio"] doubleValue];
-            if (!(fabs(installedScale - sy) < 0.00001 && fabs(installedAspect - sx / sy) < 0.00001)) {
-                accepted = NO;
-                break;
-            }
-        }
+        _resample.transform = CGAffineTransformIdentity;
+        _resample.frame = rect;
+        IKSamplingMask *mask = (IKSamplingMask *)_resample.layer.mask;
+        mask.frame = _resample.bounds;
+        mask.boundary = [UIBezierPath bezierPathWithRoundedRect:_resample.bounds cornerRadius:radius];
+        CAFilter *filter = _resample.layer.filters.firstObject;
+        [filter setValue:@(sy) forKey:@"inputScale"];
+        [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
+        _resample.layer.filters = @[filter];
+        CAFilter *installed = _resample.layer.filters.firstObject;
+        accepted = fabs([[installed valueForKey:@"inputScale"] doubleValue] - sy) < 0.00001 &&
+                   fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - sx / sy) < 0.00001;
     } @catch (__unused NSException *exception) {
         accepted = NO;
     } @finally {
@@ -376,10 +339,10 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     if (accepted) {
         _mapSize = rect.size;
         _opticalRadius = radius;
-        [self reportMaterial:_rimBands.count == 1 ? @"thermalRim" : @"rimResample"];
+        [self reportMaterial:_thermalState == NSProcessInfoThermalStateSerious ? @"thermalSurface" : @"surfaceResample"];
     } else {
-        for (UIView *view in _rimBands) [view removeFromSuperview];
-        _rimBands = nil;
+        [_resample removeFromSuperview];
+        _resample = nil;
         _fallbackReason = @"rimParameters";
         _maskFailed = NO;
         [self reportMaterial:@"unavailable"];
@@ -391,9 +354,9 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateCritical;
     UIVisualEffect *effect = live && !_native ? [self nativeEffect] : nil;
     BOOL limited = live && !_native && !effect && thermal == NSProcessInfoThermalStateSerious;
-    if (!live || limited != (_rimBands.count == 1)) {
-        for (UIView *band in _rimBands) [band removeFromSuperview];
-        _rimBands = nil;
+    if (!live || limited != [_fallbackReason isEqual:@"thermalSerious"]) {
+        [_resample removeFromSuperview];
+        _resample = nil;
         _maskFailed = NO;
         _fallbackReason = nil;
         [_native removeFromSuperview];
@@ -409,8 +372,8 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         if (!reduced && !_staticMaterial) _fallbackReason = @"thermalCritical";
         [self reportMaterial:reduced ? @"reduced" : (_staticMaterial ? @"staticBanner" : @"thermal")];
     } else if (limited) {
-        if (!_rimBands) [self installRimBandsForReason:@"thermalSerious" count:1];
-    } else if (!_native && !_lens && !_rimBands) {
+        if (!_resample) [self installResampleForReason:@"thermalSerious"];
+    } else if (!_native && !_lens && !_resample) {
         _fallbackReason = nil;
         if (effect) {
             _native = [[UIVisualEffectView alloc] initWithEffect:effect];
@@ -437,7 +400,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
                 _displacement = nil;
                 _lens = nil;
             }
-            if (!_lens) [self installRimBandsForReason:reason count:4];
+            if (!_lens) [self installResampleForReason:reason];
         }
     }
     self.backgroundColor = reduced ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.clearColor;
@@ -484,12 +447,12 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    // All rings share one calibrated coordinate system. Round outward only
+    // Use the calibrated backdrop coordinate system. Round outward only
     // during motion: expanding the box and rounding the corner radii down
     // keeps the entire moving capsule inside the cached exclusion.
     BOOL failed = NO;
-    if (_rimBands.count) {
-        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [_rimBands.firstObject convertRect:guard fromView:self];
+    if (_resample) {
+        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [_resample convertRect:guard fromView:self];
         CGSize radius = CGSizeZero;
         if (!CGRectIsEmpty(local)) {
             radius = CGSizeMake(guardRadius * local.size.width / guard.size.width,
@@ -502,11 +465,9 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
                 radius = CGSizeMake(floor(radius.width / step) * step, floor(radius.height / step) * step);
             }
         }
-        for (UIView *view in _rimBands) {
-            IKSamplingMask *mask = (IKSamplingMask *)view.layer.mask;
-            [mask exclude:local radius:radius];
-            failed |= mask.subtractionFailed;
-        }
+        IKSamplingMask *mask = (IKSamplingMask *)_resample.layer.mask;
+        [mask exclude:local radius:radius];
+        failed = mask.subtractionFailed;
     }
     if (CGRectIsEmpty(guard)) {
         _lens.layer.mask = nil;
@@ -611,21 +572,21 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             failure = failure ?: @"mapApply";
         }
         if (map) CGImageRelease(map);
-        if (failure) [self installRimBandsForReason:failure count:4];
+        if (failure) [self installResampleForReason:failure];
     }
     _tint.frame = rect;
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
     CGFloat band = IKDropFootprint(self.refractionWidth, shortSide);
-    if (shortSide > 0) [self layoutRimBands:rect radius:radius band:band];
+    if (shortSide > 0) [self layoutResample:rect radius:radius footprint:band];
     [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
-    BOOL detailedRim = _lens || _rimBands.count == 4;
+    BOOL detailedRim = _lens || (_resample && _thermalState < NSProcessInfoThermalStateSerious);
     _caustic.hidden = _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim || shortSide <= 0;
     if (detailedRim && shortSide > 0) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        IKLayoutRimStroke(_caustic, _edge.bounds, radius, 0.65, band * 0.38);
+        IKLayoutRimStroke(_caustic, _edge.bounds, radius, 0.65, 0.8);
         // A narrow secondary reflection sits just inside the opposite edge.
         // Move both reflections with the aspect-ratio strain, keeping the centre clear.
         _rimGlint.startPoint = CGPointMake(0.18 + 0.14 * _surfaceStrain, 0);
@@ -639,7 +600,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             CGFloat inset = width / 2;
             if (light == _lowerReflection) {
                 width = 0.6;
-                inset = band * (0.34 + 0.08 * _surfaceStrain);
+                inset = 0.8 + 0.2 * _surfaceStrain;
             }
             IKLayoutRimStroke(light.mask, light.bounds, radius, width, inset);
         }
@@ -648,7 +609,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
 }
 
 - (void)ripple {
-    if ((!_lens && !_native && !_rimBands) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
+    if ((!_lens && !_native && !_resample) || self.hidden || UIAccessibilityIsReduceMotionEnabled()) return;
     CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
     if (w <= 0 || h <= 0 || [self.layer animationForKey:@"ik.glass.ripple"]) return;
     // The enclosing island clips its children. Alternate inward displacements

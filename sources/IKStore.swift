@@ -78,6 +78,7 @@ struct Settings {
     var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
     var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
     var wechatLinkedAvatar = false
+    var wechatWorkLinkedAvatar = false
     var douyinAvatarHost = ""
     var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
     var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
@@ -131,6 +132,7 @@ struct Settings {
         }
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["networkFallbackWhenMissing"] as? Bool ?? netLyrics
+        wechatWorkLinkedAvatar = d["wechatWorkLinkedAvatar"] as? Bool ?? false
         wechatLinkedAvatar = d["wechatLinkedAvatar"] as? Bool ?? false
         douyinAvatarHost = d["douyinAvatarHost"] as? String ?? ""
         wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
@@ -182,7 +184,7 @@ struct Settings {
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
             "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "networkFallbackWhenMissing": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
-            "wechatLinkedAvatar": wechatLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
+            "wechatLinkedAvatar": wechatLinkedAvatar, "wechatWorkLinkedAvatar": wechatWorkLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
             "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,

@@ -650,8 +650,10 @@ struct IKAppDetailView: View {
                     Toggle("自动获取发送者头像", isOn: $store.s.wechatAutoAvatar)
                     Toggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
                         .disabled(!store.s.wechatAutoAvatar)
+                    Toggle("读取企业微信联系人图片", isOn: $store.s.wechatWorkLinkedAvatar)
+                        .disabled(!store.s.wechatAutoAvatar)
                 } footer: {
-                    Text("启用链接读取后，悬浮窗可向 wx.qlogo.cn 请求通知中的图片。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。你设置的会话头像优先。")
+                    Text("微信头像来自 wx.qlogo.cn，企业微信联系人图片来自 wework.qpic.cn。启用对应开关后才读取通知里的图片链接。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。你设置的会话头像优先。")
                 }
             } else if app.id.lowercased() == "com.ss.iphone.ugc.aweme" {
                 Section("抖音头像链接") {
@@ -997,7 +999,7 @@ struct LyricView: View {
         } header: {
             Text("动效与字号")
         } footer: {
-            Text("逐字填色按播放器提供的字时间铺色。只有每句时间时，整句匀速填色。长歌词跟着进度向左滚动。\n时间微调适用于带时间轴的歌词。歌词慢了调正值，快了调负值，播放或暂停时都会立即更新。")
+            Text("逐字填色按播放器提供的字时间铺色。只有每句时间时整句匀速填色。只有当前句时整句显示。长歌词跟着进度向左滚动。\n时间微调适用于带时间轴的歌词。歌词慢了调正值，快了调负值，播放或暂停时都会立即更新。")
         }
     }
 
@@ -1150,7 +1152,17 @@ private struct CapsuleLayoutSection: View {
 private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
     let style: CapsuleStyle
-    @State private var previewMusic = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var livePreview = true
+    @State private var hudRunning = false
+    private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+
+    private func postPreview(_ active: Bool) {
+        guard style == .notification else { return }
+        let name = active ? "com.islandkit.preview/notification" : "com.islandkit.preview/end"
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(name as CFString), nil, nil, true)
+    }
 
     private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
         let key = style.rawValue
@@ -1163,6 +1175,13 @@ private struct CapsuleLayoutEditor: View {
 
     var body: some View {
         Form {
+            if style == .notification {
+                Section {
+                    Toggle("在屏幕顶部显示通知", isOn: $livePreview)
+                } footer: {
+                    Text(hudRunning ? "在竖屏顶部查看实际大小。真实消息到达时会优先展示。" : "请先在首页启动灵动岛，然后返回这里调整。")
+                }
+            }
             Section {
                 edge("上边", \.top)
                 edge("下边", \.bottom)
@@ -1179,23 +1198,17 @@ private struct CapsuleLayoutEditor: View {
             }
             Button("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if style == .notification {
-                VStack(spacing: 2) {
-                    Picker("模拟通知场景", selection: $previewMusic) {
-                        Text("未播放").tag(false)
-                        Text("播放音乐时").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    NotificationLayoutPreview(musicPlaying: previewMusic,
-                        adjustment: store.s.capsuleLayouts[style.rawValue] ?? CapsuleAdjustment())
-                        .background(GlassPreviewPattern().opacity(0.35))
-                        .frame(height: 158)
-                }
-                .padding(.horizontal)
-                .background(Color(uiColor: .systemGroupedBackground))
-            }
+        .onAppear {
+            guard style == .notification else { return }
+            hudRunning = IsHUDEnabled()
+            postPreview(livePreview && scenePhase == .active)
         }
+        .onChange(of: livePreview) { on in postPreview(on && scenePhase == .active) }
+        .onChange(of: scenePhase) { phase in postPreview(livePreview && phase == .active) }
+        .onReceive(renewPreview) { _ in
+            if livePreview && scenePhase == .active { postPreview(true) }
+        }
+        .onDisappear { postPreview(false) }
         .navigationTitle(style.title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1249,7 +1262,7 @@ struct AppearanceView: View {
                     SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
                     if #unavailable(iOS 26.0) {
                         SliderRow(title: "水滴大小", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
-                        Text("增大水滴会加深曲面并扩大背景纹理弯折的范围，最多延伸至胶囊中线。").font(.footnote).foregroundStyle(.secondary)
+                        Text("增大水滴会增强背景纹理的位移。系统缺少位移滤镜时，整颗水滴使用连续放大。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1574,10 +1587,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "通知位置设置可预览实际尺寸，并切换播放音乐前后的通知形态",
-        "拉高歌词胶囊可显示更多前后句，水滴大小同时调节弯折强度和范围",
+        "在屏幕顶部调整通知实景，兼容玻璃材质采用单层取样",
+        "微信通知支持企业微信联系人图片，播放诊断显示当前歌词的时间精度",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.35", "拉高歌词胶囊显示前后句，增加通知尺寸预览与水滴大小调节"),
         ("0.7.34", "四种样式独立调节四边，本机歌词优先"),
         ("0.7.33", "修正玻璃岛点按和播放截图，折射边带可调至 20 pt"),
         ("0.7.32", "按温控调节过渡帧率，水滴形变时复用遮罩"),
