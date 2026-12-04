@@ -1,5 +1,40 @@
 import SwiftUI
 
+enum CapsuleStyle: String, CaseIterable {
+    case lyric, hang, compact, notification
+    var title: String {
+        switch self {
+        case .lyric: return "歌词态"
+        case .hang: return "悬挂歌词"
+        case .compact: return "紧凑态"
+        case .notification: return "应用通知"
+        }
+    }
+}
+
+struct CapsuleAdjustment {
+    var x: Double, y: Double, left: Double, right: Double, top: Double, bottom: Double
+
+    init(_ values: [String: Any] = [:]) {
+        func read(_ key: String, limit: Double) -> Double {
+            guard let number = values[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite else { return 0 }
+            let n = number.doubleValue
+            return min(limit, max(-limit, n))
+        }
+        x = read("x", limit: 120)
+        y = read("y", limit: 120)
+        let hasEdges = ["left", "right", "top", "bottom"].contains { values[$0] != nil }
+        left = hasEdges ? read("left", limit: 80) : read("width", limit: 160) / 2
+        right = hasEdges ? read("right", limit: 80) : left
+        top = hasEdges ? read("top", limit: 80) : 0
+        bottom = read(hasEdges ? "bottom" : "height", limit: 80)
+    }
+    var dict: [String: Double] {
+        ["x": x, "y": y, "left": left, "right": right, "top": top, "bottom": bottom]
+    }
+}
+
 // 与插件共用的配置文件。键名要和 Tweak/IKPrefs.m 保持一致
 struct Settings {
     var enabled = true
@@ -8,20 +43,56 @@ struct Settings {
     var spin = true
     var pauseStops = true
     var transitionStyle = 0    // 0 回弹下落 / 1 柔和滑入 / 2 淡入 / 3 缩放弹出 / 4 果冻
-    var windowLevelBoost = 0   // 0 默认 / 1 更高 / 2 最高
+    var windowLevelBoost = 0   // 0 自动（覆盖模式最高、下挂模式标准）/ 1 更高 / 2 最高
     var placement = 0          // 0 岛下方 / 1 覆盖岛
+    var coverExtraWidth = 3.0  // 覆盖模式：胶囊比开孔多出来的宽度（两侧合计）
+    var coverExtraHeight = 3.0 // 覆盖模式：胶囊比开孔多出来的高度（上下合计）
+    var coverOffsetY = 0.0     // 覆盖模式：整体上下修正
+    var calibrateUntil = 0.0   // 在这个时刻（Unix 时间）之前，悬浮进程画出覆盖范围的描边
     var progressRing = true
     var lyricEffect = 1        // 0 无 / 1 逐行填色 / 2 淡入
     var lyricFontSize = 16.0
+    var lyricShift = 0.0       // 歌词时间微调（秒）：正数让歌词提前，−2…2
     var lyricColorMode = 0     // 0 强调色 / 1 跟随封面 / 2 自定义
+    var titleColorMode = 3     // 同上，另有 3 默认白色
     var ringColorMode = 1
     var lyricColor = "#B8F34A"
+    var titleColor = "#FFFFFF"
     var ringColor = "#B8F34A"
     var lyricLines = 2
+    var lyricAlignment = 0     // 0 靠左 / 1 居中（按整个胶囊的中线）/ 2 靠右 / 3 自定义
+    var lyricOffsetX = 0.0     // 自定义：文字中心相对胶囊中线的左右偏移，正数向右
+    var lyricOffsetY = 0.0     // 自定义：上下偏移，正数向下
+    var defaultMusicView = 0   // 0 歌词态 / 1 紧凑态 / 2 悬挂歌词
+    var recordIndicator = true // 录屏时在岛上提示
+    var landscapeFly = true    // 横屏时消息从屏幕上方渐变透明飞过
+    var landscapeFlyStyle = 1  // 0 简洁 / 1 彗星 / 2 纸飞机 / 3 跳跳 / 4 每条随机 / 5 声波
+    var landscapeFlyOpacity = 100.0
+    var liquidGlass = false
+    var glassTintPercent = 3.0
+    var landscapeGlassTintPercent = 55.0
+    var glassOptics = IKDefaultGlassOptics()
+    var capsuleLayouts: [String: CapsuleAdjustment] = [:]
+    var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
+    var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
+    var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
+    var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
+    var wechatLinkedAvatar = false
+    var wechatWorkLinkedAvatar = false
+    var douyinAvatarHost = ""
+    var wechatAutoAvatar = true // 微信：先向系统要发送者头像，要不到再用自定义的会话头像或应用图标
+    var glowBorder = false     // 流光描边：渐变沿胶囊边缘旋转
+    var glowBacklight = false  // 呼吸背光：胶囊下方一团模糊的同色光，一呼一吸
+    var backlightRadius = 32.0
+    var glowPreset = 0         // 流光颜色预设，见 IKGlowPreset.all（0…5）
+    var glowSeconds = 5.0      // 描边转一圈用时，2…12 秒
+    var notifDefaultsApplied = false // “通知应用默认全部打开”是否已经做过（只做一次，之后尊重用户的选择）
     var spinSeconds = 8.0
     var notifDuration = 5.0
     var notifApps: [String] = []
     var accent = "#B8F34A"
+    var notifTitleColor = "#FFFFFF"
+    var notifMessageColor = "#A8A8B0"
 
     init() {}
 
@@ -34,14 +105,67 @@ struct Settings {
         transitionStyle = d["transitionStyle"] as? Int ?? transitionStyle
         windowLevelBoost = d["windowLevelBoost"] as? Int ?? windowLevelBoost
         lyricLines = d["lyricLines"] as? Int ?? lyricLines
+        if let choice = d["lyricAlignment"] as? Int, (0...3).contains(choice) { lyricAlignment = choice }
+        lyricOffsetX = max(-120, min(120, d["lyricOffsetX"] as? Double ?? lyricOffsetX))
+        lyricOffsetY = max(-12, min(12, d["lyricOffsetY"] as? Double ?? lyricOffsetY))
+        if let style = d["defaultMusicView"] as? Int, (0...2).contains(style) { defaultMusicView = style }
+        recordIndicator = d["recordIndicator"] as? Bool ?? recordIndicator
+        landscapeFly = d["landscapeFly"] as? Bool ?? landscapeFly
+        landscapeFlyStyle = d["landscapeFlyStyle"] as? Int ?? landscapeFlyStyle
+        if !(0...5).contains(landscapeFlyStyle) { landscapeFlyStyle = 1 }
+        func bounded(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+            guard let value = d[key] as? Double, value.isFinite else { return fallback }
+            return min(range.upperBound, max(range.lowerBound, value))
+        }
+        landscapeFlyOpacity = bounded("landscapeFlyOpacity", 100, 0...100)
+        liquidGlass = d["liquidGlass"] as? Bool ?? false
+        let legacyTint = bounded("glassTintPercent", 12, 0...60)
+        glassTintPercent = bounded("glassTintPercent", 3, 0...60)
+        landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0...60)
+        if let value = d["glassRefractionWidth"] as? Double { glassOptics.edgeWidth = CGFloat(value) }
+        if let value = d["glassThickness"] as? Double { glassOptics.thickness = CGFloat(value) }
+        if let value = d["glassRefractiveIndex"] as? Double { glassOptics.refractiveIndex = CGFloat(value) }
+        if let value = d["glassStrength"] as? Double { glassOptics.strength = CGFloat(value) }
+        if let value = d["glassDispersion"] as? Double { glassOptics.dispersion = CGFloat(value) }
+        glassOptics = IKValidatedGlassOptics(glassOptics)
+        if let layouts = d["capsuleLayouts"] as? [String: Any] {
+            for style in CapsuleStyle.allCases {
+                if let values = layouts[style.rawValue] as? [String: Any] {
+                    capsuleLayouts[style.rawValue] = CapsuleAdjustment(values)
+                }
+            }
+        }
+        fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
+        netLyrics = d["networkFallbackWhenMissing"] as? Bool ?? netLyrics
+        wechatWorkLinkedAvatar = d["wechatWorkLinkedAvatar"] as? Bool ?? false
+        wechatLinkedAvatar = d["wechatLinkedAvatar"] as? Bool ?? false
+        douyinAvatarHost = d["douyinAvatarHost"] as? String ?? ""
+        wechatAutoAvatar = d["wechatAutoAvatar"] as? Bool ?? wechatAutoAvatar
+        hostLyrics = d["hostLyrics"] as? Bool ?? hostLyrics
+        hostLyricsEpoch = d["hostLyricsEpoch"] as? Int ?? hostLyricsEpoch
+        glowBorder = d["glowBorder"] as? Bool ?? glowBorder
+        glowBacklight = d["glowBacklight"] as? Bool ?? glowBacklight
+        backlightRadius = bounded("backlightRadius", 32, 16...48)
+        if let preset = d["glowPreset"] as? Int, IKGlowPreset.all.indices.contains(preset) { glowPreset = preset }
+        glowSeconds = max(2, min(12, d["glowSeconds"] as? Double ?? glowSeconds))
+        notifDefaultsApplied = d["notifDefaultsApplied"] as? Bool ?? notifDefaultsApplied
         placement = d["placement"] as? Int ?? placement
+        coverExtraWidth = d["coverExtraWidth"] as? Double ?? coverExtraWidth
+        coverExtraHeight = d["coverExtraHeight"] as? Double ?? coverExtraHeight
+        coverOffsetY = d["coverOffsetY"] as? Double ?? coverOffsetY
+        calibrateUntil = d["calibrateUntil"] as? Double ?? calibrateUntil
         progressRing = d["progressRing"] as? Bool ?? progressRing
         lyricEffect = d["lyricEffect"] as? Int ?? lyricEffect
         lyricFontSize = d["lyricFontSize"] as? Double ?? lyricFontSize
+        lyricShift = max(-2, min(2, d["lyricShift"] as? Double ?? lyricShift))
         lyricColorMode = d["lyricColorMode"] as? Int ?? lyricColorMode
+        titleColorMode = d["titleColorMode"] as? Int ?? titleColorMode
         ringColorMode = d["ringColorMode"] as? Int ?? ringColorMode
         lyricColor = d["lyricColor"] as? String ?? lyricColor
+        titleColor = d["titleColor"] as? String ?? d["songTitleColor"] as? String ?? titleColor
         ringColor = d["ringColor"] as? String ?? ringColor
+        notifTitleColor = d["notifTitleColor"] as? String ?? notifTitleColor
+        notifMessageColor = d["notifMessageColor"] as? String ?? notifMessageColor
         spinSeconds = d["spinSeconds"] as? Double ?? spinSeconds
         notifDuration = d["notifDuration"] as? Double ?? notifDuration
         notifApps = d["notifApps"] as? [String] ?? notifApps
@@ -52,29 +176,129 @@ struct Settings {
         [
             "enabled": enabled, "notif": notif, "lyric": lyric, "spin": spin,
             "pauseStops": pauseStops, "lyricLines": lyricLines,
+            "lyricAlignment": lyricAlignment, "defaultMusicView": defaultMusicView,
+            "lyricOffsetX": lyricOffsetX, "lyricOffsetY": lyricOffsetY,
             "transitionStyle": transitionStyle, "windowLevelBoost": windowLevelBoost,
             "spinSeconds": spinSeconds, "notifDuration": notifDuration,
             "notifApps": notifApps, "accent": accent, "placement": placement, "progressRing": progressRing,
-            "lyricEffect": lyricEffect, "lyricFontSize": lyricFontSize,
+            "lyricEffect": lyricEffect, "lyricFontSize": lyricFontSize, "lyricShift": lyricShift,
             "lyricColorMode": lyricColorMode, "ringColorMode": ringColorMode,
             "lyricColor": lyricColor, "ringColor": ringColor,
+            "titleColorMode": titleColorMode, "titleColor": titleColor, "songTitleColor": titleColor,
+            "coverExtraWidth": coverExtraWidth, "coverExtraHeight": coverExtraHeight,
+            "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
+            "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
+            "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "networkFallbackWhenMissing": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "wechatLinkedAvatar": wechatLinkedAvatar, "wechatWorkLinkedAvatar": wechatWorkLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
+            "wechatAutoAvatar": wechatAutoAvatar,
+            "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
+            "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
+            "glassTintPercent": glassTintPercent, "landscapeGlassTintPercent": landscapeGlassTintPercent,
+            "glassRefractionWidth": Double(glassOptics.edgeWidth), "glassThickness": Double(glassOptics.thickness),
+            "glassRefractiveIndex": Double(glassOptics.refractiveIndex), "glassStrength": Double(glassOptics.strength), "glassDispersion": Double(glassOptics.dispersion),
+            "capsuleLayouts": capsuleLayouts.mapValues { $0.dict },
+            "glowPreset": glowPreset, "glowSeconds": glowSeconds,
+            "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,
+            "fitSystemIsland": fitSystemIsland,
         ]
+    }
+
+    // 当前流光预设的颜色（设置页预览用）
+    var glowColors: [Color] {
+        let all = IKGlowPreset.all
+        return all[all.indices.contains(glowPreset) ? glowPreset : 0].colors(accent: accent)
+    }
+
+    // 设置界面里的预览没有专辑封面，“跟随封面”时用强调色代替
+    func previewColor(mode: Int, custom: String) -> Color {
+        switch mode {
+        case 2: return Color(hex: custom)
+        case 3: return .white
+        default: return Color(hex: accent)
+        }
+    }
+}
+
+// 流光描边 / 呼吸背光的颜色预设。悬浮窗用同一组颜色，名字、顺序和色值两边要保持一致
+struct IKGlowPreset: Identifiable {
+    let id: Int
+    let name: String
+    let hex: [String]   // 空数组表示“跟随封面”
+
+    static let all: [IKGlowPreset] = [
+        IKGlowPreset(id: 0, name: "极光", hex: ["#35F2C5", "#4AA8FF", "#B36BFF", "#FF6BD6"]),
+        IKGlowPreset(id: 1, name: "霓虹", hex: ["#00F0FF", "#FF2BD1", "#FFE600"]),
+        IKGlowPreset(id: 2, name: "日落", hex: ["#FFB347", "#FF5E62", "#C850C0"]),
+        IKGlowPreset(id: 3, name: "冰蓝", hex: ["#FFFFFF", "#7FDBFF", "#3A7BFF"]),
+        IKGlowPreset(id: 4, name: "彩虹", hex: ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#5AC8FA", "#AF52DE"]),
+        IKGlowPreset(id: 5, name: "跟随封面", hex: []),
+    ]
+
+    // 设置页里没有专辑封面，“跟随封面”用强调色和它的明暗变化代替
+    func colors(accent: String) -> [Color] {
+        if !hex.isEmpty { return hex.map { Color(hex: $0) } }
+        let base = Color(hex: accent)
+        return [base, base.ikAdjusted(brightness: 1.25, saturation: 0.45), base, base.ikAdjusted(brightness: 0.5)]
     }
 }
 
 final class Store: ObservableObject {
     static let path = "/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
     static let darwinName = "com.islandkit.prefs/changed"
+    static let demoDarwinName = "com.islandkit.demo/transition"
+    // 悬浮进程自己改了配置（点按岛切换播放样式后写回“默认播放样式”）时发这个通知
+    static let hudDarwinName = "com.islandkit.prefs/hud-changed"
 
     @Published var s = Settings() {
         didSet { save() }
     }
     @Published var saveFailed = false
+    // 启动时配置文件里的通知应用列表是不是空的（文件不存在也算空）。在 init 里第一次写文件之前记下来
+    let notifAppsEmptyAtLaunch: Bool
 
     init() {
-        if let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any] {
+        let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any]
+        notifAppsEmptyAtLaunch = ((d?["notifApps"] as? [String]) ?? []).isEmpty
+        if let d = d {
             s = Settings(dict: d)
         }
+        // 上次如果在校准时被杀掉，描边不能一直留在屏幕上
+        if s.calibrateUntil != 0 {
+            s.calibrateUntil = 0
+            save()
+        }
+        // Store 和 App 同寿命，不需要注销
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer = observer else { return }
+                let store = Unmanaged<Store>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { store.reloadHUDKeys() }
+            },
+            Store.hudDarwinName as CFString, nil, .deliverImmediately)
+    }
+
+    // 把悬浮进程会改的键从配置文件读回来（现在只有“默认播放样式”：在岛上点按 / 长按切换后，设置里的选中项跟着变）。
+    // 只读这几个键，不整份覆盖：其余的值以设置界面里正在编辑的为准。App 回到前台时也调一次，后台期间的通知可能收不到
+    func reloadHUDKeys() {
+        guard let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any] else { return }
+        if let style = d["defaultMusicView"] as? Int, (0...2).contains(style), style != s.defaultMusicView {
+            s.defaultMusicView = style
+        }
+    }
+
+    // 让悬浮进程用当前选中的过渡动画把“出现 → 收起”演示一遍。配置已经在改动时写入并通知过了
+    func demoTransition() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(Store.demoDarwinName as CFString), nil, nil, true)
+    }
+
+    // 校准描边：开着的时候定期续期，关掉或离开页面时清零
+    var calibrating: Bool { s.calibrateUntil > Date().timeIntervalSince1970 }
+
+    func setCalibrating(_ on: Bool) {
+        s.calibrateUntil = on ? Date().timeIntervalSince1970 + 90 : 0
     }
 
     private func save() {
@@ -105,7 +329,8 @@ enum AppList {
     // 通过 LSApplicationWorkspace 读取已安装的应用。
     // 巨魔安装的应用在系统里登记为 System 类型，所以不能只取 User 类型；
     // 这里取所有未隐藏的应用，自己安装的（含巨魔安装的）排在前面，系统自带的排在后面。
-    static func load() -> [AppInfo] {
+    // icons 为 NO 时不取图标，只要应用列表（启动时“默认全部打开”用，快很多）
+    static func load(icons: Bool = true) -> [AppInfo] {
         guard let cls = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
               let ws = cls.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
               let proxies = ws.perform(NSSelectorFromString("allApplications"))?.takeUnretainedValue() as? [NSObject]
@@ -121,7 +346,7 @@ enum AppList {
             if name.isEmpty { continue }
             let path = (read(p, "bundleURL") as? URL)?.path ?? ""
             let installed = (read(p, "applicationType") as? String) == "User" || path.contains("/containers/Bundle/Application/")
-            let icon = UIImage._applicationIconImage(forBundleIdentifier: id, format: 0, scale: scale)
+            let icon = icons ? UIImage._applicationIconImage(forBundleIdentifier: id, format: 0, scale: scale) : nil
             let info = AppInfo(id: id, name: name, icon: icon)
             if installed { mine.append(info) } else { system.append(info) }
         }
@@ -143,9 +368,24 @@ extension Color {
         let c: (CGFloat) -> Int = { Int((max(0, min(1, $0)) * 255).rounded()) }
         return String(format: "#%02X%02X%02X", c(r), c(g), c(b))
     }
-    static let ikGround = Color(hex: "0B0B0D")
-    static let ikCard = Color(hex: "17171B")
+    // 同一色相的明暗变化：两个参数是乘在原来的亮度、饱和度上的系数
+    func ikAdjusted(brightness: CGFloat, saturation: CGFloat = 1) -> Color {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(self).getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return self }
+        return Color(hue: Double(h), saturation: Double(max(0, min(1, s * saturation))),
+                     brightness: Double(max(0, min(1, b * brightness))))
+    }
+    // 压在这个颜色上的文字用黑还是白：按相对亮度选，亮的底色（默认的青柠色、黄、橙）配黑字，暗的配白字
+    var ikOnColor: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let linear: (CGFloat) -> Double = { v in
+            let c = Double(max(0, min(1, v)))
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        return luminance > 0.3 ? .black : .white
+    }
+    // 岛的预览舞台。界面其余部分跟随系统的浅色 / 深色，只有这块一直是深色：岛本身是黑的，衬在深色上才看得出颜色
     static let ikStage = Color(hex: "1E1E24")
-    static let ikMuted = Color(hex: "A0A0A8")
-    static let ikText = Color(hex: "F2F2F0")
 }

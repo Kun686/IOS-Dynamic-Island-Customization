@@ -1,4 +1,7 @@
 import SwiftUI
+import Photos
+import PhotosUI
+import UniformTypeIdentifiers
 
 // 供 Objective-C 的主程序调用：整个 App 的界面
 @objc(IKSettingsFactory)
@@ -11,40 +14,32 @@ public final class IKSettingsFactory: NSObject {
     }
 }
 
+// 界面跟随系统的浅色 / 深色，这里不再强制深色；强调色继续作为各种系统控件的 tint
 @available(iOS 16.0, *)
 struct IKSettingsRoot: View {
     @StateObject private var store = Store()
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         NavigationStack { HomeView() }
             .environmentObject(store)
             .tint(Color(hex: store.s.accent))
-            .preferredColorScheme(.dark)
-    }
-}
-
-// 页面通用外框
-@available(iOS 16.0, *)
-struct Page<Content: View>: View {
-    var title: String
-    @ViewBuilder var content: Content
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) { content }
-                .padding(20)
-        }
-        .background(Color.ikGround.ignoresSafeArea())
-        .foregroundColor(.ikText)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: scenePhase) { phase in
+                // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
+                if phase == .active { store.reloadHUDKeys() }
+            }
     }
 }
 
 @available(iOS 16.0, *)
-struct SwitchRow: View {
-    var title: String
-    @Binding var isOn: Bool
-    var body: some View {
-        Toggle(title, isOn: $isOn).font(.system(size: 17, weight: .medium)).frame(minHeight: 44)
+extension Store {
+    // 某个应用的通知是否交给灵动岛（应用列表和应用详情页共用）
+    func notifEnabled(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { self.s.notifApps.contains(id) },
+            set: { on in
+                if on { if !self.s.notifApps.contains(id) { self.s.notifApps.append(id) } }
+                else { self.s.notifApps.removeAll { $0 == id } }
+            })
     }
 }
 
@@ -68,117 +63,263 @@ struct HomeView: View {
         }
     }
 
-    var body: some View {
-        let accent = Color(hex: store.s.accent)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("灵动岛").font(.system(size: 30, weight: .bold))
-                        HStack(spacing: 6) {
-                            Circle().fill(running ? accent : Color.ikMuted).frame(width: 8, height: 8)
-                            Text(busy ? "正在切换…" : (running ? "运行中" : "未启动"))
-                                .font(.system(size: 13)).foregroundColor(.ikMuted)
-                        }
-                    }
-                    Spacer()
-                    Toggle("运行", isOn: Binding(get: { running }, set: { setRunning($0) }))
-                        .labelsHidden()
-                        .disabled(busy)
-                }
-
-                VStack(spacing: 24) {
-                    IslandPreview(mode: mode, s: store.s)
-                    Segmented(value: $mode, options: [(.idle, "待机"), (.music, "音乐"), (.notif, "通知")], accent: accent)
-                }
-                .padding(EdgeInsets(top: 28, leading: 16, bottom: 16, trailing: 16))
-                .background(Color.ikStage)
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-
-                VStack(spacing: 12) {
-                    FeatureRow(icon: "bell", title: "应用通知", subtitle: "选中的应用改由灵动岛弹出",
-                               isOn: $store.s.notif) { NotifyView() }
-                    FeatureRow(icon: "text.alignleft", title: "歌词", subtitle: "显示播放器上报的当前歌词",
-                               isOn: $store.s.lyric) { LyricView() }
-                    FeatureRow(icon: "opticaldisc", title: "封面与进度", subtitle: "封面转动、播放进度环",
-                               isOn: $store.s.spin) { CoverView() }
-                    LinkRow(icon: "sparkles", title: "外观与动画", subtitle: "显示位置、过渡动画、强调色") { AppearanceView() }
-                    LinkRow(icon: "person.crop.circle", title: "关于", subtitle: "开发者信息") { AboutView() }
-                }
-
-                Caption(store.saveFailed ? "保存失败：没有写入配置文件的权限。" : "更改即时生效。")
-            }
-            .padding(20)
+    // 各功能行右边的当前状态小字
+    private var notifStatus: String { store.s.notif ? "\(store.s.notifApps.count) 个应用" : "关闭" }
+    private var lyricStatus: String {
+        guard store.s.lyric else { return "关闭" }
+        switch store.s.defaultMusicView {
+        case 1: return "紧凑态"
+        case 2: return "悬挂歌词"
+        default: return "歌词态"
         }
-        .background(Color.ikGround.ignoresSafeArea())
-        .foregroundColor(.ikText)
-        .toolbar(.hidden, for: .navigationBar)
+    }
+    private var coverStatus: String {
+        let parts = [store.s.spin ? "转动" : nil, store.s.progressRing ? "进度环" : nil].compactMap { $0 }
+        return parts.isEmpty ? "关闭" : parts.joined(separator: " · ")
+    }
+    private var appearanceStatus: String { store.s.placement == 1 ? "覆盖系统岛" : "系统岛下方" }
+    private var version: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+    }
+
+    var body: some View {
+        List {
+            Section {
+                IslandPreview(mode: mode, s: store.s)
+                    .padding(.vertical, 18)
+                    .ikStageRow()
+                Picker("预览内容", selection: $mode) {
+                    Text("待机").tag(PreviewMode.idle)
+                    Text("音乐").tag(PreviewMode.music)
+                    Text("通知").tag(PreviewMode.notif)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section {
+                // 开关这一行只放一行字：两行文字时图标按第一行对齐，和下面各行的图标对不齐（用户 #204）。状态写到这一组下面
+                Toggle(isOn: Binding(get: { running }, set: { setRunning($0) })) {
+                    Label {
+                        Text("运行")
+                    } icon: {
+                        IKSettingsIcon(systemName: "power", color: running ? .green : .gray)
+                    }
+                }
+                .disabled(busy)
+            } footer: {
+                Text(store.saveFailed ? "保存失败：没有写入配置文件的权限。"
+                     : busy ? "正在切换…" : running ? "运行中，更改即时生效。" : "未启动。打开后岛才会出现。")
+                    .foregroundColor(store.saveFailed ? .red : nil)
+            }
+
+            Section {
+                IKHomeLink(title: "应用通知", systemImage: "bell.badge.fill", color: .red, status: notifStatus) { NotifyView() }
+                IKHomeLink(title: "歌词", systemImage: "music.mic", color: .pink, status: lyricStatus) { LyricView() }
+                IKHomeLink(title: "封面与进度", systemImage: "opticaldisc", color: .orange, status: coverStatus) { CoverView() }
+                IKHomeLink(title: "外观与动画", systemImage: "sparkles", color: .indigo, status: appearanceStatus) { AppearanceView() }
+            }
+
+            Section {
+                IKHomeLink(title: "关于", systemImage: "info.circle.fill", color: .gray, status: version) { AboutView() }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Text("灵动岛").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            }
+        }
+        .task {
+            // 通知应用默认全部打开：只在第一次（配置里从来没有选过应用）做一次，之后完全听用户的
+            guard !store.s.notifDefaultsApplied else { return }
+            let fill = store.notifAppsEmptyAtLaunch && store.s.notifApps.isEmpty
+            let ids = fill ? await Task.detached { AppList.load(icons: false).map(\.id) }.value : []
+            if fill && store.s.notifApps.isEmpty && !ids.isEmpty { store.s.notifApps = ids }
+            store.s.notifDefaultsApplied = true
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active { running = IsHUDEnabled() }
         }
     }
 }
 
+// 首页的一行：图标 + 名称 + 当前状态小字，点进对应的页面
 @available(iOS 16.0, *)
-struct FeatureRow<Destination: View>: View {
-    var icon: String
+struct IKHomeLink<Destination: View>: View {
     var title: String
-    var subtitle: String
-    @Binding var isOn: Bool
-    @ViewBuilder var destination: () -> Destination
-
-    var body: some View {
-        HStack(spacing: 12) {
-            NavigationLink(destination: destination) {
-                RowLabel(icon: icon, title: title, subtitle: subtitle)
-            }
-            .buttonStyle(.plain)
-            Toggle(title, isOn: $isOn).labelsHidden()
-        }
-        .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
-        .background(Color.ikCard)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-}
-
-@available(iOS 16.0, *)
-struct LinkRow<Destination: View>: View {
-    var icon: String
-    var title: String
-    var subtitle: String
+    var systemImage: String
+    var color: Color
+    var status: String
     @ViewBuilder var destination: () -> Destination
 
     var body: some View {
         NavigationLink(destination: destination) {
-            HStack(spacing: 12) {
-                RowLabel(icon: icon, title: title, subtitle: subtitle)
-                Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundColor(.ikMuted)
-                    .accessibilityHidden(true)
+            LabeledContent {
+                Text(status)
+            } label: {
+                Label {
+                    Text(title)
+                } icon: {
+                    IKSettingsIcon(systemName: systemImage, color: color)
+                }
             }
-            .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-            .background(Color.ikCard)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 }
 
-@available(iOS 16.0, *)
-struct RowLabel: View {
-    var icon: String
-    var title: String
-    var subtitle: String
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 20)).frame(width: 24).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 17, weight: .medium))
-                Text(subtitle).font(.system(size: 13)).foregroundColor(.ikMuted)
-            }
-            Spacer(minLength: 0)
+// MARK: - 相册选图
+
+// 0.6.7 用 PHPickerViewController + NSItemProvider.loadDataRepresentation 取图，真机上报
+// “NSItemProviderErrorDomain -1000：Cannot load representation of type public.jpeg”。现在的顺序：
+//   1. 弹出选择器之前先申请照片权限（PHPhotoLibrary.requestAuthorization(for: .readWrite)）；
+//   2. 选择器用 PHPickerConfiguration(photoLibrary: .shared()) 创建，结果里带 assetIdentifier；
+//   3. 有权限并且拿到标识：PHAsset + PHImageManager.requestImageDataAndOrientation 直接要图片数据，不经过 NSItemProvider；
+//   4. 第 3 步拿不到（没授权、受限访问里没有这张、请求失败）：退回 NSItemProvider（先要数据，再要 UIImage 转 PNG）。
+// 全都失败时的提示里带上每一步的 domain / code，并告诉用户两条出路
+struct IKPhotoError: LocalizedError {
+    var step: String
+    var underlying: NSError?
+    var errorDescription: String? {
+        guard let e = underlying else { return "\(step)失败" }
+        return "\(step)失败（\(e.domain) \(e.code)：\(e.localizedDescription)）"
+    }
+}
+
+// 两种方式都没读到图片
+struct IKPhotoPickFailure: LocalizedError {
+    var library: String    // 直接向照片库要数据这一步为什么没成
+    var provider: String   // 选择器给的 NSItemProvider 这一步为什么没成
+    var errorDescription: String? {
+        let app = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "灵动岛"
+        return "\(library)；\(provider)。可以到“系统设置 → \(app) → 照片”里允许访问照片后重试，或者改用“从文件选择”。"
+    }
+}
+
+enum IKPhotoLibraryAccess {
+    // Info.plist 里没有 NSPhotoLibraryUsageDescription 时，调用授权接口会被系统直接终止进程，这种情况下不去碰照片库
+    static var declared: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription") != nil
+    }
+
+    static func describe(_ status: PHAuthorizationStatus) -> String {
+        switch status {
+        case .authorized: return "可访问全部照片"
+        case .limited: return "只能访问选中的部分照片"
+        case .denied: return "已拒绝"
+        case .restricted: return "被系统限制"
+        case .notDetermined: return "还没有选择"
+        @unknown default: return "未知状态 \(status.rawValue)"
         }
-        .frame(minHeight: 56)
-        .contentShape(Rectangle())
+    }
+
+    // 申请读写权限。还没问过时系统会弹出授权框，问过了直接返回当前状态。回调在主线程
+    static func request(_ done: @escaping (PHAuthorizationStatus) -> Void) {
+        guard declared else { done(.denied); return }
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            DispatchQueue.main.async { done(status) }
+        }
+    }
+}
+
+// 第 3 步：按标识直接向照片库要原图数据。回调 (数据, 没拿到的原因)，可能在任意线程
+func IKLoadPhotoFromLibrary(identifier: String?, completion: @escaping (Data?, String?) -> Void) {
+    guard IKPhotoLibraryAccess.declared else {
+        completion(nil, "Info.plist 里没有照片用途说明，没有直接读照片库")
+        return
+    }
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+        completion(nil, "没有照片访问权限（\(IKPhotoLibraryAccess.describe(status))）")
+        return
+    }
+    guard let identifier = identifier, !identifier.isEmpty else {
+        completion(nil, "选择器没有给出照片标识")
+        return
+    }
+    guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else {
+        completion(nil, status == .limited ? "这张照片不在允许访问的那部分照片里" : "照片库里找不到这张照片")
+        return
+    }
+    let options = PHImageRequestOptions()
+    options.isNetworkAccessAllowed = true       // 只存在 iCloud 里的照片先下载
+    options.deliveryMode = .highQualityFormat   // 只回调一次，给最终结果
+    options.version = .current                  // 用户编辑过的照片取编辑后的样子
+    PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
+        if let data = data, !data.isEmpty { completion(data, nil); return }
+        let error = info?[PHImageErrorKey] as? NSError
+        let cancelled = (info?[PHImageCancelledKey] as? NSNumber)?.boolValue ?? false
+        let reason = IKPhotoError(step: "向照片库读取原图", underlying: error).errorDescription ?? "向照片库读取原图失败"
+        completion(nil, cancelled ? reason + "，请求被取消" : reason)
+    }
+}
+
+// 第 4 步（备用）：选择器给的 NSItemProvider。先要图片数据，不行再要 UIImage 对象转 PNG
+func IKLoadImageData(from provider: NSItemProvider, completion: @escaping (Result<Data, Error>) -> Void) {
+    let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier
+    provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
+        if let data = data, !data.isEmpty { completion(.success(data)); return }
+        let first = error as NSError?
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            completion(.failure(IKPhotoError(step: "读取图片数据", underlying: first)))
+            return
+        }
+        provider.loadObject(ofClass: UIImage.self) { object, error2 in
+            if let image = object as? UIImage, let png = image.pngData(), !png.isEmpty {
+                completion(.success(png))
+            } else {
+                completion(.failure(IKPhotoError(step: "读取图片数据和图片对象", underlying: (error2 as NSError?) ?? first)))
+            }
+        }
+    }
+}
+
+// 读出相册里选中的那张照片：先第 3 步，不行再第 4 步。completion 可能在任意线程
+func IKLoadPickedPhoto(_ result: PHPickerResult, completion: @escaping (Result<Data, Error>) -> Void) {
+    IKLoadPhotoFromLibrary(identifier: result.assetIdentifier) { data, libraryReason in
+        if let data = data { completion(.success(data)); return }
+        IKLoadImageData(from: result.itemProvider) { fallback in
+            switch fallback {
+            case .success:
+                completion(fallback)
+            case .failure(let error):
+                completion(.failure(IKPhotoPickFailure(library: libraryReason ?? "没有直接读到照片库里的原图",
+                                                       provider: error.localizedDescription)))
+            }
+        }
+    }
+}
+
+// 系统的照片选择器。选完立刻回调（nil 表示取消），由调用的页面收起选择器再读图，
+// 这样从 iCloud 下载原图的那几秒里用户看到的是页面上的进度，而不是停住不动的选择器
+@available(iOS 16.0, *)
+struct IKPhotoPicker: UIViewControllerRepresentable {
+    var onPick: (PHPickerResult?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        // 带上照片库，结果里才有 assetIdentifier
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        // 备用的 NSItemProvider 也要原始格式（HEIC 就给 HEIC），不让选择器先转成 JPEG：少一步转码，保存时本来就会重新解码
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPick: (PHPickerResult?) -> Void
+        init(onPick: @escaping (PHPickerResult?) -> Void) { self.onPick = onPick }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            onPick(results.first)
+        }
     }
 }
 
@@ -190,109 +331,776 @@ struct NotifyView: View {
     @State private var apps: [AppInfo] = []
     @State private var query = ""
     @State private var loading = true
+    // 已经自定义了通知图标或会话头像的应用（包名小写），列表里标出来
+    @State private var customized: Set<String> = []
 
     private var shown: [AppInfo] {
         query.isEmpty ? apps : apps.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    private func binding(_ id: String) -> Binding<Bool> {
-        Binding(
-            get: { store.s.notifApps.contains(id) },
-            set: { on in
-                if on { if !store.s.notifApps.contains(id) { store.s.notifApps.append(id) } }
-                else { store.s.notifApps.removeAll { $0 == id } }
-            })
+    private func refreshCustomized() {
+        customized = Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() })
     }
 
     var body: some View {
-        let accent = Color(hex: store.s.accent)
-        Page(title: "应用通知") {
-            Card {
-                Caption("停留时长")
-                Segmented(value: $store.s.notifDuration, options: [(3.0, "3 秒"), (5.0, "5 秒"), (8.0, "8 秒")], accent: accent)
+        List {
+            Section {
+                Toggle("在灵动岛显示通知", isOn: $store.s.notif)
+            } footer: {
+                Text("选中的应用来通知时由灵动岛弹出。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Caption("使用灵动岛通知的应用（已选 \(store.s.notifApps.count) 个）")
-                TextField("搜索应用", text: $query)
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .background(Color.ikCard)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            CapsuleLayoutSection(styles: [.notification])
+
+            Section {
+                Picker("停留时长", selection: $store.s.notifDuration) {
+                    Text("3 秒").tag(3.0)
+                    Text("5 秒").tag(5.0)
+                    Text("8 秒").tag(8.0)
+                }
+                .pickerStyle(.menu)
+                ColorPicker("标题和应用名颜色", selection: Binding(
+                    get: { Color(hex: store.s.notifTitleColor) },
+                    set: { store.s.notifTitleColor = $0.hexString }), supportsOpacity: false)
+                ColorPicker("正文颜色", selection: Binding(
+                    get: { Color(hex: store.s.notifMessageColor) },
+                    set: { store.s.notifMessageColor = $0.hexString }), supportsOpacity: false)
+                Toggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
+                if store.s.landscapeFly {
+                    Picker("飞过时的动画", selection: $store.s.landscapeFlyStyle) {
+                        Text("彗星").tag(1)
+                        Text("纸飞机").tag(2)
+                        Text("跳跳").tag(3)
+                        Text("声波").tag(5)
+                        Text("每条随机").tag(4)
+                        Text("简洁").tag(0)
+                    }
+                    .pickerStyle(.menu)
+                    SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
+                              range: 0...100, step: 5, unit: "%")
+                    if store.s.liquidGlass {
+                        SliderRow(title: "横幅玻璃底色", value: $store.s.landscapeGlassTintPercent,
+                                  range: 0...60, step: 1, format: "%.0f", unit: "%")
+                    }
+                    IKFlyPreview(style: store.s.landscapeFlyStyle, opacity: store.s.landscapeFlyOpacity, liquidGlass: store.s.liquidGlass,
+                                 glassTintPercent: store.s.landscapeGlassTintPercent,
+                                 titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
+                                 messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
+                        .frame(height: 62)
+                        .background { if store.s.liquidGlass { GlassPreviewPattern() } }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.black)
+                }
+            } header: {
+                Text("显示")
+            } footer: {
+                Text("横屏消息从右向左飞过，两端渐隐。声波会从消息尾部传出三道弧线。不透明度同时作用于文字、图标和动效，0% 时整条横幅不可见。")
             }
 
-            LazyVStack(spacing: 0) {
+            Section {
+                HStack(spacing: 10) {
+                    IKActionButton("全部启用", systemImage: "checkmark.circle.fill", kind: .primary) {
+                        store.s.notifApps = apps.map(\.id)
+                    }
+                    IKActionButton("全部停用", systemImage: "xmark.circle") {
+                        store.s.notifApps = []
+                    }
+                }
+                .padding(.vertical, 4)
+                .disabled(loading || apps.isEmpty)
+            } header: {
+                Text("使用灵动岛通知的应用（已选 \(store.s.notifApps.count) 个）")
+            } footer: {
+                Text("两个按钮作用于下面列表里的全部应用，不受搜索框影响。点一个应用进入它的详情，可以单独换通知图标、按会话设置头像。")
+            }
+
+            Section {
                 if loading {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 60)
+                    HStack { Spacer(); ProgressView(); Spacer() }
                 } else if shown.isEmpty {
-                    Caption(apps.isEmpty ? "没有读到应用列表。" : "没有匹配的应用")
-                        .frame(maxWidth: .infinity, minHeight: 60)
+                    Text(apps.isEmpty ? "没有读到应用列表。" : "没有匹配的应用").foregroundStyle(.secondary)
                 }
                 ForEach(shown) { app in
-                    HStack(spacing: 12) {
-                        Group {
-                            if let icon = app.icon { Image(uiImage: icon).resizable() }
-                            else { Color(hex: "2A2A31") }
+                    NavigationLink {
+                        IKAppDetailView(app: app)
+                    } label: {
+                        HStack(spacing: 12) {
+                            IKAppIcon(image: app.icon, size: 32)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(app.name)
+                                if customized.contains(app.id.lowercased()) {
+                                    Text("已自定义图标").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Toggle(app.name, isOn: store.notifEnabled(app.id)).labelsHidden()
                         }
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .accessibilityHidden(true)
-                        Toggle(app.name, isOn: binding(app.id)).font(.system(size: 16, weight: .medium))
                     }
-                    .frame(minHeight: 60)
-                    Divider().overlay(Color(hex: "2A2A31"))
                 }
             }
-            .padding(.horizontal, 16)
-            .background(Color.ikCard)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-            Caption("系统横幅无法由本应用关闭。想只看岛上的显示，请到 系统设置 → 通知 里把对应应用的“横幅”关掉。聊天类通知会优先显示发送者头像。")
         }
+        .listStyle(.insetGrouped)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索应用")
+        .navigationTitle("应用通知")
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             let list = await Task.detached { AppList.load() }.value
             apps = list
             loading = false
+        }
+        .onAppear { refreshCustomized() }
+    }
+}
+
+// 应用详情：任何应用都可以换通知图标、按会话（通知标题）设置头像；微信多一个“自动获取发送者头像”开关。
+// 图片由 IKLocalAvatar 保存（title 传 nil 是应用级图标），悬浮进程弹通知时按同样的规则取
+@available(iOS 16.0, *)
+struct IKAppDetailView: View {
+    let app: AppInfo
+    @EnvironmentObject var store: Store
+
+    private enum Scope { case icon, session }
+    private struct SessionAvatar: Identifiable {
+        let title: String
+        let image: UIImage?
+        var id: String { title }
+    }
+
+    @State private var customIcon: UIImage?
+    @State private var sessions: [SessionAvatar] = []
+    @State private var sessionTitle = ""
+    @State private var titlePreview: UIImage?
+    @State private var pendingTitle: String?   // 正在给哪个会话选图；nil 表示应用图标
+    @State private var choosingPhoto = false
+    @State private var choosingFile = false
+    @State private var busy = false
+    @State private var scope = Scope.icon      // 状态行显示在哪一组下面
+    @State private var status = ""
+    @State private var statusOK = true
+    @State private var detail = ""
+
+    @State private var observedAvatarHost = ""
+    private var isWeChat: Bool { app.id.lowercased() == "com.tencent.xin" }
+    private var trimmedTitle: String { sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private static func image(at url: URL?) -> UIImage? {
+        guard let url = url, let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func reload() {
+        let avatar = IKLocalAvatar.shared()
+        observedAvatarHost = avatar.observedDouyinHost ?? ""
+        customIcon = Self.image(at: avatar.image(forBundle: app.id, title: nil))
+        sessions = avatar.bindings()
+            .filter { ($0["bundleID"] ?? "").caseInsensitiveCompare(app.id) == .orderedSame && !($0["title"] ?? "").isEmpty }
+            .map { SessionAvatar(title: $0["title"] ?? "", image: Self.image(at: $0["path"].map { URL(fileURLWithPath: $0) })) }
+        refreshTitlePreview()
+    }
+
+    // 当前输入的会话已经有头像时显示一个小预览（微信按标题绑定的旧头像也算，由 IKLocalAvatar 回退到旧文件）
+    private func refreshTitlePreview() {
+        let title = trimmedTitle
+        titlePreview = title.isEmpty ? nil : Self.image(at: IKLocalAvatar.shared().image(forBundle: app.id, title: title))
+    }
+
+    // 图标目录归悬浮进程（root）所有时，先以 root 身份把它改回 mobile 可写，再写图片。
+    // 都放在后台线程：修目录要等一个子进程，缩图和写文件也不该卡住界面
+    private static func write(_ work: @escaping () -> IKAvatarSaveResult) async -> (IKAvatarSaveResult, Bool) {
+        await Task.detached { () -> (IKAvatarSaveResult, Bool) in
+            let writable = IKEnsureDataDirectoryWritable()
+            return (work(), writable)
+        }.value
+    }
+
+    private func begin(_ which: Scope, title: String?) {
+        scope = which
+        pendingTitle = title
+        status = ""
+        detail = ""
+    }
+
+    private func finish(_ outcome: (IKAvatarSaveResult, Bool), success: String) {
+        let (result, writable) = outcome
+        busy = false
+        statusOK = result.saved
+        if result.saved {
+            status = result.message.map { success + "。" + $0 } ?? success
+        } else {
+            status = (result.message ?? "保存失败")
+                + (writable ? "" : "。数据目录 /var/mobile/Library/IslandKit 仍不可写，请在首页把运行开关关掉再打开后重试。")
+        }
+        detail = result.detail ?? ""
+        reload()
+    }
+
+    private func savedText(_ title: String?) -> String {
+        title.map { "已为“\($0)”保存头像，下一条通知起生效" } ?? "已保存通知图标，下一条通知起生效"
+    }
+
+    // 弹出相册或文件选择器之前先确认本 App 的临时目录可写：系统选择器要往里拷文件，
+    // 0.6.6 在真机上就是因为写不进去才报“没有储存到 tmp 的权限”和 CoreTransferable 错误 0
+    private func prepare(_ which: Scope, title: String?, then present: @escaping () -> Void) {
+        begin(which, title: title)
+        busy = true
+        Task {
+            let ok = await Task.detached { IKEnsureTemporaryDirectoryWritable() }.value
+            busy = false
+            if !ok {
+                statusOK = false
+                status = "本 App 的临时目录不可写，选图可能失败；请在首页把运行开关关掉再打开后重试。"
+            }
+            present()
+        }
+    }
+
+    private func pickPhoto(_ which: Scope, title: String?) {
+        prepare(which, title: title) {
+            // 先申请照片权限：有权限才能直接向照片库要原图。没给权限也照样弹出选择器（它本身不需要权限），读图时走备用方式
+            IKPhotoLibraryAccess.request { _ in choosingPhoto = true }
+        }
+    }
+
+    private func pickFile(_ which: Scope, title: String?) {
+        prepare(which, title: title) { choosingFile = true }
+    }
+
+    private func photoPicked(_ result: PHPickerResult?) {
+        choosingPhoto = false
+        guard let result = result else { return } // 取消
+        let title = pendingTitle, bundle = app.id
+        busy = true
+        IKLoadPickedPhoto(result) { loaded in
+            DispatchQueue.main.async {
+                switch loaded {
+                case .success(let data):
+                    Task {
+                        let outcome = await Self.write { IKLocalAvatar.shared().saveImageData(data, bundle: bundle, title: title) }
+                        finish(outcome, success: savedText(title))
+                    }
+                case .failure(let error):
+                    busy = false
+                    statusOK = false
+                    status = "读取照片失败：\(error.localizedDescription)"
+                    detail = ""
+                }
+            }
+        }
+    }
+
+    private func remove(_ which: Scope, title: String?) {
+        begin(which, title: title)
+        busy = true
+        let bundle = app.id
+        Task {
+            let outcome = await Self.write { IKLocalAvatar.shared().removeImage(bundle: bundle, title: title) }
+            finish(outcome, success: title.map { "已移除“\($0)”的头像" } ?? "已移除自定义图标，恢复成应用自己的图标")
+        }
+    }
+
+    // 状态行 + 一行自证信息，显示在刚操作过的那一组里
+    @ViewBuilder private func statusRows(_ which: Scope) -> some View {
+        if scope == which {
+            if busy {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在处理…").foregroundStyle(.secondary)
+                }
+            }
+            if !status.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: statusOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundColor(statusOK ? .green : .orange)
+                        .accessibilityHidden(true)
+                    Text(status).font(.footnote)
+                }
+            }
+            // 自证信息：来源格式和尺寸、解码路径、存下来的亮度和不透明比例。头像显示发黑时把这一行截图发回来
+            if !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func pickButtons(_ which: Scope, title: String?) -> some View {
+        HStack(spacing: 10) {
+            IKActionButton("从相册选择", systemImage: "photo.on.rectangle", kind: .primary) { pickPhoto(which, title: title) }
+            IKActionButton("从文件选择", systemImage: "folder") { pickFile(which, title: title) }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    IKAppIcon(image: app.icon, size: 56)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name).font(.title3.weight(.semibold))
+                        Text(app.id).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                .padding(.vertical, 4)
+                Toggle("在灵动岛显示它的通知", isOn: store.notifEnabled(app.id))
+            } footer: {
+                if !store.s.notif { Text("“应用通知”的总开关现在是关的，打开后这里的选择才起作用。") }
+            }
+
+            if isWeChat {
+                Section {
+                    Toggle("自动获取发送者头像", isOn: $store.s.wechatAutoAvatar)
+                    Toggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
+                        .disabled(!store.s.wechatAutoAvatar)
+                    Toggle("读取企业微信联系人图片", isOn: $store.s.wechatWorkLinkedAvatar)
+                        .disabled(!store.s.wechatAutoAvatar)
+                } footer: {
+                    Text("微信头像来自 wx.qlogo.cn，企业微信联系人图片来自 wework.qpic.cn。启用对应开关后才读取通知里的图片链接。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。你设置的会话头像优先。")
+                }
+            } else if app.id.lowercased() == "com.ss.iphone.ugc.aweme" {
+                Section("抖音头像链接") {
+                    if !store.s.douyinAvatarHost.isEmpty {
+                        Text("已允许 · " + store.s.douyinAvatarHost)
+                        Button("停止联网读取头像") { store.s.douyinAvatarHost = "" }
+                    }
+                    if !observedAvatarHost.isEmpty && observedAvatarHost != store.s.douyinAvatarHost {
+                        Button("允许从 " + observedAvatarHost + " 读取头像") {
+                            store.s.douyinAvatarHost = observedAvatarHost
+                        }
+                    } else if observedAvatarHost.isEmpty {
+                        Text("收到带头像链接的抖音通知后，可在这里选择图片域名。")
+                    }
+                    Button("刷新图片域名") { reload() }
+                    Text("仅向你选择的域名请求头像。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。").font(.footnote)
+                }
+            }
+
+            Section {
+                LabeledContent {
+                    IKAppIcon(image: customIcon ?? app.icon, size: 44)
+                } label: {
+                    Text("当前图标")
+                    Text(customIcon == nil ? "应用自己的图标" : "自定义")
+                }
+                VStack(spacing: 10) {
+                    pickButtons(.icon, title: nil)
+                    if customIcon != nil {
+                        IKActionButton("移除", systemImage: "trash", kind: .destructive) { remove(.icon, title: nil) }
+                    }
+                }
+                .padding(.vertical, 4)
+                .disabled(busy)
+                statusRows(.icon)
+            } header: {
+                Text("自定义通知图标")
+            } footer: {
+                Text("这个应用的所有通知都换成这张图；没有设置时显示应用自己的图标。")
+            }
+
+            Section {
+                TextField("通知标题（会话名）", text: $sessionTitle)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onChange(of: sessionTitle) { _ in
+                        if scope == .session { status = ""; detail = "" }
+                        refreshTitlePreview()
+                    }
+                if let preview = titlePreview {
+                    HStack(spacing: 10) {
+                        IKAppIcon(image: preview, size: 36, round: true)
+                        Text("这个会话已设置头像").font(.footnote).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        IKActionButton("移除", kind: .destructive, compact: true) { remove(.session, title: trimmedTitle) }
+                    }
+                    .disabled(busy)
+                }
+                pickButtons(.session, title: trimmedTitle)
+                    .padding(.vertical, 4)
+                    .disabled(trimmedTitle.isEmpty || busy)
+                statusRows(.session)
+                ForEach(sessions) { item in
+                    HStack(spacing: 10) {
+                        IKAppIcon(image: item.image, size: 36, round: true)
+                        Text(item.title)
+                        Spacer(minLength: 8)
+                        IKActionButton("删除", systemImage: "trash", kind: .destructive, compact: true) {
+                            remove(.session, title: item.title)
+                        }
+                    }
+                    .disabled(busy)
+                }
+            } header: {
+                Text("按会话设置头像")
+            } footer: {
+                Text("先填通知上显示的标题（会话名或联系人名），再选图。通知标题和它完全一样时用这张头像，优先于上面的应用图标；同名会话共用一张。下一条通知起生效。")
+            }
+        }
+        .navigationTitle(app.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { reload() }
+        .sheet(isPresented: $choosingPhoto) {
+            IKPhotoPicker { result in photoPicked(result) }
+                .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.image]) { result in
+            do {
+                let url = try result.get()
+                let title = pendingTitle, bundle = app.id
+                busy = true
+                Task {
+                    // 先整个读进内存再解码（见 IKLocalAvatar），读取期间保持安全作用域
+                    let outcome = await Self.write {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        return IKLocalAvatar.shared().saveImage(at: url, bundle: bundle, title: title)
+                    }
+                    finish(outcome, success: savedText(title))
+                }
+            } catch {
+                if (error as NSError).code != NSUserCancelledError {
+                    statusOK = false
+                    status = error.localizedDescription
+                }
+            }
         }
     }
 }
 
 // MARK: - 歌词
 
+// 播放诊断导出的位置：和 island.log、notif.log 在同一个目录，用 Filza 等文件管理器能直接取到
+private let IKPlaybackReportPath = "/var/mobile/Library/IslandKit/playback-report.txt"
+
+// 从最上层的界面弹出系统分享面板。分享的是文字本身，不是文件：
+// 这个无沙盒的巨魔 App 写不进系统给的临时目录，文件导出面板（fileExporter）会因此失败
+@MainActor private func IKPresentShareSheet(text: String) {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+    var window: UIWindow? = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+    if window == nil, let fallback = UIApplication.shared.delegate?.window { window = fallback }
+    guard var top = window?.rootViewController else { return }
+    while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+    let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+        popover.sourceView = top.view
+        popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+    }
+    top.present(sheet, animated: true)
+}
+
 @available(iOS 16.0, *)
 struct LyricView: View {
     @EnvironmentObject var store: Store
-    var body: some View {
-        let accent = Color(hex: store.s.accent)
-        Page(title: "歌词") {
-            IslandPreview(mode: .music, s: store.s)
-                .frame(maxWidth: .infinity, minHeight: 132)
-                .background(Color.ikStage)
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var choosingLyrics = false
+    @State private var target: [AnyHashable: Any] = [:]
+    @State private var lyricStatus = ""
+    @State private var queryingTrack = false
+    @State private var exportingReport = false
+    @State private var selectingSamples = false
+    @State private var sampleReport: String?
+    @State private var pluginStatus: [String] = []
 
-            Card {
-                SwitchRow(title: "显示歌词", isOn: $store.s.lyric)
-                Caption("歌词直接取自系统的“正在播放”信息，不联网。需要音乐 App 把当前歌词上报给系统：请在音乐 App 的设置里打开“蓝牙歌词”或“车载歌词”。播放器不上报歌词时，这里显示歌名和歌手。")
+    // 生成诊断文本 → 写到数据目录 → 复制到剪贴板 → 弹出分享面板。
+    // 写文件失败时照样复制和分享，状态行写明没保存成的原因
+    private func exportReport() {
+        let sample = sampleReport
+        exportingReport = true
+        Task {
+            let hudResponded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                IKMusicCenter.requestPlaybackSnapshot { continuation.resume(returning: $0) }
             }
-
-            Card {
-                Caption("行数")
-                Segmented(value: $store.s.lyricLines, options: [(1, "单行"), (2, "双行")], accent: accent)
-                Caption("单行显示当前这句歌词；双行第一行显示歌名，第二行显示当前歌词。")
-            }
-
-            Card {
-                Caption("动效")
-                Segmented(value: $store.s.lyricEffect, options: [(1, "逐行填色"), (2, "淡入"), (0, "无")], accent: accent)
-                HStack {
-                    Caption("字号")
-                    Spacer()
-                    Text("\(Int(store.s.lyricFontSize))").font(.system(size: 13))
+            let (text, failure) = await Task.detached { () -> (String, String?) in
+                let history = IKMusicCenter.playbackDiagnosticReport()
+                // 第一行是本 App 临时目录和数据目录的情况，自定义图标、导出失败时靠它判断是不是权限问题
+                let requestStatus = hudResponded ? nil : "本次请求超时，下方为已保存的历史记录。需要当前快照时，请在首页确认悬浮窗已启动后再导出。"
+                let text = [IKAppStorageDiagnostic(), requestStatus, history, sample].compactMap { $0 }.joined(separator: "\n")
+                guard IKEnsureDataDirectoryWritable() else {
+                    return (text, "数据目录 /var/mobile/Library/IslandKit 不可写，请在首页把运行开关关掉再打开后重试")
                 }
-                Slider(value: $store.s.lyricFontSize, in: 13...18, step: 1) { Text("字号") }
-                    .frame(minHeight: 44)
-                ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, hex: $store.s.lyricColor, accent: accent)
+                do {
+                    try text.write(toFile: IKPlaybackReportPath, atomically: true, encoding: .utf8)
+                    return (text, nil)
+                } catch {
+                    return (text, error.localizedDescription)
+                }
+            }.value
+            exportingReport = false
+            UIPasteboard.general.string = text
+            if let failure = failure {
+                lyricStatus = "诊断已复制到剪贴板，但没能保存成文件：\(failure)"
+            } else {
+                lyricStatus = "诊断已保存到 \(IKPlaybackReportPath)，并已复制到剪贴板。"
             }
+            IKPresentShareSheet(text: text)
+        }
+    }
+
+    // 按钮操作之前先问一次当前歌曲。问不到时在状态行说明原因；
+    // 问到了，歌名和数据来源显示在“当前歌曲的数据来源”一行，再执行 action
+    private func currentTrack(_ action: @escaping ([AnyHashable: Any]) -> Void) {
+        queryingTrack = true
+        IKMusicCenter.importTarget { track in
+            queryingTrack = false
+            guard let track = track else {
+                lyricStatus = "请打开悬浮窗或播放器联动，再在 QQ 音乐或网易云音乐播放歌曲"
+                target = [:]
+                return
+            }
+            target = track
+            lyricStatus = ""
+            action(track)
+        }
+    }
+
+    // 只刷新“当前歌曲的数据来源”一行，不动状态行。进入本页、从播放器切回来、改了联网匹配开关时调用。
+    // 正在选文件或正在执行操作时不刷新，免得中途把要绑定的那首歌换掉
+    private func refreshSource() {
+        Task {
+            // 读播放器容器里插件写的状态文件，放到后台线程
+            pluginStatus = await Task.detached { IKMusicCenter.playerPluginStatus() }.value
+        }
+        guard !choosingLyrics, !queryingTrack else { return }
+        IKMusicCenter.importTarget { track in
+            guard !choosingLyrics, !queryingTrack else { return }
+            target = track ?? [:]
+        }
+    }
+
+    private var sourceMode: String? { target["mode"] as? String }
+
+    private var styleNote: String {
+        switch store.s.defaultMusicView {
+        case 1: return "紧凑态：只显示封面和音柱。"
+        case 2: return "悬挂歌词：胶囊只比系统岛高一点，左边专辑封面（开着“封面转动”时是会转的唱片）、右边音柱，开孔正下方一行居中的小字歌词。"
+        default: return "歌词态：展开的胶囊里显示封面、歌名和歌词。"
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                IslandPreview(mode: .music, s: store.s)
+                    .padding(.vertical, 18)
+                    .ikStageRow()
+                Toggle("显示歌词", isOn: $store.s.lyric)
+            }
+
+            Section {
+                Picker("默认播放样式", selection: $store.s.defaultMusicView) {
+                    Text("歌词态").tag(0)
+                    Text("悬挂歌词").tag(2)
+                    Text("紧凑态").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!store.s.lyric)
+            } header: {
+                Text("默认播放样式")
+            } footer: {
+                Text(styleNote + "\n播放时点按岛，按“歌词态 → 悬挂歌词 → 紧凑态”循环切换；长按反向循环。")
+            }
+
+            CapsuleLayoutSection(styles: [.lyric, .hang, .compact])
+            networkSection
+            layoutSection
+            effectSection
+            colorSection
+            sourceSection
+            fileSection
+        }
+        .navigationTitle("歌词")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refreshSource() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { refreshSource() }
+        }
+        .fileImporter(isPresented: $choosingLyrics, allowedContentTypes: selectingSamples ? [.folder] : [.data]) { result in
+            do {
+                let url = try result.get()
+                let selectedTrack = target
+                let inspecting = selectingSamples
+                queryingTrack = true
+                Task {
+                    let message: String? = await Task.detached {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        if inspecting { return IKMusicCenter.sampleReport(at: url) }
+                        // 只在 Timelines 保存文件引用，歌词在打开原文件时读取。
+                        _ = IKEnsureDataDirectoryWritable()
+                        return IKMusicCenter.importLyrics(at: url, target: selectedTrack)
+                    }.value
+                    queryingTrack = false
+                    if inspecting {
+                        sampleReport = message
+                        lyricStatus = message == nil ? "样本文件夹无法读取" : "样本已检查，请在离开本页前点“导出播放诊断”保存结果。"
+                    } else if let message = message {
+                        lyricStatus = message
+                    } else {
+                        target = selectedTrack
+                        target["mode"] = "已绑定本地时间轴"
+                        lyricStatus = "已绑定到《\(selectedTrack["title"] as? String ?? "")》"
+                    }
+                }
+            } catch {
+                if (error as NSError).code != NSUserCancelledError { lyricStatus = error.localizedDescription }
+            }
+        }
+    }
+
+    // 行数和文字位置
+    @ViewBuilder private var layoutSection: some View {
+        Section {
+            Picker("行数", selection: $store.s.lyricLines) {
+                Text("单行").tag(1)
+                Text("双行").tag(2)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("行数")
+        } footer: {
+            Text("单行只显示当前这句歌词；双行第一行显示歌名，第二行显示当前歌词。")
+        }
+
+        Section {
+            Picker("文字位置", selection: $store.s.lyricAlignment) {
+                Text("靠左").tag(0)
+                Text("居中").tag(1)
+                Text("靠右").tag(2)
+                Text("自定义").tag(3)
+            }
+            .pickerStyle(.segmented)
+            if store.s.lyricAlignment == 3 {
+                SliderRow(title: "左右位置", value: $store.s.lyricOffsetX, range: -100...100, step: 1)
+                SliderRow(title: "上下位置", value: $store.s.lyricOffsetY, range: -10...10, step: 0.5, format: "%.1f")
+                IKActionButton("回到正中", systemImage: "scope") {
+                    store.s.lyricOffsetX = 0
+                    store.s.lyricOffsetY = 0
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text("文字位置")
+        } footer: {
+            Text(store.s.lyricAlignment == 3
+                 ? "左右位置 0 是胶囊正中，正数向右；上下位置正数向下。悬浮窗运行且正在放歌时，拖动滑块会直接在屏幕顶部看到效果。文字不会压到封面、音柱和胶囊边缘，到边后就停住。"
+                 : "居中按整个胶囊的中线对齐，和屏幕中线一致；左边的封面挡住时会往右让开。比胶囊宽的歌词总是从第一个字开始滚动。")
+        }
+    }
+
+    // 动效和字号
+    private var effectSection: some View {
+        Section {
+            Picker("动效", selection: $store.s.lyricEffect) {
+                Text("逐字填色").tag(1)
+                Text("淡入").tag(2)
+                Text("无").tag(0)
+            }
+            .pickerStyle(.segmented)
+            SliderRow(title: "字号", value: $store.s.lyricFontSize, range: 13...18, step: 1)
+            SliderRow(title: "时间微调", value: $store.s.lyricShift, range: -2...2, step: 0.1, format: "%+.1f", unit: " 秒")
+        } header: {
+            Text("动效与字号")
+        } footer: {
+            Text("逐字填色按播放器提供的字时间铺色。只有每句时间时整句匀速填色。只有当前句时整句显示。长歌词跟着进度向左滚动。\n时间微调适用于带时间轴的歌词。歌词慢了调正值，快了调负值，播放或暂停时都会立即更新。")
+        }
+    }
+
+    private var colorSection: some View {
+        Section {
+            ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, hex: $store.s.lyricColor)
+            ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, hex: $store.s.titleColor, allowsDefault: true)
+        } header: {
+            Text("颜色")
+        } footer: {
+            Text("歌名和歌词各用各的颜色。歌名显示在双行的第一行；播放器没有上报歌词时，单行也显示歌名。")
+        }
+    }
+
+    // 当前歌曲用的是哪一种歌词数据，以及 QQ 音乐 / 网易云原生同步的说明
+    private var sourceSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("当前歌曲的数据来源").font(.subheadline).foregroundStyle(.secondary)
+                Text(sourceMode ?? "没有读到正在播放的歌曲")
+                if let title = target["title"] as? String, !title.isEmpty {
+                    Text("《\(title)》").font(.footnote).foregroundStyle(.secondary)
+                } else if sourceMode == nil {
+                    Text("请打开悬浮窗，再在 QQ 音乐或网易云音乐播放歌曲。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 2)
+            ForEach(pluginStatus, id: \.self) { line in
+                Text(line).font(.footnote).foregroundStyle(.secondary)
+            }
+            Toggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
+                .onChange(of: store.s.hostLyrics) { on in
+                    // 每次打开都换一个编号：插件因为崩溃保护自动停用过的话，看到新编号会再试一次
+                    if on { store.s.hostLyricsEpoch += 1 }
+                }
+        } header: {
+            Text("歌词来源（播放器原生同步）")
+        } footer: {
+            Text("主包可用 TrollStore 免越狱安装。当前发行版不支持在越狱未激活时向第三方播放器加载插件。要用插件原生同步，播放器必须能加载对应的动态库。\n若启动就闪退且报告写有 CODESIGNING / Invalid Page，可用原安装工具还原播放器。在播放器中开始播放，然后点“为当前歌曲选择歌词文件”。系统进度配合 LRC 按句换词，配合带字时间的明文 QRC、YRC 可逐字填色。\nQQ 音乐对应 IslandKit-QQMusic.dylib，网易云音乐对应 IslandKit-NetEase.dylib。插件已接入时，可开启“从播放器内部读取整首歌词”。读取成功后会显示“播放器时间轴”。如插件因崩溃保护停用内部读取，重新打开开关可重试。")
+        }
+    }
+
+    // 手动指定歌词文件、诊断
+    private var fileSection: some View {
+        Section {
+            VStack(spacing: 10) {
+                IKActionButton("为当前歌曲选择歌词文件", systemImage: "doc.badge.plus", kind: .primary) {
+                    currentTrack { selection in
+                        if selection["live"] as? Bool == true { lyricStatus = "当前是电台或直播节目，无法按录音绑定时间轴" }
+                        else { selectingSamples = false; choosingLyrics = true }
+                    }
+                }
+                .disabled(queryingTrack)
+                if sourceMode?.hasPrefix("已绑定本地时间轴") == true {
+                    IKActionButton("移除这首歌的绑定", systemImage: "trash", kind: .destructive) {
+                        let selectedTrack = target
+                        queryingTrack = true
+                        Task {
+                            let message: String? = await Task.detached {
+                                _ = IKEnsureDataDirectoryWritable()
+                                return IKMusicCenter.removeImport(for: selectedTrack)
+                            }.value
+                            queryingTrack = false
+                            lyricStatus = message ?? "已移除本地时间轴"
+                            if message == nil { target["mode"] = nil }
+                        }
+                    }
+                    .disabled(queryingTrack)
+                }
+                IKActionButton(exportingReport ? "正在导出…" : "导出播放诊断", systemImage: "square.and.arrow.up") { exportReport() }
+                    .disabled(exportingReport)
+                IKActionButton("检查已导出的歌词样本文件夹", systemImage: "folder") {
+                    selectingSamples = true
+                    choosingLyrics = true
+                }
+                .disabled(queryingTrack)
+            }
+            .padding(.vertical, 4)
+            if !lyricStatus.isEmpty {
+                Text(lyricStatus).font(.footnote).textSelection(.enabled)
+            }
+        } header: {
+            Text("歌词文件与诊断")
+        } footer: {
+            Text("歌词文件支持带时间标签的 LRC 和明文 QRC、YRC，绑定后只对这一首歌生效。想换歌词版本时用它。")
+        }
+    }
+
+    // 联网匹配：可选，默认关
+    private var networkSection: some View {
+        Section {
+            Toggle("缺少本机歌词时联网补全", isOn: $store.s.netLyrics)
+                .onChange(of: store.s.netLyrics) { on in
+                    // 悬浮窗收到开关后马上处理当前这首；联网结果一般几秒内回来，再刷新一次数据来源
+                    refreshSource()
+                    if on { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { refreshSource() } }
+                }
+        } header: {
+            Text("歌词联动来源")
+        } footer: {
+            Text("默认只用本机。优先使用为当前录音绑定的歌词或播放器时间轴，也可跟随系统播放信息上报的当前句。开启补全后，缺少本机歌词时才用歌名和歌手查询 QQ 音乐或网易云。")
         }
     }
 }
@@ -303,94 +1111,345 @@ struct LyricView: View {
 struct CoverView: View {
     @EnvironmentObject var store: Store
     var body: some View {
-        let accent = Color(hex: store.s.accent)
-        Page(title: "封面与进度") {
-            Card {
-                SwitchRow(title: "封面转动", isOn: $store.s.spin)
-                HStack {
-                    Caption("转一圈用时")
-                    Spacer()
-                    Text("\(Int(store.s.spinSeconds)) 秒").font(.system(size: 13))
-                }
-                Slider(value: $store.s.spinSeconds, in: 3...20, step: 1) { Text("转一圈用时") }
-                    .frame(minHeight: 44)
-                SwitchRow(title: "暂停播放时停转", isOn: $store.s.pauseStops)
+        Form {
+            Section {
+                IslandPreview(mode: .music, s: store.s)
+                    .padding(.vertical, 18)
+                    .ikStageRow()
+                Toggle("封面转动", isOn: $store.s.spin)
+                SliderRow(title: "转一圈用时", value: $store.s.spinSeconds, range: 3...20, step: 1, unit: " 秒")
+                Toggle("暂停播放时停转", isOn: $store.s.pauseStops)
             }
 
-            Card {
-                SwitchRow(title: "播放进度环", isOn: $store.s.progressRing)
-                Caption("进度沿胶囊边缘从顶部顺时针走，走满一圈表示这首歌播完。")
-                ColorModeRow(title: "进度环颜色", mode: $store.s.ringColorMode, hex: $store.s.ringColor, accent: accent)
+            Section {
+                Toggle("播放进度环", isOn: $store.s.progressRing)
+                ColorModeRow(title: "进度环颜色", mode: $store.s.ringColorMode, hex: $store.s.ringColor)
+            } footer: {
+                Text("进度沿胶囊边缘从顶部顺时针走，走满一圈表示这首歌播完。")
             }
         }
+        .navigationTitle("封面与进度")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 // MARK: - 外观与动画
 
 @available(iOS 16.0, *)
+private struct CapsuleLayoutSection: View {
+    var styles = CapsuleStyle.allCases
+
+    var body: some View {
+        Section("胶囊位置与大小") {
+            ForEach(styles, id: \.self) { style in
+                NavigationLink(style.title) { CapsuleLayoutEditor(style: style) }
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct CapsuleLayoutEditor: View {
+    @EnvironmentObject var store: Store
+    let style: CapsuleStyle
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var livePreview = false
+    @State private var hudRunning = false
+    @State private var previewWriteFailed = false
+    private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+
+    private func postPreview(_ active: Bool) {
+        guard style == .notification else { return }
+        let file = URL(fileURLWithPath: Store.path).deletingLastPathComponent()
+            .appendingPathComponent("com.islandkit.notification-preview.plist")
+        if active {
+            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + IKNotificationPreviewLeaseSeconds]
+            previewWriteFailed = !lease.write(to: file, atomically: true)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
+        let name = active ? "com.islandkit.preview/notification" : "com.islandkit.preview/end"
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(name as CFString), nil, nil, true)
+    }
+
+    private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
+        let key = style.rawValue
+        return Binding(get: {
+            (store.s.capsuleLayouts[key] ?? CapsuleAdjustment())[keyPath: field]
+        }, set: { value in
+            store.s.capsuleLayouts[key, default: CapsuleAdjustment()][keyPath: field] = value
+        })
+    }
+
+    var body: some View {
+        Form {
+            if style == .notification {
+                Section {
+                    Toggle("在屏幕顶部重现最近来信", isOn: $livePreview)
+                } footer: {
+                    if !hudRunning { Text("请先在首页启动灵动岛。") }
+                    else if !store.s.notif || store.s.notifApps.isEmpty { Text("请在应用通知页开启通知，并选择要展示的应用。") }
+                    else if previewWriteFailed { Text("设置未能写入，悬浮窗无法进入实景编辑。") }
+                    else { Text("开启后，顶部会显示最近五分钟内可重现的真实消息、正文和头像。没有近期消息时等待下一条。录屏或投屏期间暂停重现。新来信仍可点按打开或长按关闭。") }
+                }
+            }
+            Section {
+                edge("上边", \.top)
+                edge("下边", \.bottom)
+                edge("左边", \.left)
+                edge("右边", \.right)
+            } header: {
+                Text("四边范围")
+            } footer: {
+                Text("正值将该边向外扩，负值向内收。到达屏幕边缘、内容最小尺寸或覆盖模式的系统岛边界时会停住。")
+            }
+            Section("整体位置") {
+                SliderRow(title: "左右移动", value: adjustment(\.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+                SliderRow(title: "上下移动", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+            }
+            Button("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
+        }
+        .onAppear {
+            guard style == .notification else { return }
+            hudRunning = IsHUDEnabled()
+            postPreview(livePreview && scenePhase == .active)
+        }
+        .onChange(of: livePreview) { on in postPreview(on && scenePhase == .active) }
+        .onChange(of: scenePhase) { phase in
+            guard style == .notification else { return }
+            if phase == .active { hudRunning = IsHUDEnabled() }
+            postPreview(livePreview && phase == .active)
+        }
+        .onReceive(renewPreview) { _ in
+            if livePreview && scenePhase == .active { postPreview(true) }
+        }
+        .onDisappear { postPreview(false) }
+        .navigationTitle(style.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func edge(_ title: String, _ field: WritableKeyPath<CapsuleAdjustment, Double>) -> some View {
+        SliderRow(title: title, value: adjustment(field), range: -80...80, step: 1, format: "%.1f", unit: " pt")
+    }
+}
+
+@available(iOS 16.0, *)
 struct AppearanceView: View {
     @EnvironmentObject var store: Store
+    @State private var demoTick = 0
+    @State private var calibrating = false
 
     private let styles: [(Int, String, String)] = [
-        (0, "回弹下落", "从岛背后落下，轻微回弹"),
-        (1, "柔和滑入", "从岛背后平滑滑出，不回弹"),
+        (0, "回弹下落", "从岛里落下，轻微回弹"),
+        (1, "柔和滑入", "从岛里平滑滑出，不回弹"),
         (2, "淡入", "原地淡入淡出"),
         (3, "缩放弹出", "原地由小变大"),
         (4, "果冻", "下落后明显晃动几下"),
     ]
+    private let renew = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    // 悬浮进程换层级要先向 SpringBoard 注销窗口再重新登记。系统里有注销接口时它自己就能即时完成；
+    // 没有的话（目前见过的 iOS 14.2、16.6、18.7 都有）由这里把悬浮进程重启一遍，效果一样只是慢一点
+    private let liveLevel: Bool = (NSClassFromString("SBSAccessibilityWindowHostingController") as? NSObject.Type)?
+        .instancesRespond(to: NSSelectorFromString("unregisterWindowWithContextID:")) ?? false
+
+    private func restartHUD() {
+        guard IsHUDEnabled() else { return }
+        SetHUDEnabled(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { SetHUDEnabled(true) }
+    }
+
+    private func setCalibrating(_ on: Bool) {
+        calibrating = on
+        store.setCalibrating(on)
+    }
+
+    private func opticalSlider(_ title: String, _ field: WritableKeyPath<IKGlassOptics, CGFloat>,
+                               step: Double, format: String, unit: String) -> some View {
+        let value = Binding(get: { Double(store.s.glassOptics[keyPath: field]) },
+                            set: { store.s.glassOptics[keyPath: field] = CGFloat($0) })
+        let range = Double(IKMinimumGlassOptics()[keyPath: field])...Double(IKMaximumGlassOptics()[keyPath: field])
+        return SliderRow(title: title, value: value, range: range, step: step, format: format, unit: unit)
+    }
 
     var body: some View {
-        let accent = Color(hex: store.s.accent)
-        Page(title: "外观与动画") {
-            Card {
-                Caption("过渡动画")
-                ForEach(styles.indices, id: \.self) { i in
-                    let item = styles[i]
-                    let on = store.s.transitionStyle == item.0
-                    Button {
-                        store.s.transitionStyle = item.0
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.1).font(.system(size: 16, weight: .medium))
-                                Text(item.2).font(.system(size: 13)).foregroundColor(.ikMuted)
-                            }
-                            Spacer()
-                            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(on ? accent : .ikMuted)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 48)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
+        Form {
+            Section("灵动岛主题") {
+                Picker("主题", selection: $store.s.liquidGlass) {
+                    Text("经典黑").tag(false)
+                    Text("液态玻璃").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if store.s.liquidGlass {
+                    GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
+                    SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
+                    opticalSlider("玻璃厚度", \.thickness, step: 0.5, format: "%.1f", unit: " pt")
+                    opticalSlider("折射率", \.refractiveIndex, step: 0.001, format: "%.3f", unit: "")
+                    opticalSlider("折射强度", \.strength, step: 0.05, format: "%.2f", unit: "×")
+                    opticalSlider("折射边缘宽度", \.edgeWidth, step: 0.5, format: "%.1f", unit: " pt")
+                    opticalSlider("色散强度", \.dispersion, step: 0.05, format: "%.2f", unit: "")
+                    Button("恢复默认玻璃参数") { store.s.glassOptics = IKDefaultGlassOptics() }
+                    Text("支持原生玻璃的系统使用默认参数时优先显示原生材质，调参后使用可调材质。厚度或强度为零、折射率为 1 时光线直行。边缘宽度最多为胶囊短边的一半。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            glowSection
+            transitionSection
+            placementSection
+            CapsuleLayoutSection()
+            if store.s.placement == 1 { coverSection }
+            levelSection
 
-            Card {
-                Caption("显示位置")
-                Segmented(value: $store.s.placement, options: [(0, "系统岛下方"), (1, "覆盖系统岛")], accent: accent)
-                Caption(store.s.placement == 0
-                        ? "系统岛照常显示，歌词和通知挂在它下面，不遮挡状态栏时间。"
-                        : "盖在系统岛上，位置和大小按机型自动识别，并自动使用更高的悬浮窗层级。")
+            Section {
+                Toggle("录屏提示", isOn: $store.s.recordIndicator)
+            } footer: {
+                Text("开始和结束录屏各提示一次；录屏期间没放歌时显示红点和时长；想停止录屏时点一下岛，岛会让开几秒，露出系统自己的录屏指示以便点它停止。")
             }
 
-            Card {
-                Caption("悬浮窗层级（实验）")
-                Segmented(value: $store.s.windowLevelBoost, options: [(0, "默认"), (1, "更高"), (2, "最高")], accent: accent)
-                Caption("用来试验能否盖过系统岛。改完要在首页把运行开关关掉再打开才生效。如果出现异常，改回“默认”。")
-            }
-
-            Card {
-                Caption("强调色")
-                ColorPicker("选择颜色", selection: Binding(
+            Section {
+                ColorPicker("强调色", selection: Binding(
                     get: { Color(hex: store.s.accent) },
                     set: { store.s.accent = $0.hexString }), supportsOpacity: false)
-                    .font(.system(size: 15))
-                    .frame(minHeight: 44)
+            } footer: {
+                Text("强调色用在岛上的音柱、默认的歌词颜色，以及本应用的开关和按钮上。")
             }
+        }
+        .navigationTitle("外观与动画")
+        .navigationBarTitleDisplayMode(.inline)
+        // 校准时把导航栏（一直延伸到屏幕顶端）换成白底，黑色的系统岛才看得清；平时用系统默认的样子
+        .toolbarBackground(calibrating ? AnyShapeStyle(Color.white) : AnyShapeStyle(Material.bar), for: .navigationBar)
+        .toolbarBackground(calibrating ? .visible : .automatic, for: .navigationBar)
+        .toolbarColorScheme(calibrating ? .light : nil, for: .navigationBar)
+        .onReceive(renew) { _ in
+            if calibrating { store.setCalibrating(true) }
+        }
+        .onChange(of: store.s.windowLevelBoost) { _ in
+            if !liveLevel { restartHUD() }
+        }
+        .onChange(of: store.s.placement) { value in
+            if value != 1 && calibrating { setCalibrating(false) }
+        }
+        .onAppear { demoTick += 1 }
+        .onDisappear {
+            if calibrating { setCalibrating(false) }
+        }
+    }
+
+    // 流光描边与呼吸背光：预览 + 两个开关 + 颜色预设 + 转一圈用时
+    private var glowSection: some View {
+        Section {
+            IslandPreview(mode: .music, s: store.s)
+                .padding(.vertical, 18)
+                .ikStageRow()
+            if !store.s.liquidGlass { Toggle("流光描边", isOn: $store.s.glowBorder) }
+            Toggle("呼吸背光", isOn: $store.s.glowBacklight)
+            if store.s.glowBacklight {
+                SliderRow(title: "背光范围", value: $store.s.backlightRadius, range: 16...48, step: 1, format: "%.0f", unit: " pt")
+            }
+            IKGlowPresetPicker(selection: $store.s.glowPreset, accent: store.s.accent)
+            if !store.s.liquidGlass {
+                SliderRow(title: "转一圈用时", value: $store.s.glowSeconds, range: 2...12, step: 0.5, format: "%.1f", unit: " 秒")
+            }
+        } header: {
+            Text("流光描边与呼吸背光")
+        } footer: {
+            Text("背光范围决定光晕从胶囊向外扩散的距离。经典黑可加彩色描边，玻璃主题保留透亮的边缘。“跟随封面”使用当前专辑的主色。")
+        }
+    }
+
+    private var transitionSection: some View {
+        Section {
+            TransitionStage(style: store.s.transitionStyle, trigger: demoTick, accent: Color(hex: store.s.accent),
+                            liquidGlass: store.s.liquidGlass, glassTintPercent: store.s.glassTintPercent,
+                            glassOptics: store.s.glassOptics)
+                .ikStageRow()
+            ForEach(styles.indices, id: \.self) { i in
+                let item = styles[i]
+                let on = store.s.transitionStyle == item.0
+                Button {
+                    // 选中并马上演示：这里播一遍，悬浮窗在运行时屏幕顶部的岛也播一遍
+                    store.s.transitionStyle = item.0
+                    demoTick += 1
+                    store.demoTransition()
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.1).foregroundColor(.primary)
+                            Text(item.2).font(.footnote).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if on {
+                            Image(systemName: "checkmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(Color(hex: store.s.accent).ikOnColor, Color(hex: store.s.accent))
+                                .font(.title3)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityHint("选中并演示")
+            }
+        } header: {
+            Text("过渡动画")
+        } footer: {
+            Text("点任意一项会选中它并演示一遍；再点一次可以重播。悬浮窗在运行时，屏幕顶部的岛会同步演示。")
+        }
+    }
+
+    private var placementSection: some View {
+        Section {
+            Picker("显示位置", selection: $store.s.placement) {
+                Text("系统岛下方").tag(0)
+                Text("覆盖系统岛").tag(1)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("显示位置")
+        } footer: {
+            Text(store.s.placement == 0
+                 ? "系统岛照常显示，歌词和通知挂在它下面，不遮挡状态栏时间。"
+                 : "盖在系统岛上，把系统岛自己显示的内容（专辑图、波形等）挡住。收起时整个缩回开孔里面。")
+        }
+    }
+
+    private var coverSection: some View {
+        Section {
+            SliderRow(title: "比开孔宽出", value: $store.s.coverExtraWidth, range: -6...40, step: 0.5, format: "%.1f")
+            SliderRow(title: "比开孔高出", value: $store.s.coverExtraHeight, range: -4...16, step: 0.5, format: "%.1f")
+            SliderRow(title: "上下位置", value: $store.s.coverOffsetY, range: -8...8, step: 0.5, format: "%.1f")
+            Toggle("贴合原生岛", isOn: $store.s.fitSystemIsland)
+            Toggle("显示校准描边", isOn: Binding(get: { calibrating }, set: { setCalibrating($0) }))
+            IKActionButton("恢复默认", systemImage: "arrow.counterclockwise") {
+                store.s.coverExtraWidth = 3
+                store.s.coverExtraHeight = 3
+                store.s.coverOffsetY = 0
+            }
+            .padding(.vertical, 4)
+        } header: {
+            Text("覆盖范围")
+        } footer: {
+            Text("贴合原生岛：放歌时系统岛也在显示它自己的音乐活动，并沿着自己的轮廓画一圈线，这圈线盖不住。打开后，紧凑态和悬挂歌词会改成和原生岛同心的外形，让这圈线落在胶囊边缘，不再从内容中间穿过；把原生岛的活动划掉以后，胶囊恢复成这里调好的大小。\n打开“显示校准描边”后，没有歌曲和通知时会在屏幕顶部用红线画出胶囊在开孔处的范围，本页顶部同时变成白底，方便对着真正的系统岛调整：红线刚好把黑色的系统岛包住就合适。离开本页或 90 秒后自动关闭。\n左右方向不用手动调：悬浮窗会读取系统岛此刻的实际大小，把胶囊加宽到刚好盖住它；读不到时按系统岛紧凑显示最宽的情况留宽度。系统岛展开（长按、来电等）时胶囊会先让开，等它收回去再出现。")
+        }
+    }
+
+    private var levelSection: some View {
+        Section {
+            Picker("悬浮窗层级", selection: $store.s.windowLevelBoost) {
+                Text("自动").tag(0)
+                Text("更高").tag(1)
+                Text("最高").tag(2)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("悬浮窗层级")
+        } footer: {
+            Text((liveLevel ? "改动立即生效。" : "改动后会自动重启悬浮窗，大约 1 秒。")
+                 + (store.s.placement == 1
+                    ? "自动档在覆盖系统岛时使用最高层级，确保系统岛内容和开孔遮罩都不会压住胶囊；下挂模式的自动档使用标准层级。“更高”“最高”会连隐私指示灯一起盖住。如果切换后岛没有再出现，到首页把运行开关关掉再打开。"
+                    : "自动档使用标准层级，已经在系统岛内容之上；“更高”“最高”会连开孔遮罩和隐私指示灯一起盖住。如果切换后岛没有再出现，到首页把运行开关关掉再打开。"))
         }
     }
 }
@@ -400,38 +1459,215 @@ struct AppearanceView: View {
 @available(iOS 16.0, *)
 struct AboutView: View {
     @State private var copied = false
+    @State private var updateStatus = ""
     private let wechat = "-6-6-6666"
+    private var version: String {
+        let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let b = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        return b.isEmpty ? v : "\(v) (\(b))"
+    }
+
+    // 检查更新：还没有更新服务。接入后把地址填到 IKUpdateCheck.endpoint，这个按钮就去问它
+    private func checkForUpdates() {
+        guard let endpoint = IKUpdateCheck.endpoint else {
+            updateStatus = "当前版本 \(version)。更新服务尚未接入。"
+            return
+        }
+        updateStatus = "正在检查 \(endpoint.host ?? "")…"
+    }
 
     var body: some View {
-        Page(title: "关于") {
-            Card {
-                Text("亦辰").font(.system(size: 22, weight: .bold))
-                Caption("开发者")
-                Text("灵动岛美化的作者。使用中遇到问题或有新想法，欢迎通过微信联系。")
-                    .font(.system(size: 15))
-                    .fixedSize(horizontal: false, vertical: true)
+        Form {
+            Section {
+                LabeledContent("作者", value: "亦辰")
+                LabeledContent("版本", value: "灵动岛美化 \(version)")
+            } footer: {
+                Text("使用中遇到问题或有新想法，欢迎通过微信联系。")
             }
 
-            Card {
-                Caption("微信")
-                HStack {
-                    Text(wechat).font(.system(size: 17, weight: .medium)).textSelection(.enabled)
-                    Spacer()
-                    Button(copied ? "已复制" : "复制") {
+            Section {
+                HStack(spacing: 10) {
+                    Text(wechat).textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    IKActionButton(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc", compact: true) {
                         UIPasteboard.general.string = wechat
                         copied = true
                     }
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(minWidth: 64, minHeight: 44)
                 }
+            } header: {
+                Text("微信")
             }
 
-            Card {
-                Caption("致谢")
-                Text("悬浮窗部分基于 Lessica 的开源项目 TrollSpeed（MIT 许可证）。")
-                    .font(.system(size: 15))
-                    .fixedSize(horizontal: false, vertical: true)
+            Section {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("检查更新")
+                        Text("当前 \(version)").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    IKActionButton("检查", systemImage: "arrow.triangle.2.circlepath", compact: true) { checkForUpdates() }
+                }
+                if !updateStatus.isEmpty {
+                    Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("更新")
+            } footer: {
+                Text("更新服务接入后，这里会显示最新版本和下载入口。")
             }
+
+            Section {
+                ForEach(IKReleaseNotes.current, id: \.self) { item in
+                    Label { Text(item) } icon: { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.secondary) }
+                        .labelStyle(IKBulletLabelStyle())
+                }
+            } header: {
+                Text("本版更新内容")
+            }
+
+            Section {
+                ForEach(IKReleaseNotes.previous, id: \.version) { note in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(note.version).font(.subheadline.weight(.semibold))
+                        Text(note.summary).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("之前的版本")
+            }
+        }
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// “飞过时的动画”的预览：一小条黑底的舞台，每隔几秒放一条示例消息飞过去。换样式时马上重放
+struct IKFlyPreview: UIViewRepresentable {
+    var style: Int
+    var opacity: Double
+    var liquidGlass: Bool
+    var glassTintPercent: Double
+    var titleColor: UIColor
+    var messageColor: UIColor
+
+    final class Host: UIView {
+        let stage = IKFlyByStage()
+        var style = -1
+        var titleColor = UIColor.white
+        var messageColor = UIColor(white: 1, alpha: 0.8)
+        private var timer: Timer?
+        private var count = 0
+        private static let samples = [("小明", "今晚一起吃饭吗？", "person.crop.circle.fill"), ("妈妈", "到家了说一声", "person.crop.circle.fill"), ("群聊", "周末去爬山", "person.2.circle.fill")]
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            clipsToBounds = true
+            addSubview(stage)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let had = stage.bounds.width
+            stage.layout(inContainer: self, orientation: .portrait)
+            if had <= 0, bounds.width > 0 { restart() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { timer?.invalidate(); timer = nil; stage.removeAllItems() } else { restart() }
+        }
+
+        func restart() {
+            timer?.invalidate()
+            stage.removeAllItems()
+            guard window != nil, bounds.width > 0 else { return }
+            fly()
+            timer = Timer.scheduledTimer(withTimeInterval: 4.2, repeats: true) { [weak self] _ in self?.fly() }
+        }
+
+        private func fly() {
+            stage.style = IKFlyStyle(rawValue: style) ?? .plain
+            let sample = Host.samples[count % Host.samples.count]
+            count += 1
+            let item = stage.flyIcon(UIImage(systemName: sample.2)?.withTintColor(.systemGreen, renderingMode: .alwaysOriginal),
+                                     round: true, title: sample.0, message: sample.1,
+                                     titleColor: titleColor, messageColor: messageColor, duration: 4)
+            item?.tint = .systemGreen
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host() }
+
+    func updateUIView(_ view: Host, context: Context) {
+        view.stage.alpha = CGFloat(opacity / 100)
+        view.stage.liquidGlass = liquidGlass
+        view.stage.glassTintPercent = glassTintPercent
+        let changed = view.style != style || view.titleColor != titleColor || view.messageColor != messageColor
+        view.style = style
+        view.titleColor = titleColor
+        view.messageColor = messageColor
+        if changed { view.restart() }
+    }
+}
+
+// 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
+enum IKReleaseNotes {
+    static let current: [String] = [
+        "修正宽胶囊上下沿的折射幅度，可一键恢复默认玻璃材质",
+        "可手动开启最近来信重现，录屏时暂停，编辑期间的新来信可点按或长按",
+    ]
+    static let previous: [(version: String, summary: String)] = [
+        ("0.7.37", "五项玻璃参数可调，通知位置编辑支持真实来信"),
+        ("0.7.36", "玻璃兼容材质单层取样，微信支持企业微信联系人图片"),
+        ("0.7.35", "拉高歌词胶囊显示前后句，增加通知尺寸预览与水滴大小调节"),
+        ("0.7.34", "四种样式独立调节四边，本机歌词优先"),
+        ("0.7.33", "修正玻璃岛点按和播放截图，折射边带可调至 20 pt"),
+        ("0.7.32", "按温控调节过渡帧率，水滴形变时复用遮罩"),
+        ("0.7.31", "折射避开原生岛，播放诊断可查看胶囊切换的回调频率"),
+        ("0.7.30", "限制大幅切换时的折射边带拉伸，温控变化时保留原生玻璃"),
+        ("0.7.29", "旧系统玻璃在严重温控时保留一圈折射，歌词换句可继续回弹"),
+        ("0.7.28", "三种播放样式之间加入可中途转向的水滴形变"),
+        ("0.7.27", "修正横屏等图排队，导出玻璃参数回读结果"),
+        ("0.7.26", "更新横屏头像、旧系统玻璃边带和联网歌词诊断"),
+        ("0.7.25", "明确播放器兼容范围，复用通知头像并调整玻璃回弹"),
+        ("0.7.24", "加入微信和抖音头像链接，移除文字底条，调整旧系统玻璃折射"),
+        ("0.7.23", "加入头像字段诊断、歌词局部底色和按压回弹"),
+        ("0.7.22", "去除玻璃音乐文字阴影，调整水滴折射和竖屏默认底色"),
+        ("0.7.21", "加入通知图片 USB 采样、折射渐显和横屏独立底色"),
+        ("0.7.20", "新增玻璃对照预览、底色和折射边带调节，记录通知图片请求的字段类型"),
+        ("0.7.19", "使用轮廓网格折射，呼吸背光范围可调至 16–48 pt"),
+        ("0.7.18", "加入液态玻璃主题、横屏声波和横幅不透明度调节"),
+        ("0.7.17", "加入彗星、纸飞机和跳跳动画，播放器插件支持启动保护"),
+        ("0.7.15", "横屏时消息飞过屏幕：所有横幅同速、三行排队；先到的横幅也能补图；关开关或转屏时收掉"),
+        ("0.7.10", "从通知的代理地址识别图片服务，区分取图结果与跳过原因；保护悬浮窗免于重复尝试上次中断的图片服务调用"),
+        ("0.7.9", "封面按通知附件显示，图片代理返回 6002 时尝试已识别的 Intents 图片服务"),
+        ("0.7.8", "记录通知图片服务标识和代理标识长度，区分补送图片的回调来源"),
+        ("0.7.7", "歌词诊断增加插件监听、悬浮窗读取阶段和排版坐标，手动歌词文件不可读时提示重新选择"),
+        ("0.7.6", "歌词在当前播放会话中使用内存，调整贴合时的悬挂歌词下沿"),
+        ("0.7.5", "启动时自检通知图片解码，按需导出悬浮窗快照"),
+        ("0.7.4", "系统播放进度优先，增加悬浮窗选句和通知更新诊断"),
+        ("0.7.3", "增加流媒体进度兜底，改善原生岛较窄时的悬挂歌词排版"),
+        ("0.7.2", "读取通知携带的图片，修正切歌串词、重叠句提前填色和时间微调"),
+        ("0.7.1", "逐字填色、歌词时间微调、关于页更新区与运行图标对齐"),
+        ("0.7.0", "插件只读播放器整段歌词的入口，解析移出播放器线程；每次运行留记录，播放中连续两次被结束就自动停用内部歌词"),
+        ("0.6.9", "贴合原生岛；只有录屏时小胶囊挂在系统岛下方；补上读取播放器容器的权限；App 里可以下拉控制中心"),
+        ("0.6.8", "点按三种播放样式循环；悬挂歌词换句不出行、封面会转；流光描边与呼吸背光；任意应用自定义通知图标；录屏让位"),
+    ]
+}
+
+enum IKUpdateCheck {
+    // 更新服务的地址；nil 表示还没有接入
+    static let endpoint: URL? = nil
+}
+
+@available(iOS 16.0, *)
+struct IKBulletLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            configuration.icon.padding(.top, 1)
+            configuration.title
         }
     }
 }

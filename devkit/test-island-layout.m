@@ -1,0 +1,1636 @@
+// Exercise the shipping UIKit view, including its sublayers, without a player or window server.
+#import "IKIslandView.h"
+#import "IKCoverLayout.h"
+#import "IKFrameRate.h"
+
+@interface IKIslandView (LayoutFixture)
+- (void)layoutContentForSize:(CGSize)size;
+- (void)advanceGlassMorphToTime:(CFTimeInterval)time;
+- (BOOL)reduceGlassMotion;
+- (CADisplayLink *)newShellDisplayLink;
+- (void)followShell:(CADisplayLink *)link;
+@end
+
+// The fixture delivers explicit frame timestamps without a window server.
+@interface IKManualFrameClock : NSObject
+@property (nonatomic) CAFrameRateRange preferredFrameRateRange;
+@property (nonatomic) CFTimeInterval timestamp, targetTimestamp;
+@end
+@implementation IKManualFrameClock
+- (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {}
+- (void)invalidate {}
+@end
+
+@interface IKMotionFixture : IKIslandView
+@property (nonatomic) BOOL reduced;
+@property (nonatomic) BOOL noClock;
+@property (nonatomic) NSProcessInfoThermalState fixtureHeat;
+@end
+@implementation IKMotionFixture
+- (BOOL)reduceGlassMotion { return self.reduced; }
+- (NSProcessInfoThermalState)shellThermalState { return self.fixtureHeat; }
+- (void)setFixtureHeat:(NSProcessInfoThermalState)heat {
+    _fixtureHeat = heat;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoThermalStateDidChangeNotification object:nil];
+}
+- (CADisplayLink *)newShellDisplayLink { return self.noClock ? nil : (id)[IKManualFrameClock new]; }
+@end
+
+static NSUInteger checks;
+static void check(BOOL ok, const char *name) {
+    if (!ok) { fprintf(stderr, "FAIL %s\n", name); exit(1); }
+    checks++;
+}
+static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol; }
+
+// 测试里直接推进“现在”，让排队的横幅起飞
+@interface IKFlyByStage (Testing)
+- (void)pumpAt:(CFTimeInterval)now;
+@end
+
+@interface IKGlassSurface (Testing)
+- (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal;
+- (UIVisualEffect *)nativeEffect;
+@end
+
+@interface IKLegacyGlass : IKGlassSurface @end
+@implementation IKLegacyGlass
+- (UIVisualEffect *)nativeEffect { return nil; }
+@end
+
+@interface IKMissingMapGlass : IKLegacyGlass @end
+@implementation IKMissingMapGlass
+- (id)displacementFilter { return nil; }
+@end
+
+@interface IKNoChromaticGlass : IKMissingMapGlass @end
+@implementation IKNoChromaticGlass
+- (id)chromaticFilter:(NSString *)type { return nil; }
+@end
+
+@interface IKSamplingMask : CAShapeLayer
+@property (nonatomic, strong) UIBezierPath *boundary;
+- (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED;
+@end
+@interface IKFaultableMask : IKSamplingMask
+@property (nonatomic) BOOL fail;
+@end
+@implementation IKFaultableMask
+- (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED {
+    return self.fail ? NULL : [super newVisiblePathOutside:capsule];
+}
+@end
+
+@interface IKFilterWithoutInputKeys : NSObject @end
+@implementation IKFilterWithoutInputKeys
+- (NSArray *)inputKeys { return @[]; }
+@end
+
+@interface IKUnadvertisedMapGlass : IKLegacyGlass @end
+@implementation IKUnadvertisedMapGlass
+- (id)displacementFilter { return [IKFilterWithoutInputKeys new]; }
+@end
+
+// Some compositors accept the setter and silently discard the filter.
+@interface IKDiscardingFilterLayer : CALayer @end
+@implementation IKDiscardingFilterLayer
+- (void)setFilters:(NSArray *)filters { [super setFilters:nil]; }
+@end
+
+@interface IKDiscardingFilterView : HUDBackdropView @end
+@implementation IKDiscardingFilterView
++ (Class)layerClass { return IKDiscardingFilterLayer.class; }
+@end
+
+#import "IKGlassDisplacementProof.h"
+
+static NSUInteger backdropCount(UIView *view) {
+    NSUInteger count = [view isKindOfClass:HUDBackdropView.class];
+    for (UIView *child in view.subviews) count += backdropCount(child);
+    return count;
+}
+
+static CGPoint rimOffset(UIView *sample, CGPoint fromCenter) {
+    id filter = sample.layer.filters.firstObject;
+    CGFloat sy = [[filter valueForKey:@"inputScale"] doubleValue];
+    CGFloat sx = sy * [[filter valueForKey:@"inputAspectRatio"] doubleValue];
+    return CGPointMake(fromCenter.x * (1 / sx - 1), fromCenter.y * (1 / sy - 1));
+}
+
+static void verifyCalibratedEdges(IKGlassSurface *surface, CGSize size) {
+    surface.bounds = (CGRect){CGPointZero, size};
+    surface.optics = IKDefaultGlassOptics();
+    [surface layoutIfNeeded];
+    UIView *sample = [surface valueForKey:@"resample"];
+    CGFloat w = size.width / 2, h = size.height / 2;
+    CGPoint left = rimOffset(sample, CGPointMake(-w, 0)), right = rimOffset(sample, CGPointMake(w, 0));
+    CGPoint top = rimOffset(sample, CGPointMake(0, -h)), bottom = rimOffset(sample, CGPointMake(0, h));
+    check(near(top.y, 2.32, 0.03) && near(left.x, top.y, 0.005) && near(-right.x, top.y, 0.005) &&
+          near(-bottom.y, top.y, 0.005), "all four edge midpoints sample inward by the calibrated point distance");
+    for (int side = -1; side <= 1; side += 2) {
+        CGPoint off = rimOffset(sample, CGPointMake(w / 2, side * h));
+        check(near(-side * off.y, left.x, 0.005) && fabs(off.x) < fabs(off.y),
+              "upper and lower straight sides retain their normal component away from the midpoint");
+    }
+    printf("Compatibility %.0fx%.0f: horizontal %.3f pt, vertical %.3f pt\n", size.width, size.height, left.x, top.y);
+    CALayer *fade = [surface valueForKey:@"edgeFade"];
+    CGImageRef mask = (__bridge CGImageRef)fade.contents;
+    check(mask && backdropCount(surface) == 1, "exactly one sampled backdrop throughout the surface tree");
+    NSData *alpha = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(mask)));
+    const uint8_t *bytes = alpha.bytes;
+    size_t mid = CGImageGetWidth(mask) / 2;
+    check(bytes[mid * CGImageGetBytesPerRow(mask) + mid] == 0 && bytes[mid] > 220,
+          "the edge mask protects the centre while admitting the outer sample");
+}
+
+static CGFloat topDisplacement(IKGlassSurface *glass) {
+    CGImageRef map = (__bridge CGImageRef)installedMap(glass);
+    if (!map) return rimOffset([glass valueForKey:@"resample"], CGPointMake(0, -glass.bounds.size.height / 2)).y;
+    NSData *rgba = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(map)));
+    return (((const uint8_t *)rgba.bytes)[4 * (CGImageGetWidth(map) / 2) + 1] - 128) * glass.refractionWidth / 127;
+}
+
+static void verifyOpticalResponse(IKGlassSurface *glass) {
+    IKGlassOptics base = glass.optics;
+    CGFloat baseline = topDisplacement(glass);
+    for (int i = 0; i < 3; ++i) {
+        IKGlassOptics value = base;
+        if (i == 0) value.thickness *= 2;
+        if (i == 1) value.refractiveIndex = 1.6;
+        if (i == 2) value.strength *= 2;
+        glass.optics = value;
+        [glass layoutIfNeeded];
+        check(topDisplacement(glass) > baseline + 0.1, "increasing each individual optical input strengthens the rim");
+    }
+    glass.optics = base;
+    [glass layoutIfNeeded];
+}
+
+static void verifyContinuousBackdrop(void) {
+    IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    check(![unadvertised valueForKey:@"lens"], "a filter with no advertised inputs cannot select the displacement path");
+    [unadvertised layoutIfNeeded];
+    check([unadvertised.materialStatus isEqual:@"surfaceResample"] && [unadvertised.fallbackReason isEqual:@"mapKeysMissing"],
+          "empty filter metadata selects the configured rim path and preserves its reason");
+    __block NSUInteger reasonChanges = 0;
+    id token = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:unadvertised
+            queue:nil usingBlock:^(NSNotification *note) { reasonChanges++; }];
+    [unadvertised setValue:@"mapInputs" forKey:@"fallbackReason"];
+    unadvertised.refractionWidth = 4;
+    [unadvertised layoutIfNeeded];
+    unadvertised.refractionWidth = 5;
+    [unadvertised layoutIfNeeded];
+    check(reasonChanges == 1, "a changed reason on the same material is reported once");
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+    IKLegacyGlass *ignored = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [ignored updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [[ignored valueForKey:@"lens"] removeFromSuperview];
+    IKDiscardingFilterView *discarding = [IKDiscardingFilterView new];
+    [ignored setValue:discarding forKey:@"lens"];
+    [ignored insertSubview:discarding atIndex:0];
+    ignored.refractionWidth = 7;
+    [ignored layoutIfNeeded];
+    check([ignored.materialStatus isEqual:@"surfaceResample"] && [ignored.fallbackReason isEqual:@"mapReadback"] &&
+          !discarding.superview, "a setter silently ignored by the installed layer falls back after readback");
+
+    IKMissingMapGlass *surface = [[IKMissingMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [surface layoutIfNeeded];
+    UIView *sample = [surface valueForKey:@"resample"];
+    check([surface.materialStatus isEqual:@"surfaceResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
+          [sample isDescendantOfView:surface] && sample.layer.filters.count == 1, "one backdrop and one live filter");
+    UIView *envelope = [surface valueForKey:@"sampleEnvelope"];
+    check(envelope.subviews.count == 1 && envelope.subviews.firstObject == sample, "one color source inside the continuous edge fade");
+    CAGradientLayer *glint = (id)[[surface valueForKey:@"highlight"] layer];
+    CGPoint resting = glint.startPoint;
+    surface.surfaceStrain = 0.8;
+    [surface layoutIfNeeded];
+    check(glint.startPoint.x > resting.x && !glint.hidden && ![(UIView *)[surface valueForKey:@"edge"] layer].sublayers.count,
+          "motion moves a single rim highlight with no inset strokes");
+    surface.surfaceStrain = 0;
+    [surface layoutIfNeeded];
+    check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflection to rest");
+    verifyCalibratedEdges(surface, CGSizeMake(320, 90));
+    verifyCalibratedEdges(surface, CGSizeMake(120, 37));
+    verifyOpticalResponse(surface);
+    surface.bounds = CGRectMake(0, 0, 240, 60);
+    CGFloat previousWidthScale = 1;
+    for (NSNumber *width in @[@2, @10]) {
+        surface.refractionWidth = width.doubleValue;
+        [surface layoutIfNeeded];
+        for (NSUInteger i = 0; i < 30; i++) {
+            CGPoint point = CGPointMake(120, i + 0.5);
+            check(CGPathContainsPoint(((CAShapeLayer *)sample.layer.mask).path, NULL, point, true),
+                  "one uninterrupted sample spans the old seams and the centre");
+        }
+        CGFloat top = [[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+        check(top > previousWidthScale, "widening the rim increases its outer displacement");
+        previousWidthScale = top;
+    }
+    IKGlassOptics originalOptics = surface.optics;
+    for (int parameter = 0; parameter < 3; parameter++) {
+        IKGlassOptics optics = originalOptics;
+        if (parameter == 0) optics.thickness = 0;
+        if (parameter == 1) optics.refractiveIndex = 1;
+        if (parameter == 2) optics.strength = 0;
+        surface.optics = optics;
+        [surface layoutIfNeeded];
+        check(near([[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue], 1, 1e-6), "each neutral optical value restores an identity sample");
+    }
+    IKGlassOptics dispersed = originalOptics;
+    dispersed.dispersion = 1;
+    surface.optics = dispersed;
+    [surface layoutIfNeeded];
+    check(sample.layer.filters.count == 2 &&
+          ![[sample.layer.filters.lastObject valueForKey:@"inputRedOffset"] isEqual:[sample.layer.filters.lastObject valueForKey:@"inputBlueOffset"]],
+          "separate color channels on the same backdrop");
+    IKNoChromaticGlass *limited = [[IKNoChromaticGlass alloc] initWithFrame:surface.bounds];
+    [limited updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [limited layoutIfNeeded];
+    CAGradientLayer *limitedRim = (id)[[limited valueForKey:@"highlight"] layer];
+    NSArray *neutralColors = limitedRim.colors;
+    limited.optics = dispersed;
+    [limited layoutIfNeeded];
+    check(![neutralColors isEqual:limitedRim.colors] && [[limited valueForKey:@"resample"] layer].filters.count == 1,
+          "older compositors vary only the existing rim colors when chromatic sampling is unavailable");
+    surface.optics = originalOptics;
+    [surface layoutIfNeeded];
+    check(sample.layer.filters.count == 1, "zero dispersion removes channel separation");
+    surface.refractionWidth = 10;
+    [surface layoutIfNeeded];
+    surface.bounds = CGRectMake(0, 0, 320, 90);
+    [surface layoutIfNeeded];
+    CGFloat resized = [[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    check(resized > 1 && resized < previousWidthScale && CGRectEqualToRect(sample.frame, surface.bounds),
+          "resize recalculates optical scale for the same point displacement");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    UIView *single = [surface valueForKey:@"resample"];
+    check(single != nil && !sample.superview &&
+          [surface.materialStatus isEqual:@"thermalSurface"] && [surface.fallbackReason isEqual:@"thermalSerious"],
+          "serious thermal pressure retains one verified refracting rim");
+    CAShapeLayer *singleMask = (CAShapeLayer *)single.layer.mask;
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > 1 &&
+          CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single surface includes the centre");
+    check(CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 14), true),
+          "a serious-thermal single layer covers the interior as well as the edge");
+    surface.bounds = CGRectMake(0, 0, 160, 34);
+    surface.refractionWidth = 17;
+    [surface layoutIfNeeded];
+    CGFloat shallow = [[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
+    surface.refractionWidth = 20;
+    [surface layoutIfNeeded];
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] == shallow && [[surface valueForKey:@"fadeWidth"] doubleValue] == 17,
+          "edge width stops at the middle of a narrow shell");
+    surface.bounds = CGRectMake(0, 0, 320, 90);
+    surface.refractionWidth = 10;
+    [surface layoutIfNeeded];
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    check(single == [surface valueForKey:@"resample"], "duplicate serious notification reuses the live layer");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
+    [surface layoutIfNeeded];
+    check(!single.superview && ![surface valueForKey:@"resample"] && [surface.materialStatus isEqual:@"thermal"] &&
+          [surface.fallbackReason isEqual:@"thermalCritical"], "critical thermal pressure stops all live sampling");
+    [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateSerious];
+    [surface layoutIfNeeded];
+    check([surface.materialStatus isEqual:@"reduced"] && ![surface valueForKey:@"resample"], "Reduce Transparency takes priority");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateFair];
+    [surface layoutIfNeeded];
+    sample = [surface valueForKey:@"resample"];
+    check(sample && [surface.materialStatus isEqual:@"surfaceResample"] &&
+          [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores the single backdrop at the current size");
+    CAShapeLayer *outerMask = (CAShapeLayer *)sample.layer.mask;
+    surface.bounds = CGRectMake(0, 0, 84, 34);
+    surface.refractionWidth = 6;
+    [surface layoutIfNeeded];
+    surface.geometryTransition = YES;
+    CGPathRef previousPath = CGPathRetain(outerMask.path);
+    NSUInteger recalibrations = 0;
+    for (NSUInteger i = 1; i <= 96; i++) {
+        // Expand to the user's 360 pt lyric capsule, then reverse while still in motion.
+        CGFloat t = (i <= 48 ? i : 96 - i) / 48.0;
+        surface.bounds = CGRectMake(0, 0, 84 + 276 * t, 34 + 61 * t);
+        surface.surfaceStrain = 2 * t - 1;
+        [surface layoutIfNeeded];
+        if (previousPath != outerMask.path) {
+            CGPathRelease(previousPath);
+            previousPath = CGPathRetain(outerMask.path);
+            recalibrations++;
+        }
+        UIView *outer = sample;
+        check(outer.transform.a >= 0.8 && outer.transform.a <= 1.25 &&
+              outer.transform.d >= 0.8 && outer.transform.d <= 1.25 &&
+              near(outer.frame.size.width, surface.bounds.size.width, 0.001) &&
+              near(outer.frame.size.height, surface.bounds.size.height, 0.001),
+              "rim width stays bounded on the full 84 to 360 pt round trip");
+    }
+    check(recalibrations > 0 && recalibrations < 24, "most changing frames reuse the rim masks");
+    CGImageRef edge = (__bridge CGImageRef)sample.superview.layer.mask.contents;
+    check(edge != NULL, "a stretchable alpha mask limits resampling to the rim");
+    NSData *alpha = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(edge)));
+    const uint8_t *row = (const uint8_t *)alpha.bytes + CGImageGetBytesPerRow(edge) * (CGImageGetHeight(edge) / 2);
+    check(row[0] > row[2] && row[2] > row[5] && row[CGImageGetWidth(edge)/2] == 0, "the edge fades continuously to an untouched centre");
+    printf("Rim recalibrations on 96 moving frames: %lu\n", (unsigned long)recalibrations);
+    CGPathRelease(previousPath);
+    surface.geometryTransition = NO;
+    [surface layoutIfNeeded];
+    check(CGAffineTransformIsIdentity(sample.transform) &&
+          CGRectEqualToRect(sample.bounds, surface.bounds), "settled rim has exact geometry");
+    [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check(![surface valueForKey:@"resample"] && !sample.superview, "solid mode releases all backdrop bands");
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [surface layoutIfNeeded];
+    check([surface.materialStatus isEqual:@"surfaceResample"] && [surface valueForKey:@"resample"] != nil,
+          "restore the live rim after accessibility mode clears");
+}
+
+// 文字（track）中心在岛坐标里的横坐标
+static CGFloat textCenter(UIView *row, UIView *track) {
+    return CGRectGetMinX(row.frame) + CGRectGetMidX(track.frame);
+}
+
+static BOOL hasAnimation(CALayer *layer, NSString *prefix) {
+    for (NSString *key in layer.animationKeys) if ([key hasPrefix:prefix]) return YES;
+    return NO;
+}
+
+static CAAnimation *animationWithPrefix(CALayer *layer, NSString *prefix) {
+    for (NSString *key in layer.animationKeys) if ([key hasPrefix:prefix]) return [layer animationForKey:key];
+    return nil;
+}
+
+// The screenshot uses a 10 pt band and the compact system capsule begins
+// 1.5 pt below the glass. The test samples a halo pixel *outside* the pill
+// as well as a point on the same ring which must keep bending the backdrop.
+static BOOL hasOpticsAt(IKGlassSurface *surface, CGPoint point) {
+    UIView *view = [surface valueForKey:@"lens"] ?: [surface valueForKey:@"resample"];
+    if (!view) return NO;
+    CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
+    return !mask || CGPathContainsPoint(mask.path, NULL, [view convertPoint:point fromView:surface], true);
+}
+
+static void verifyNativeSamplingExclusion(void) {
+    for (IKGlassSurface *s in @[[IKMissingMapGlass new], [IKLegacyGlass new]]) {
+        s.frame = CGRectMake(0, 0, 360, 94.7);
+        s.refractionWidth = 10;
+        s.nativeCapsule = CGRectMake(117.3, 1.5, 125.3, 36.7);
+        for (NSNumber *heat in @[@(NSProcessInfoThermalStateNominal), @(NSProcessInfoThermalStateSerious)]) {
+            [s updateLensForReducedTransparency:NO thermalState:heat.integerValue];
+            [s layoutIfNeeded];
+            check(!hasOpticsAt(s, CGPointMake(180, 2)) && !hasOpticsAt(s, CGPointMake(180, 0.5)) &&
+                  hasOpticsAt(s, CGPointMake(60, 0.5)), "protect both the native pill and its sampling halo");
+            s.geometryTransition = YES;
+            s.bounds = CGRectMake(0, 0, 333, 80);
+            s.nativeCapsule = CGRectMake(105, 1.5, 125.3, 36.7);
+            [s layoutIfNeeded];
+            check(!hasOpticsAt(s, CGPointMake(170, 0.5)) && hasOpticsAt(s, CGPointMake(50, 0.5)),
+                  "the cutout stays in surface coordinates while a sampling band stretches");
+            s.geometryTransition = NO;
+            s.bounds = CGRectMake(0, 0, 360, 94.7);
+            s.nativeCapsule = CGRectMake(117.3, 1.5, 125.3, 36.7);
+        }
+        s.nativeCapsule = CGRectZero;
+        [s layoutIfNeeded];
+        check(hasOpticsAt(s, CGPointMake(180, 0.5)), "standalone and cleared previews recover the whole rim");
+    }
+    IKMissingMapGlass *surface = [IKMissingMapGlass new];
+    [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    surface.refractionWidth = 10;
+    surface.geometryTransition = YES;
+    CFTimeInterval start = CACurrentMediaTime();
+    CGPathRef lastPath = NULL;
+    NSUInteger changes = 0;
+    for (NSUInteger i = 0; i < 96; i++) {
+        CGFloat t = (i < 48 ? i : 95 - i) / 47.0;
+        CGFloat width = 260 + 100 * t;
+        surface.bounds = CGRectMake(0, 0, width, 57 + 38 * t);
+        surface.nativeCapsule = CGRectMake((width - 125.3) / 2, 1.5, 125.3, 36.7);
+        [surface layoutIfNeeded];
+        UIView *outer = [surface valueForKey:@"resample"];
+        CGPathRef path = ((CAShapeLayer *)outer.layer.mask).path;
+        if (path != lastPath) {
+            if (lastPath) CGPathRelease(lastPath);
+            lastPath = CGPathRetain(path);
+            changes++;
+        }
+        check(!hasOpticsAt(surface, CGPointMake(width / 2, 0.5)) &&
+              hasOpticsAt(surface, CGPointMake(0.5, surface.bounds.size.height / 2)), "protected edge and unprotected outer rim track the moving shell");
+    }
+    if (lastPath) CGPathRelease(lastPath);
+    printf("Masked single-backdrop layout: %lu outer mask changes on 96 model frames in %.1f ms (host CPU)\n",
+           (unsigned long)changes, (CACurrentMediaTime() - start) * 1000);
+    check(changes < 48, "reuse the calibrated exclusion for most frames even as the shell and cutout move");
+    surface.geometryTransition = NO;
+    [surface layoutIfNeeded];
+    UIView *outer = [surface valueForKey:@"resample"];
+    IKFaultableMask *fault = [IKFaultableMask layer];
+    fault.boundary = [(IKSamplingMask *)outer.layer.mask boundary];
+    fault.fail = YES;
+    outer.layer.mask = fault;
+    [surface setNeedsLayout]; [surface layoutIfNeeded];
+    check(!fault.path && [surface.fallbackReason isEqual:@"maskSubtract"], "mask failure hides the band and reports its cause");
+    fault.fail = NO;
+    surface.nativeCapsule = CGRectMake(-500, -500, 1200, 1200);
+    [surface layoutIfNeeded];
+    check(fault.path && CGPathIsEmpty(fault.path) && [surface.fallbackReason isEqual:@"mapFilter"],
+          "a completely covered ring is a valid empty result and clears the failure");
+    surface.nativeCapsule = CGRectMake(67.5, -36.7-17, 125.3, 36.7);
+    [surface layoutIfNeeded];
+    check(hasOpticsAt(surface, CGPointMake(130, 0.5)), "a hanging shell beyond the 16.5 pt halo keeps its full top rim");
+    surface.nativeCapsule = CGRectOffset(surface.nativeCapsule, 0, 3);
+    [surface layoutIfNeeded];
+    check(!hasOpticsAt(surface, CGPointMake(130, 0.5)) && hasOpticsAt(surface, CGPointMake(0.5, 28)),
+          "a nearby hanging shell excludes just the part that could sample the system island");
+}
+
+static void verifyDroplet(void) {
+    CGRect compact = CGRectMake(138, 10, 84, 34);
+    CGRect lyric = CGRectMake(20, 10, 320, 58);
+    CGRect hang = CGRectMake(55, 10, 250, 40);
+    CGFloat widths[3];
+    NSUInteger run = 0;
+    for (NSNumber *rate in @[@30, @60, @120]) {
+        IKMotionFixture *drop = [[IKMotionFixture alloc] initWithFrame:compact];
+        drop.liquidGlass = YES;
+        drop.state = IKStateLyric;
+        [drop morphGlassToFrame:lyric];
+        CFTimeInterval t = [[drop valueForKey:@"dropLastTime"] doubleValue];
+        double dt = 1.0 / rate.doubleValue;
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue / 10; i++) {
+            [drop advanceGlassMorphToTime:(t += dt)];
+        }
+        widths[run++] = drop.bounds.size.width;
+        check(drop.frame.size.width > compact.size.width && drop.frame.size.width < lyric.size.width &&
+              fabs(drop.glassSurface.surfaceStrain) > 0.02, "stretch changes real bounds and feeds the rim reflection");
+        CGRect visible = drop.frame;
+        id clock = [drop valueForKey:@"sizeLink"];
+        [drop morphGlassToFrame:compact];
+        check(CGRectEqualToRect(visible, drop.frame) && clock == [drop valueForKey:@"sizeLink"],
+              "retarget at the visible frame with the same display link");
+        [drop advanceGlassMorphToTime:(t += 0.001)];
+        check(drop.bounds.size.width > visible.size.width, "retain outward momentum on a rapid reversal");
+        [drop morphGlassToFrame:hang];
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue * 2 && [drop valueForKey:@"sizeLink"]; i++)
+            [drop advanceGlassMorphToTime:(t += dt)];
+        check(CGRectEqualToRect(drop.frame, hang) && ![drop valueForKey:@"sizeLink"] && drop.glassSurface.surfaceStrain == 0 &&
+              !drop.glassSurface.geometryTransition, "settle exactly to the most recent target and stop the clock");
+        [drop morphGlassToFrame:lyric];
+        drop.reduced = YES;
+        [drop advanceGlassMorphToTime:[[drop valueForKey:@"dropLastTime"] doubleValue] + dt];
+        check(CGRectEqualToRect(drop.frame, lyric) && ![drop valueForKey:@"sizeLink"], "enabling Reduce Motion finishes an in-flight switch");
+        [drop morphGlassToFrame:compact];
+        check(CGRectEqualToRect(drop.frame, compact) && ![drop valueForKey:@"sizeLink"], "reduced motion directly switches to the target");
+        drop.reduced = NO;
+        drop.coversCutout = YES;
+        [drop morphGlassToFrame:lyric];
+        t = [[drop valueForKey:@"dropLastTime"] doubleValue];
+        BOOL sized = YES;
+        for (NSUInteger i = 0; i < rate.unsignedIntegerValue; i++) {
+            [drop advanceGlassMorphToTime:(t += dt)];
+            sized &= drop.bounds.size.width >= compact.size.width && drop.bounds.size.width <= lyric.size.width + 5.01 &&
+                     drop.bounds.size.height >= compact.size.height && drop.bounds.size.height <= lyric.size.height + 4.01 &&
+                     near(drop.glassSurface.frame.size.width, drop.bounds.size.width, 0.001) &&
+                     near(drop.glassSurface.frame.size.height, drop.bounds.size.height, 0.001) &&
+                     CGSizeEqualToSize([[drop valueForKey:@"ringHolder"] bounds].size, drop.bounds.size) &&
+                     CGSizeEqualToSize([[drop valueForKey:@"content"] bounds].size, drop.bounds.size);
+        }
+        check(sized, "cover mode bounds the excursion and keeps the glass on the shell");
+        [drop morphGlassToFrame:compact];
+        drop.liquidGlass = NO;
+        check(CGRectEqualToRect(drop.frame, compact) && !drop.glassSurface && ![drop valueForKey:@"sizeLink"],
+              "theme change ends the morph without leaving a clock");
+    }
+    IKMotionFixture *warm = [[IKMotionFixture alloc] initWithFrame:compact];
+    warm.liquidGlass = YES;
+    [warm morphGlassToFrame:lyric];
+    CFTimeInterval tick = [[warm valueForKey:@"dropLastTime"] doubleValue];
+    IKManualFrameClock *clock = [warm valueForKey:@"sizeLink"];
+    warm.fixtureHeat = NSProcessInfoThermalStateSerious;
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    CAFrameRateRange range = IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfoThermalStateFair);
+    check(clock && clock.preferredFrameRateRange.maximum <= 30 &&
+          IKMotionFrameRate(120, NSProcessInfoThermalStateNominal).preferred == 120 &&
+          IKMotionFrameRate(60, NSProcessInfoThermalStateFair).maximum == 60 &&
+          IKMotionFrameRate(120, NSProcessInfoThermalStateSerious).maximum == 30,
+          "serious heat caps an already running transition at 30 Hz");
+    warm.fixtureHeat = NSProcessInfoThermalStateFair;
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    check(clock.preferredFrameRateRange.preferred == range.preferred && clock == [warm valueForKey:@"sizeLink"], "cooldown keeps the same high refresh clock");
+    warm.fixtureHeat = NSProcessInfoThermalStateSerious;
+    [warm advanceGlassMorphToTime:(tick += 0.01)];
+    [warm beginFollowingShell];
+    check(clock.preferredFrameRateRange.preferred == 30 && clock == [warm valueForKey:@"sizeLink"], "UIKit takeover keeps the thermal cap");
+    for (NSUInteger i = 0; i < 4; i++) {
+        clock.timestamp = tick + i / 30.0;
+        clock.targetTimestamp = clock.timestamp + 1.0 / 30;
+        [warm followShell:(id)clock];
+    }
+    [warm endFollowingShell];
+    NSDictionary *sample = [warm playbackGeometryForLyricRow:1][@"motion"];
+    check([sample[@"preferred"] integerValue] == 30 && [sample[@"intervals"] integerValue] == 3 &&
+          near([sample[@"callbackHz"] doubleValue], 30, 0.01) && near([sample[@"maxGapMs"] doubleValue], 1000.0 / 30, 0.01),
+          "measure delivered intervals at the current request after a thermal change");
+
+    IKMotionFixture *unclocked = [[IKMotionFixture alloc] initWithFrame:compact];
+    unclocked.noClock = YES;
+    unclocked.liquidGlass = YES;
+    [unclocked morphGlassToFrame:lyric];
+    check(CGRectEqualToRect(unclocked.frame, lyric) && ![[unclocked valueForKey:@"dropMoving"] boolValue],
+          "missing display clock finishes immediately");
+    check(near(widths[0], widths[1], 2) && near(widths[1], widths[2], 2), "consistent response at three refresh rates");
+    printf("Glass width at 100ms (30/60/120 Hz): %.2f / %.2f / %.2f pt\n", widths[0], widths[1], widths[2]);
+}
+
+static void verifyAdaptiveLyrics(void) {
+    IKIslandView *v = [IKIslandView new];
+    v.state = IKStateLyric;
+    v.lyricLines = 2;
+    [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
+    [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
+    for (NSNumber *covers in @[@NO, @YES]) {
+        v.coversCutout = covers.boolValue;
+        v.cutoutBand = 39;
+        for (NSNumber *height in @[@160, @60, @180]) {
+            v.frame = CGRectMake(0, 0, 320, height.doubleValue);
+            [v layoutContentForSize:v.bounds.size];
+            UILabel *current = [v valueForKeyPath:@"row2.baseLabel"];
+            UIView *currentRow = [v valueForKey:@"row2"];
+            CGFloat top = covers.boolValue ? 39 : 0;
+            NSUInteger count = 0;
+            for (UILabel *label in [v valueForKey:@"contextLabels"]) {
+                if (label.hidden) continue;
+                count++;
+                check(CGRectGetMinY(label.frame) >= top && CGRectContainsRect(v.bounds, label.frame) &&
+                      !CGRectIntersectsRect(label.frame, currentRow.frame), "neighbor avoids cutout and active cue");
+                if ([label.text isEqual:@"上一句"]) check(CGRectGetMaxY(label.frame) <= CGRectGetMinY(currentRow.frame), "past above active");
+                if ([label.text isEqual:@"下一句"]) check(CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame), "future below active");
+            }
+            check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 3),
+                  "growing and shrinking the capsule changes only the number of neighbor rows");
+        }
+    }
+    v.state = IKStateNotif;
+    [v setNotifTitle:@"标题" message:@"正文"];
+    [v layoutContentForSize:v.bounds.size];
+    for (UILabel *label in [v valueForKey:@"contextLabels"]) check(label.hidden, "notification has no stale lyric rows");
+}
+
+int main(void) { @autoreleasepool {
+    verifyAdaptiveLyrics();
+    verifyDroplet();
+    // ---- 进度环遮罩的角度 ----
+    check(near(IKRingAngle(100,100,0,0), -M_PI_2, 1e-6), "ring starts at twelve o'clock");
+    check(near(IKRingAngle(100,100,0,0.25), 0, 1e-6), "quarter of a square is three o'clock");
+    check(near(IKRingAngle(100,100,0,0.5), M_PI_2, 1e-6), "half is six o'clock");
+    check(near(IKRingAngle(100,100,0,0.75), M_PI, 1e-6), "three quarters is nine o'clock");
+    check(near(IKRingAngle(100,100,0,0.999), 1.5*M_PI, 0.02) && near(IKRingAngle(100,100,0,1), 1.5*M_PI, 1e-6), "full ring");
+    CGFloat last = -10;
+    BOOL monotonic = YES;
+    for (int i = 0; i <= 200; i++) {
+        CGFloat a = IKRingAngle(378, 92, 35, i / 200.0);
+        if (a < last - 1e-6) monotonic = NO;
+        last = a;
+    }
+    check(monotonic, "ring angle grows clockwise along a capsule");
+
+    // ---- 单行歌词、覆盖模式 ----
+    IKIslandView *v = [[IKIslandView alloc] initWithFrame:CGRectMake(0,0,381,78)];
+    v.coversCutout = YES;
+    v.cutoutBand = 38;
+    v.cutoutWidth = 125;
+    v.lyricLines = 1;
+    v.state = IKStateLyric;
+    v.showsProgress = YES;
+    v.progress = 0.7;
+    [v setLyric:@"当前句" title:@"歌名" lineDuration:8 elapsed:4 playing:NO];
+    [v layoutIfNeeded];
+    UIView *row1 = [v valueForKey:@"row1"], *row2 = [v valueForKey:@"row2"];
+    UIView *track = [row1 valueForKey:@"track"], *track2 = [row2 valueForKey:@"track"];
+    UIView *ring = [v valueForKey:@"ring"], *outline = [v valueForKey:@"ringTrack"];
+    UIView *ringBox = [v valueForKey:@"ringBox"], *ringHolder = [v valueForKey:@"ringHolder"];
+    UIView *content = [v valueForKey:@"content"], *wedge = [v valueForKey:@"ringWedge"];
+    check([[row1 valueForKey:@"text"] isEqual:@"当前句"] && row2.hidden, "one lyric row");
+    check(v.showsLyricText && v.hiddenTextRows == 2, "diagnostics report a visible first lyric row and a hidden second row");
+    check(v.cover.bounds.size.width == 38, "single row cover");
+
+    CGFloat W = v.bounds.size.width;
+    v.lyricAlignment = 0;
+    [v layoutIfNeeded];
+    check(near(track.frame.origin.x, 0, 0.01), "left alignment starts at the row");
+    v.lyricAlignment = 2;
+    [v layoutIfNeeded];
+    check(near(CGRectGetMaxX(track.frame), row1.bounds.size.width, 0.01), "right alignment ends at the row");
+    v.lyricAlignment = 1;
+    [v layoutIfNeeded];
+    check(near(textCenter(row1, track), W / 2, 0.5), "center alignment uses the shell midline, not the text area");
+    check(CGRectGetMinX(row1.frame) > 40 && !near(CGRectGetMidX(row1.frame), W / 2, 5),
+          "fixture: the text area itself is off-center because of the cover");
+
+    // 自定义：左右偏移、到边停住、上下偏移不进开孔那条
+    v.lyricAlignment = 3;
+    v.lyricOffsetX = 40;
+    [v layoutIfNeeded];
+    check(near(textCenter(row1, track), W / 2 + 40, 0.5), "custom offset moves the text center");
+    v.lyricOffsetX = -200;
+    [v layoutIfNeeded];
+    check(near(track.frame.origin.x, 0, 0.01), "custom offset stops beside the cover");
+    v.lyricOffsetX = 300;
+    [v layoutIfNeeded];
+    check(near(CGRectGetMaxX(track.frame), row1.bounds.size.width, 0.01), "custom offset stops at the right edge");
+    v.lyricOffsetX = 0;
+    CGFloat baseY = CGRectGetMinY(row1.frame);
+    v.lyricOffsetY = 4;
+    [v layoutIfNeeded];
+    check(near(CGRectGetMinY(row1.frame), baseY + 4, 0.01), "custom offset moves the text down");
+    v.lyricOffsetY = 12;
+    [v layoutIfNeeded];
+    check(CGRectGetMaxY(row1.frame) <= v.bounds.size.height - 3 + 0.01, "text never leaves the shell bottom");
+    v.lyricOffsetY = -12;
+    [v layoutIfNeeded];
+    check(CGRectGetMinY(row1.frame) >= 38 + 1 - 0.01, "text never moves into the cutout band");
+    v.lyricOffsetY = 0;
+    v.lyricAlignment = 2;
+    v.lyricOffsetX = 80;
+    [v layoutIfNeeded];
+    check(near(CGRectGetMaxX(track.frame), row1.bounds.size.width, 0.01), "offsets only apply to the custom position");
+    v.lyricOffsetX = 0;
+
+    NSString *longLine = [@"长歌词" stringByPaddingToLength:90 withString:@"长歌词" startingAtIndex:0];
+    for (NSInteger choice = 0; choice <= 3; choice++) {
+        v.lyricAlignment = choice;
+        [v setLyric:longLine title:@"歌名" lineDuration:8 elapsed:0 playing:NO];
+        [v layoutIfNeeded];
+        check(track.bounds.size.width > row1.bounds.size.width && fabs(track.frame.origin.x)<0.01,
+              "overflowing lyrics start at the first character for every alignment");
+        [v setLyric:longLine title:@"歌名" lineDuration:8 elapsed:8 playing:NO];
+        check(fabs(CGRectGetMaxX(track.frame) - row1.bounds.size.width)<0.01, "last character visible at line end");
+    }
+
+    // ---- 进度环：用视图描边画，几何跟着胶囊 ----
+    CGRect expectRing = CGRectInset(v.bounds, 0.5, 0.5);
+    check(CGRectEqualToRect(ring.frame, expectRing) && CGRectEqualToRect(outline.frame, expectRing),
+          "ring hugs the shell edge");
+    check(near(ring.layer.cornerRadius, v.layer.cornerRadius - 0.5, 0.01) && near(v.layer.cornerRadius, 36, 0.01),
+          "ring corner follows the shell corner");
+    check(ringBox.alpha == 1 && ringHolder.alpha == 1 && ring.maskView == wedge && ((CAShapeLayer *)wedge.layer).path,
+          "progress ring visible and masked");
+    check(near(wedge.center.x, expectRing.size.width / 2, 0.01) && near(wedge.center.y, expectRing.size.height / 2, 0.01),
+          "wedge mask centered on the ring");
+    NSArray *subs = v.subviews;
+    check([subs indexOfObject:ringHolder] < [subs indexOfObject:content], "ring stays behind the cover and text");
+
+    // ---- 双行 ----
+    v.lyricAlignment = 1;
+    v.lyricLines = 2;
+    v.frame = CGRectMake(0,0,381,94);
+    [v setLyric:@"当前句" title:@"歌名" lineDuration:8 elapsed:4 playing:NO];
+    [v layoutIfNeeded];
+    check(!row2.hidden && [[row1 valueForKey:@"text"] isEqual:@"歌名"] && [[row2 valueForKey:@"text"] isEqual:@"当前句"], "title above lyric");
+    check(v.cover.bounds.size.width == 54 && CGRectGetMinX(row2.frame)>CGRectGetMaxX(v.cover.frame), "two row cover clears lyrics");
+    check(near(textCenter(row1, track), W / 2, 0.5) && near(textCenter(row2, track2), W / 2, 0.5),
+          "both rows center on the shell midline");
+
+    // ---- 形变：环在同一个动画块里跟着胶囊，内容逐帧排版 ----
+    [v beginFollowingShell];
+    v.showsProgress = NO;
+    v.showsProgress = YES;
+    check(ringBox.alpha == 1 && !ringBox.hidden && !ring.hidden, "ring stays visible while the shell resizes");
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.4 options:0 animations:^{
+        v.frame = CGRectMake(60, 0, 260, 40);
+        [v layoutIfNeeded];
+    } completion:nil];
+    check(hasAnimation(v.layer, @"bounds") && hasAnimation(v.layer, @"cornerRadius"), "fixture: shell animates in the block");
+    check(hasAnimation(ring.layer, @"bounds") && hasAnimation(outline.layer, @"bounds") &&
+          hasAnimation(ring.layer, @"cornerRadius") && hasAnimation(wedge.layer, @"position"),
+          "ring geometry animates in the same block as the shell");
+    CAAnimation *shellAnim = animationWithPrefix(v.layer, @"bounds"), *ringAnim = animationWithPrefix(ring.layer, @"bounds");
+    check(shellAnim && ringAnim && [shellAnim class] == [ringAnim class] && near(shellAnim.duration, ringAnim.duration, 1e-6) &&
+          near(shellAnim.beginTime, ringAnim.beginTime, 1e-3),
+          "ring uses the same spring timing as the shell");
+    if ([shellAnim isKindOfClass:[CASpringAnimation class]]) {
+        CASpringAnimation *a = (CASpringAnimation *)shellAnim, *b = (CASpringAnimation *)ringAnim;
+        check(a.stiffness == b.stiffness && a.damping == b.damping && a.mass == b.mass, "identical spring parameters");
+    }
+    check(CGRectEqualToRect(ring.frame, CGRectMake(0.5, 0.5, 259, 39)) && near(v.layer.cornerRadius, 20, 0.01),
+          "ring and corner target the new shell");
+    for (int i = 0; i <= 60; i++) {
+        CGFloat f = i/60.;
+        CGSize shell = CGSizeMake(119+262*f,31+63*f);
+        [v layoutContentForSize:shell];
+        check(CGRectEqualToRect(ring.frame, CGRectMake(0.5, 0.5, 259, 39)), "per-frame content layout leaves the ring to the animation");
+        check(v.cover.hidden || CGRectGetMaxX(v.cover.frame)<=(shell.width-v.cutoutWidth)/2-6, "cover clears cutout");
+        check(row2.hidden || CGRectGetMaxY(row2.frame)+5<=shell.height, "show only complete rows");
+    }
+    [v layoutContentForSize:CGSizeMake(198,51)];
+    check(v.cover.hidden && row1.hidden && row2.hidden, "reported screenshot size");
+    [v stopShellAnimations];
+    check(!hasAnimation(v.layer, @"bounds") && !hasAnimation(ring.layer, @"bounds") && !hasAnimation(wedge.layer, @"position"),
+          "stopping the shell also stops the ring");
+    [v endFollowingShell];
+    v.frame = CGRectMake(0, 0, 381, 94);
+    [v layoutIfNeeded];
+    check(!ring.hidden && ringBox.alpha == 1 && CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 0.5, 0.5)),
+          "ring back on the settled shell");
+
+    // ---- 进度环开关、内容淡出 ----
+    v.showsProgress = NO;
+    check(ringBox.alpha == 0, "progress off hides the ring");
+    v.showsProgress = YES;
+    v.contentAlpha = 0;
+    check(ringHolder.alpha == 0 && content.alpha == 0, "ring fades with the content");
+    v.contentAlpha = 1;
+    [v crossfadeContent];
+    check(content.alpha == 0 && v.contentAlpha == 0 && ringHolder.alpha == 1,
+          "crossfade hides the old content but keeps the ring for its own fade");
+    v.contentAlpha = 1;
+
+    v.state = IKStateMusicCompact;
+    [v layoutIfNeeded];
+    check(row1.hidden && row2.hidden && !v.cover.hidden, "compact only displays music decorations");
+    v.state = IKStateNotif;
+    v.lyricAlignment = 3;
+    v.lyricOffsetX = 60;
+    [v setNotifTitle:@"发送者" message:@"正文"];
+    [v layoutIfNeeded];
+    check([[row1 valueForKey:@"alignment"] integerValue]==0 && [[row2 valueForKey:@"alignment"] integerValue]==0 &&
+          near(track.frame.origin.x, 0, 0.01),
+          "notification text keeps its own alignment");
+
+    // ---- 悬挂歌词（覆盖模式）：方形封面、右边音柱、开孔下沿一行居中小字 ----
+    v.lyricAlignment = 0;
+    v.lyricOffsetX = 0;
+    v.lyricLines = 1;
+    v.frame = CGRectMake(0, 0, 262, 56.67);
+    v.state = IKStateLyricHang;
+    [v layoutIfNeeded];
+    check(!v.cover.squared && near(v.cover.layer.cornerRadius, 13.5, 0.01),
+          "hang keeps the round spinning disc while cover spinning is on");
+    v.hangSquareCover = YES;   // “封面转动”关掉时才是不转的方形专辑图
+    [v setLyric:@"Where am I without you" title:@"歌名" lineDuration:8 elapsed:2 playing:NO];
+    [v layoutIfNeeded];
+    UIView *bars = [v valueForKey:@"barsView"];
+    check(!v.cover.hidden && !bars.hidden && !row1.hidden && row2.hidden, "hang shows cover, bars and one row");
+    check(v.cover.squared && near(v.cover.layer.cornerRadius, round(27 * 0.22), 0.01) && v.cover.bounds.size.width == 27,
+          "hang uses a rounded-square artwork");
+    check(near(CGRectGetMidY(v.cover.frame), v.bounds.size.height / 2, 0.01) &&
+          near(CGRectGetMidY(bars.frame), v.bounds.size.height / 2, 0.01), "artwork and bars centered vertically");
+    check(near(CGRectGetMinY(row1.frame), 38 - 1, 0.01) && CGRectGetMaxY(row1.frame) <= v.bounds.size.height - 2,
+          "hang lyric sits on the cutout's lower edge");
+    check(CGRectGetMinX(row1.frame) >= CGRectGetMaxX(v.cover.frame) && CGRectGetMaxX(row1.frame) <= CGRectGetMinX(bars.frame),
+          "hang lyric stays between artwork and bars");
+    check([[row1 valueForKey:@"alignment"] integerValue] == 1 && near(textCenter(row1, track), v.bounds.size.width / 2, 0.5),
+          "hang lyric centers on the shell midline even with left alignment chosen");
+    check(((UILabel *)[row1 valueForKey:@"baseLabel"]).font.pointSize < 14, "hang lyric uses a small font");
+    v.lyricAlignment = 3;
+    v.lyricOffsetX = 10;
+    [v layoutIfNeeded];
+    check(near(textCenter(row1, track), v.bounds.size.width / 2 + 10, 0.5), "hang honors the custom offset");
+    v.lyricOffsetX = 120;
+    [v layoutIfNeeded];
+    check(near(CGRectGetMaxX(track.frame), row1.bounds.size.width, 0.01), "hang offset stops before the bars");
+    v.lyricAlignment = 0;
+    v.lyricOffsetX = 0;
+    [v layoutContentForSize:CGSizeMake(200, 45)];
+    check(row1.hidden, "hang text hidden while the shell is too short");
+    check(v.showsLyricText && v.hiddenTextRows == 3, "diagnostics distinguish loaded lyrics from text hidden by layout");
+    [v layoutIfNeeded];
+    v.state = IKStateMusicCompact;
+    v.frame = CGRectMake(0, 0, 260, 39.67);
+    [v layoutIfNeeded];
+    check(!v.cover.squared && near(v.cover.layer.cornerRadius, 13.5, 0.01), "compact goes back to the round disc");
+    v.hangSquareCover = NO;
+
+    // ---- 录屏 ----
+    UIView *dot = [v valueForKey:@"recordDot"];
+    UILabel *recLabel = [v valueForKey:@"recordLabel"];
+    check(dot.hidden && recLabel.hidden, "no record marks while not recording");
+    v.recording = YES;
+    [v layoutIfNeeded];
+    check(!dot.hidden && recLabel.hidden && CGRectGetMaxX(dot.frame) <= CGRectGetMinX(bars.frame) &&
+          near(CGRectGetMidY(dot.frame), CGRectGetMidY(bars.frame), 0.01), "recording dot beside the bars while music plays");
+    v.state = IKStateRecord;
+    v.recordElapsed = 83.4;
+    [v layoutIfNeeded];
+    check(!dot.hidden && !recLabel.hidden && v.cover.hidden && bars.hidden && row1.hidden, "record state shows dot and timer only");
+    check([recLabel.text isEqualToString:@"01:23"], "record timer text");
+    check(CGRectGetMaxX(dot.frame) <= (v.bounds.size.width - v.cutoutWidth) / 2 &&
+          CGRectGetMinX(recLabel.frame) >= (v.bounds.size.width + v.cutoutWidth) / 2, "record marks stay outside the cutout");
+    v.recordElapsed = 3725;
+    check([recLabel.text isEqualToString:@"1:02:05"], "record timer over an hour");
+    v.recording = NO;
+    v.state = IKStateMusicCompact;
+    [v layoutIfNeeded];
+    check(dot.hidden, "dot gone after recording stops");
+
+    // ---- 流光描边和呼吸背光 ----
+    UIView *host = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 200)];
+    [host addSubview:v];
+    UIView *glow = [v valueForKey:@"glowBorderView"], *glowMask = [v valueForKey:@"glowMask"], *spinner = [v valueForKey:@"glowSpinner"];
+    UIView *backlight = [v valueForKey:@"backlight"];
+    NSArray<UIView *> *casters = [v valueForKey:@"casters"];
+    v.frame = CGRectMake(85, 10, 260, 40);
+    v.alpha = 1;
+    v.contentAlpha = 1;
+    v.showsProgress = YES;
+    [v layoutIfNeeded];
+    check(glow.alpha == 0 && backlight.alpha == 0, "glow is off by default");
+    check(backlight.superview == host && [host.subviews indexOfObject:backlight] < [host.subviews indexOfObject:v] &&
+          CGRectEqualToRect(backlight.frame, v.frame), "backlight sits behind the island in its superview");
+    check(CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 0.5, 0.5)), "ring at the edge while the glow border is off");
+    v.glowColors = @[UIColor.redColor, UIColor.greenColor, UIColor.blueColor];
+    v.glowBorder = YES;
+    v.glowBacklight = YES;
+    [v layoutIfNeeded];
+    check(glow.alpha == 1 && backlight.alpha == 1 && glow.maskView == glowMask, "glow border and backlight show when enabled");
+    check(CGRectEqualToRect(glowMask.frame, v.bounds) && near(glowMask.layer.cornerRadius, v.layer.cornerRadius, 0.01) &&
+          glowMask.layer.borderWidth == 2.5, "glow mask is a border ring hugging the shell");
+    check(near(spinner.center.x, 130, 0.01) && near(spinner.center.y, 20, 0.01), "conic gradient is centered on the shell");
+    check(CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 3.5, 3.5)) && near(ring.layer.cornerRadius, v.layer.cornerRadius - 3.5, 0.01),
+          "progress ring moves inside the glow border");
+    CAGradientLayer *gradient = [v valueForKey:@"glowGradient"];
+    check(gradient.colors.count == 4 && CFEqual((__bridge CFTypeRef)gradient.colors.firstObject, (__bridge CFTypeRef)gradient.colors.lastObject),
+          "gradient closes on its first color");
+    BOOL inside = YES;
+    for (UIView *caster in casters) {
+        CGRect f = caster.frame;
+        if (CGRectGetMinX(f) < 12 - 0.01 || CGRectGetMaxX(f) > 260 - 12 + 0.01 || CGRectGetMaxY(f) > 40 - 4 + 0.01 || CGRectGetMinY(f) < 40 * 0.5) inside = NO;
+        if (caster.layer.shadowOpacity < 0.5 || !caster.layer.shadowColor) inside = NO;
+    }
+    check(casters.count == 3 && inside, "backlight casters hide behind the lower half of the shell and cast shadows");
+    check(v.backlightRadius == 32 && casters.firstObject.layer.shadowRadius == 24, "start with twice the previous breathing radius");
+    v.backlightRadius = 48;
+    [v layoutIfNeeded];
+    check(casters.firstObject.layer.shadowRadius == 36 && near(CGRectGetMinX(casters.firstObject.frame), 6, 0.01),
+          "larger backlight widens the source and spreads the light farther");
+    [v beginFollowingShell];
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{
+        v.frame = CGRectMake(35, 10, 360, 95);
+        [v layoutIfNeeded];
+    } completion:nil];
+    check(hasAnimation(backlight.layer, @"bounds") && hasAnimation(glowMask.layer, @"bounds") && hasAnimation(glowMask.layer, @"cornerRadius") &&
+          hasAnimation(spinner.layer, @"position") && hasAnimation(casters[0].layer, @"bounds"),
+          "glow border, mask, gradient and backlight animate in the same block as the shell");
+    check(CGRectEqualToRect(backlight.frame, v.frame), "backlight targets the new shell frame");
+    [v stopAnimations];
+    check(!hasAnimation(backlight.layer, @"bounds") && !hasAnimation(glowMask.layer, @"bounds") && !hasAnimation(spinner.layer, @"position"),
+          "stopping the shell also stops the glow geometry");
+    v.contentAlpha = 0;
+    check(glow.alpha == 0 && backlight.alpha == 0, "glow fades with the content");
+    v.contentAlpha = 1;
+    v.alpha = 0;
+    check(backlight.alpha == 0, "backlight hides with the island");
+    v.alpha = 1;
+    v.glowBorder = NO;
+    v.glowBacklight = NO;
+    [v layoutIfNeeded];
+    check(glow.alpha == 0 && backlight.alpha == 0 && CGRectEqualToRect(ring.frame, CGRectInset(v.bounds, 0.5, 0.5)), "turning glow off restores the ring");
+
+    // ---- 通知入场只有一遍，开始前不可见 ----
+    UIView *iconView = [v valueForKey:@"iconView"];
+    v.state = IKStateNotif;
+    [v layoutIfNeeded];
+    [v playNotifEntranceAfter:0.12];
+    CAAnimation *pop = [iconView.layer animationForKey:@"notificationEntrance"], *fade = [iconView.layer animationForKey:@"notificationEntranceFade"];
+    check([pop isKindOfClass:CASpringAnimation.class] && [pop.fillMode isEqual:kCAFillModeBackwards] && [fade.fillMode isEqual:kCAFillModeBackwards],
+          "notification icon springs in and stays invisible until its start");
+    check([((CABasicAnimation *)pop).fromValue doubleValue] < 0.6 && [((CABasicAnimation *)fade).fromValue doubleValue] == 0,
+          "icon starts small and transparent");
+    check([row1.layer animationForKey:@"notificationEntrance"] && [row2.layer animationForKey:@"notificationEntranceFade"] &&
+          [row2.layer animationForKey:@"notificationEntrance"].beginTime > [row1.layer animationForKey:@"notificationEntrance"].beginTime,
+          "notification text slides in staggered");
+    // ---- 贴合原生岛（0.6.9）：原生岛 177.67 × 36.67，胶囊四周各外扩 4.5，开孔上沿在 4.5、下沿在 41.17 ----
+    CGFloat fitW = 177.67 + 9, fitBand = 4.5 + 36.67, fitSide = (fitW - 126) / 2;
+    IKIslandView *f = [[IKIslandView alloc] initWithFrame:CGRectMake(0, 0, fitW, 36.67 + 9)];
+    f.coversCutout = YES;
+    f.cutoutWidth = 126;
+    f.fitInset = 4.5;
+    f.cutoutBand = fitBand;
+    f.state = IKStateMusicCompact;
+    [f layoutIfNeeded];
+    UIView *fBars = [f valueForKey:@"barsView"], *fRing = [f valueForKey:@"ringHolder"], *fRow = [f valueForKey:@"row1"], *fDot = [f valueForKey:@"recordDot"];
+    check(!f.cover.hidden && !fBars.hidden, "fitted compact still shows cover and bars in the narrow sides");
+    check(CGRectGetMinX(f.cover.frame) >= 3 && CGRectGetMaxX(f.cover.frame) <= fitSide - 3 &&
+          CGRectGetMinX(fBars.frame) >= fitW - fitSide + 3 && CGRectGetMaxX(fBars.frame) <= fitW - 3,
+          "fitted cover and bars stay out of the cutout and off the rim");
+    check(near(CGRectGetMidY(f.cover.frame), (36.67 + 9) / 2, 0.01) && near(CGRectGetMidY(fBars.frame), (36.67 + 9) / 2, 0.01) &&
+          near(f.layer.cornerRadius, (36.67 + 9) / 2, 0.01), "fitted compact is a pill centred on the native row");
+    check(!fRing.hidden, "fitted keeps the progress ring while the glow border is off");
+    f.glowBorder = YES;
+    [f setNeedsLayout];
+    [f layoutIfNeeded];
+    check(fRing.hidden, "fitted with the glow border hides the progress ring that would sit on the native outline");
+    f.glowBorder = NO;
+    f.frame = CGRectMake(0, 0, fitW, fitBand + 22);
+    f.state = IKStateLyricHang;
+    f.lyricLines = 1;
+    [f setLyric:@"贴合时的一行歌词" title:@"歌名" lineDuration:8 elapsed:1 playing:NO];
+    [f layoutIfNeeded];
+    check(!fRow.hidden && CGRectGetMinY(fRow.frame) >= fitBand + 2.9 && CGRectGetMaxY(fRow.frame) <= f.bounds.size.height - 2 &&
+          near(CGRectGetMidX(fRow.frame), fitW / 2, 0.01), "fitted hang puts the lyric below the native outline, centred");
+    check(near(CGRectGetMidY(f.cover.frame), (4.5 + fitBand) / 2, 0.01) && CGRectGetMaxY(f.cover.frame) <= fitBand - 3 &&
+          near(f.layer.cornerRadius, (fitBand + 4.5) / 2, 0.01), "fitted hang keeps cover on the native row and corners concentric with it");
+    f.recording = YES;
+    [f layoutIfNeeded];
+    check(fBars.hidden && !fDot.hidden && near(CGRectGetMidX(fDot.frame), CGRectGetMidX(fBars.frame), 0.01) &&
+          [f recordDotHit:CGPointMake(CGRectGetMidX(fDot.frame) + 10, CGRectGetMidY(fDot.frame))] && ![f recordDotHit:CGPointMake(14, 60)],
+          "fitted while recording: the red dot replaces the bars and can be hit");
+    f.recording = NO;
+    check(![f recordDotHit:CGPointMake(CGRectGetMidX(fDot.frame), CGRectGetMidY(fDot.frame))], "no dot target when not recording");
+    f.frame = CGRectMake(0, 0, 154, fitBand + 22);
+    [f layoutIfNeeded];
+    check(!fRow.hidden && CGRectGetMaxY(fRow.frame) <= f.bounds.size.height - 2,
+          "a narrow fitted island still has room for the complete lyric below the cutout");
+    CGRect calibratedCutout = CGRectMake(55, 2, 126, 35);
+    CGRect nativePill = CGRectMake(16, 13, 177.67, 38);
+    CGRect shell = CGRectInset(nativePill, -4.5, -4.5);
+    CGFloat bottom = IKHangCutoutBottom(calibratedCutout, nativePill);
+    f.cutoutBand = bottom - CGRectGetMinY(shell);
+    shell.size.height = f.cutoutBand + 22;
+    f.frame = shell;
+    [f layoutIfNeeded];
+    check(bottom == CGRectGetMaxY(nativePill) && !fRow.hidden &&
+          CGRectGetMinY(shell) + CGRectGetMinY(fRow.frame) >= CGRectGetMaxY(nativePill) + 2.9,
+          "fitted lyric clears the real native outline even when its bottom is below the calibrated cutout");
+    NSDictionary *geometry = [f playbackGeometryForLyricRow:1];
+    check([geometry[@"fitted"] isEqual:@YES] && [geometry[@"capsule"] count] == 4 && [geometry[@"row"] count] == 4 &&
+          [geometry[@"textWidth"] doubleValue] > 0, "layout report contains fitted capsule, row and measured text width");
+    f.fitInset = 0;
+    f.cutoutBand = 38.17;
+    f.state = IKStateMusicCompact;
+    f.frame = CGRectMake(0, 0, 260, 39.67);
+    [f layoutIfNeeded];
+    check(near(f.cover.frame.origin.x, 5, 0.01) && f.cover.bounds.size.width == 27 && !fRing.hidden && !fBars.hidden &&
+          near(f.layer.cornerRadius, 39.67 / 2, 0.01), "turning fit off restores the regular compact layout");
+    // ---- 逐字填色（0.7.1）：两个字，第一个唱 0–1 秒，第二个唱 2–3.5 秒，中间停住 ----
+    IKIslandView *k = [[IKIslandView alloc] initWithFrame:CGRectMake(0, 0, 381, 78)];
+    k.coversCutout = YES;
+    k.cutoutBand = 38;
+    k.cutoutWidth = 125;
+    k.lyricLines = 1;
+    k.state = IKStateLyric;
+    k.lyricEffect = 1;
+    NSArray *words = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1}, @{@"start":@2, @"end":@3.5, @"location":@1, @"length":@1}];
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:1.5 playing:NO];
+    [k layoutIfNeeded];
+    UIView *kRow = [k valueForKey:@"row1"];
+    CALayer *kMask = [kRow valueForKey:@"fillMask"];
+    check(kMask && near(kMask.transform.m11, 0.5, 0.06), "paused between two words: the first character is filled, the second is not");
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:0 playing:YES];
+    [k layoutIfNeeded];
+    CAKeyframeAnimation *fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill && CAFrameRateRangeIsEqualToRange(fill.preferredFrameRateRange, CAFrameRateRangeDefault),
+          "continuous karaoke fill keeps the system frame rate");
+    check([fill isKindOfClass:CAKeyframeAnimation.class] && fill.values.count == 4 && near(fill.duration, 3.5, 0.01) &&
+          near([fill.keyTimes[1] doubleValue], 1 / 3.5, 0.01) && near([fill.keyTimes[2] doubleValue], 2 / 3.5, 0.01) &&
+          near([fill.values[1] doubleValue], 0.5, 0.06) && near([fill.values[2] doubleValue], 0.5, 0.06) && [fill.values[3] doubleValue] == 1,
+          "playing: the fill follows each character's time and holds between them");
+    [kMask removeAnimationForKey:@"ik.fill"];
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:0.05 playing:YES];
+    check([kMask animationForKey:@"ik.fill"] && [[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"word"],
+          "the next sample restores a lost fill animation at the word clock");
+    [k setLyric:@"上句" title:@"歌名" words:words lineDuration:3.5 elapsed:2.75 playing:YES];
+    [k layoutIfNeeded];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill.values.count == 2 && near([fill.values[0] doubleValue], 0.75, 0.06) && near(fill.duration, 0.75, 0.01), "resuming inside the second character continues from there");
+    NSArray *overlap = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1},
+                         @{@"start":@1, @"end":@3.5, @"location":@1, @"length":@1}];
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.5 playing:NO];
+    check(near(kMask.transform.m11, 0.60, 0.04), "at 2.5 seconds the overlapping word is only 20 percent filled");
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.5 playing:YES];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(near(fill.duration, 0.5, 0.01) && near([fill.values.lastObject doubleValue], 0.70, 0.04),
+          "the animation stops at the next line without accelerating the outgoing word");
+    [k invalidateLyricProgress];
+    [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.6 playing:YES];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill && near(fill.duration, 0.4, 0.02), "a 0.1 second manual adjustment rephases the active animation");
+    [k setLyric:@"上句" title:@"歌名" lineDuration:3.5 elapsed:0 playing:YES];
+    [k layoutIfNeeded];
+    fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
+    check(fill.values.count == 2 && [fill.values[0] doubleValue] <= 0.001 && [fill.values[1] doubleValue] == 1 && near(fill.duration, 3.5, 0.01),
+          "without character times the fill is one straight line");
+    check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"line"], "identify line-timed fill");
+    [k setLyric:@"上句" title:@"歌名" lineDuration:0 elapsed:0 playing:YES];
+    check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"currentOnly"] &&
+          ![kMask animationForKey:@"ik.fill"], "untimed current text has no fabricated word progress");
+    // ---- 横屏时飞过屏幕的消息（0.7.11）----
+    UIView *portraitContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
+    IKFlyByStage *stage = [IKFlyByStage new];
+    [portraitContainer addSubview:stage];
+    [stage layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(near(stage.bounds.size.width, 932, 0.01) && near(stage.bounds.size.height, 430, 0.01) && near(stage.center.x, 215, 0.01) &&
+          near(stage.center.y, 466, 0.01) && near(atan2(stage.transform.b, stage.transform.a), M_PI_2, 1e-6),
+          "a container that stayed portrait gets a stage rotated to landscape");
+    [stage layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeLeft];
+    check(near(atan2(stage.transform.b, stage.transform.a), -M_PI_2, 1e-6), "landscape left rotates the other way");
+    UIView *landscapeContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 932, 430)];
+    IKFlyByStage *flat = [IKFlyByStage new];
+    [landscapeContainer addSubview:flat];
+    [flat layoutInContainer:landscapeContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(CGAffineTransformIsIdentity(flat.transform) && near(flat.bounds.size.width, 932, 0.01), "a container that already rotated is used as is");
+    IKFlyByItem *(^banner)(BOOL) = ^IKFlyByItem *(BOOL wait) {
+        return [flat flyIcon:nil round:NO title:@"Sender" message:@"Message" titleColor:nil messageColor:nil
+                    duration:7 awaitingPortrait:wait];
+    };
+    IKFlyByItem *held = banner(YES);
+    IKFlyByItem *ready = banner(NO);
+    check(held.pending && !ready.pending && ready.superview == flat, "a ready newcomer uses a free lane beside a waiting portrait");
+    IKFlyByItem *earlyPortrait = banner(YES);
+    [flat updateIcon:[UIImage systemImageNamed:@"person.fill"] round:YES forItem:earlyPortrait];
+    check(held.pending && !earlyPortrait.pending && earlyPortrait.superview == flat,
+          "a later queued portrait can take off when its own image arrives");
+    IKFlyByItem *thirdReady = banner(NO);
+    IKFlyByItem *fourthReady = banner(NO);
+    check(!thirdReady.pending && fourthReady.pending, "an eligible item still observes lane spacing");
+    [ready setValue:@0 forKey:@"clearsLaneAt"];
+    [flat pumpAt:CACurrentMediaTime()];
+    check(held.pending && !fourthReady.pending && fourthReady.lane == ready.lane, "a released lane selects the oldest eligible item");
+    CFTimeInterval due = [[held valueForKey:@"portraitDeadline"] doubleValue];
+    [thirdReady setValue:@(due) forKey:@"clearsLaneAt"];
+    [flat pumpAt:due];
+    check(!held.pending && held.lane == thirdReady.lane, "the original waiting portrait becomes eligible at its own deadline");
+    [flat removeAllItems];
+    IKFlyByItem *oldestPortrait = banner(YES);
+    for (int i = 0; i < 6; i++) banner(YES);
+    check(!oldestPortrait.pending && oldestPortrait.superview == flat && flat.droppedCount == 0 &&
+          [[flat valueForKey:@"waiting"] count] == 6, "use a spare lane before evicting a waiting portrait at capacity");
+    [flat removeAllItems];
+    for (int i = 0; i < 3; i++) banner(NO);
+    CFTimeInterval laneOpens = CACurrentMediaTime() + 0.2;
+    for (IKFlyByItem *item in [flat valueForKey:@"items"]) [item setValue:@(laneOpens) forKey:@"clearsLaneAt"];
+    IKFlyByItem *head = banner(YES);
+    IKFlyByItem *following = banner(NO);
+    check(head.pending && following.pending && near([[flat valueForKey:@"scheduledPumpTime"] doubleValue], laneOpens, 0.01),
+          "an eligible arrival moves the wake-up to the earliest lane opening");
+    [flat pumpAt:laneOpens];
+    check(head.pending && !following.pending, "the earlier wake-up serves the ready banner");
+    [flat removeAllItems];
+    CAGradientLayer *edge = (CAGradientLayer *)stage.layer.mask;
+    check(!stage.userInteractionEnabled && [edge isKindOfClass:CAGradientLayer.class] && edge.locations.count == 4 &&
+          near(edge.frame.size.width, 932, 0.01) && near(edge.startPoint.y, edge.endPoint.y, 1e-6),
+          "the stage ignores touches and fades towards both sides");
+    IKFlyByItem *first = [stage flyIcon:nil round:YES title:@"小明" message:@"今晚一起吃饭吗？" titleColor:nil messageColor:nil duration:7];
+    CABasicAnimation *flying = (CABasicAnimation *)[first.layer animationForKey:@"ik.fly"];
+    // 最宽的那种横幅 7 秒飞过整个屏幕，所有横幅都用这个速度
+    CGFloat fw = first.bounds.size.width, widest = MIN(932 * 0.62, 460), speed = (932 + widest) / 7;
+    check(first.superview == stage && first.lane == 0 && first.isLive && !first.pending && near(first.bounds.size.height, 38, 0.01) &&
+          fw > 80 && fw < widest && !first.userInteractionEnabled, "one message is a short pill in the first lane");
+    check([flying isKindOfClass:CABasicAnimation.class] && near([flying.fromValue doubleValue], 932 + fw / 2, 0.01) &&
+          near([flying.toValue doubleValue], -fw / 2, 0.01) && near(first.center.x, -fw / 2, 0.01),
+          "it flies from beyond the right edge to beyond the left edge");
+    NSString *longText = [@"" stringByPaddingToLength:200 withString:@"很长的一条消息" startingAtIndex:0];
+    IKFlyByItem *second = [stage flyIcon:nil round:NO title:@"小红" message:[longText stringByAppendingString:@"\n第二行"] titleColor:nil messageColor:nil duration:7];
+    CABasicAnimation *flyingWide = (CABasicAnimation *)[second.layer animationForKey:@"ik.fly"];
+    check(second.lane == 1 && near(second.center.y - first.center.y, 46, 0.01) && near(second.bounds.size.width, widest, 0.5),
+          "a message arriving while the first is still entering takes the next lane, and long text is capped");
+    check(near((932 + fw) / flying.duration, speed, 0.01) && near((932 + second.bounds.size.width) / flyingWide.duration, speed, 0.01) &&
+          flying.duration < flyingWide.duration && near(flyingWide.duration, 7, 0.01),
+          "every banner moves at the same speed, so a wide one cannot catch a narrow one ahead of it");
+    UIView *firstIcon = [first valueForKey:@"iconView"], *secondIcon = [second valueForKey:@"iconView"];
+    UILabel *secondMessage = [second valueForKey:@"messageLabel"];
+    check(near(firstIcon.layer.cornerRadius, 14, 0.01) && near(secondIcon.layer.cornerRadius, 7, 0.01), "sender avatars are round, app icons are rounded squares");
+    check(CGRectGetMaxX(secondMessage.frame) <= second.bounds.size.width - 13.9 && ![secondMessage.text containsString:@"\n"],
+          "long text stays inside the pill on one line");
+    [second setIcon:[UIImage new] round:YES];
+    check(near(secondIcon.layer.cornerRadius, 14, 0.01), "a late avatar replaces the icon in flight");
+    // 三行都占着：第四条排队，不挤进别人的行；排队的最多 6 条，再多就丢掉排得最久的
+    IKFlyByItem *third = [stage flyIcon:nil round:NO title:@"三" message:@"第三条" titleColor:nil messageColor:nil duration:7];
+    IKFlyByItem *fourth = [stage flyIcon:nil round:NO title:@"四" message:@"第四条" titleColor:nil messageColor:nil duration:7];
+    check(third.lane == 2 && fourth.pending && fourth.lane == -1 && !fourth.superview && fourth.isLive && ![fourth.layer animationForKey:@"ik.fly"],
+          "with all three lanes busy the next banner waits instead of overlapping one");
+    [fourth setIcon:[UIImage new] round:YES];
+    check(near(((UIView *)[fourth valueForKey:@"iconView"]).layer.cornerRadius, 14, 0.01), "a waiting banner still takes a late avatar");
+    NSMutableArray<IKFlyByItem *> *queued = [NSMutableArray array];
+    for (int i = 0; i < 6; i++)
+        [queued addObject:[stage flyIcon:nil round:NO title:@"排队" message:[NSString stringWithFormat:@"第 %d 条", i + 5] titleColor:nil messageColor:nil duration:3]];
+    NSArray *waiting = [stage valueForKey:@"waiting"];
+    check(waiting.count == 6 && !fourth.isLive && stage.droppedCount == 1 && waiting.firstObject == queued[0] && queued[5].pending,
+          "the queue is bounded: the one that waited longest is dropped");
+    [stage pumpAt:CACurrentMediaTime() + 60];
+    waiting = [stage valueForKey:@"waiting"];
+    CABasicAnimation *flyingQueued = (CABasicAnimation *)[queued[0].layer animationForKey:@"ik.fly"];
+    check(waiting.count == 3 && queued[0].lane == 0 && queued[1].lane == 1 && queued[2].lane == 2 && !queued[0].pending && queued[3].pending &&
+          queued[0].superview == stage, "when lanes free up the waiting banners take off in order, one per lane");
+    check(near((932 + queued[0].bounds.size.width) / flyingQueued.duration, speed, 0.01),
+          "banners that waited keep the shared speed even if the requested duration changed meanwhile");
+    [stage removeAllItems];
+    check(stage.subviews.count == 0 && !first.superview && ![first.layer animationForKey:@"ik.fly"] && !queued[5].isLive &&
+          [[stage valueForKey:@"waiting"] count] == 0, "removing clears flying and waiting banners");
+
+    // ---- 审查 #289：清空后旧的定时任务作废；新来的先让排队的占空行；排队的起飞、每条的结束都有回调 ----
+    NSMutableArray<IKFlyByItem *> *endedItems = [NSMutableArray array], *launchedFromQueue = [NSMutableArray array];
+    stage.itemEnded = ^(IKFlyByItem *item) { [endedItems addObject:item]; };
+    stage.queuedItemLaunched = ^(IKFlyByItem *item) { [launchedFromQueue addObject:item]; };
+    NSMutableArray<IKFlyByItem *> *batchOne = [NSMutableArray array];
+    for (int i = 0; i < 5; i++)
+        [batchOne addObject:[stage flyIcon:nil round:NO title:@"批次一" message:longText titleColor:nil messageColor:nil duration:12]];
+    check(batchOne[3].pending && batchOne[4].pending && [[stage valueForKey:@"scheduledPumpTime"] doubleValue],
+          "two banners wait and a wake-up is scheduled for them");
+    NSUInteger generation = [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue];
+    [stage removeAllItems];
+    check(![[stage valueForKey:@"scheduledPumpTime"] doubleValue] && [[stage valueForKey:@"pumpGeneration"] unsignedIntegerValue] == generation + 1 &&
+          endedItems.count == 5, "clearing cancels the stale wake-up and reports each banner as ended once");
+    [endedItems removeAllObjects];
+    NSMutableArray<IKFlyByItem *> *batchTwo = [NSMutableArray array];
+    for (int i = 0; i < 5; i++)
+        [batchTwo addObject:[stage flyIcon:nil round:NO title:@"批次二" message:@"短" titleColor:nil messageColor:nil duration:5]];
+    check(batchTwo[3].pending && [[stage valueForKey:@"scheduledPumpTime"] doubleValue] && launchedFromQueue.count == 0,
+          "the new batch gets its own wake-up instead of waiting behind the cancelled one");
+    // 三行都已经空出来了（把在飞的三条标成尾巴早已进场），这时又来一条
+    for (int i = 0; i < 3; i++) [batchTwo[i] setValue:@0 forKey:@"clearsLaneAt"];
+    IKFlyByItem *newcomer = [stage flyIcon:nil round:NO title:@"新来的" message:@"短" titleColor:nil messageColor:nil duration:5];
+    check(!batchTwo[3].pending && batchTwo[3].lane == 0 && !batchTwo[4].pending && batchTwo[4].lane == 1 && !newcomer.pending && newcomer.lane == 2,
+          "banners already waiting take the free lanes first and the newcomer takes what is left");
+    check(launchedFromQueue.count == 2 && launchedFromQueue[0] == batchTwo[3] && launchedFromQueue[1] == batchTwo[4],
+          "only banners that had waited report a take-off from the queue");
+    NSMutableArray<IKFlyByItem *> *overflow = [NSMutableArray array];
+    for (int i = 0; i < 7; i++)
+        [overflow addObject:[stage flyIcon:nil round:NO title:@"溢出" message:@"短" titleColor:nil messageColor:nil duration:5]];
+    check(endedItems.count == 1 && endedItems[0] == overflow[0] && !overflow[0].isLive && overflow[6].pending,
+          "a banner dropped from a full queue is reported as ended");
+    [stage removeAllItems];
+    check(endedItems.count == 1 + 6 + 6, "clearing reports the six flying and six waiting banners");
+    stage.itemEnded = nil;
+    stage.queuedItemLaunched = nil;
+
+    // ---- 审查 #292：不改状态、不手动发事件，让定时任务真的到期 ----
+    IKFlyByStage *live = [IKFlyByStage new];
+    [portraitContainer addSubview:live];
+    [live layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    __block NSUInteger endedCount = 0, queueLaunches = 0;
+    live.itemEnded = ^(IKFlyByItem *item) { endedCount++; };
+    live.queuedItemLaunched = ^(IKFlyByItem *item) { queueLaunches++; };
+    // 第一批用最快的速度（约 0.7 秒后有空行），三条在飞、一条排队，随即清空；它留下的定时任务还在路上
+    for (int i = 0; i < 4; i++) [live flyIcon:nil round:NO title:@"第一批" message:longText titleColor:nil messageColor:nil duration:2];
+    [live removeAllItems];
+    check(endedCount == 4, "clearing reports the first batch as ended");
+    // 第二批很慢（空行要等 4 秒多）：第一批的任务到期时这里没有空行，也不该被它动到
+    NSMutableArray<IKFlyByItem *> *slow = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [slow addObject:[live flyIcon:nil round:NO title:@"第二批" message:longText titleColor:nil messageColor:nil duration:12]];
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.2, false);
+    check([[live valueForKey:@"stalePumpsIgnored"] unsignedIntegerValue] == 1 && slow[3].pending && queueLaunches == 0 &&
+          [[live valueForKey:@"scheduledPumpTime"] doubleValue], "the cancelled wake-up comes due and exits without touching the new batch");
+    [live removeAllItems];
+    endedCount = 0;
+    // 一条短横幅自己飞完：从舞台上拿掉，只报一次结束
+    IKFlyByItem *quick = [live flyIcon:nil round:NO title:@"快" message:@"短" titleColor:nil messageColor:nil duration:2];
+    CABasicAnimation *quickFly = (CABasicAnimation *)[quick.layer animationForKey:@"ik.fly"];
+    check(quickFly.beginTime > 0 && fabs([quick.layer convertTime:CACurrentMediaTime() fromLayer:nil] - quickFly.beginTime) < 0.1,
+          "the flight is anchored to the same instant the lane timing uses");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, quickFly.duration + 0.6, false);
+    check(endedCount == 1 && !quick.superview && !quick.isLive && [[live valueForKey:@"items"] count] == 0,
+          "a banner that flies to the end is removed and reported as ended exactly once");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.3, false);
+    check(endedCount == 1, "no second end event follows");
+    // 排队的那条等到空行后自己起飞（等的是真的定时任务）
+    NSMutableArray<IKFlyByItem *> *timed = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [timed addObject:[live flyIcon:nil round:NO title:@"到点" message:longText titleColor:nil messageColor:nil duration:2]];
+    check(timed[3].pending && queueLaunches == 0, "the fourth waits for a lane");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.1, false);
+    // 这个舞台不在窗口里，跑过一轮事件循环后图层上的动画对象就取不到了；起飞的时刻从放行时刻反推
+    // （放行时刻 = 起飞时刻 + 自己的宽度加间隔 ÷ 速度）
+    CGFloat timedSpeed = [[live valueForKey:@"speed"] doubleValue];
+    CFTimeInterval tookOffAt = [[timed[3] valueForKey:@"clearsLaneAt"] doubleValue] - (timed[3].bounds.size.width + 36) / timedSpeed;
+    check(queueLaunches == 1 && !timed[3].pending && timed[3].lane == 0 && timed[3].superview == live &&
+          [[live valueForKey:@"waiting"] count] == 0 && ![[live valueForKey:@"scheduledPumpTime"] doubleValue],
+          "when its lane frees up the waiting banner takes off on its own");
+    // 它起飞的时刻不早于前一条的尾巴进场并留出间隔的时刻，也不是提前算好的将来时刻
+    check(tookOffAt >= [[timed[0] valueForKey:@"clearsLaneAt"] doubleValue] - 0.001 && tookOffAt <= CACurrentMediaTime(),
+          "it does not start before the banner ahead has cleared the lane");
+    // 第二批留下的那个定时任务（按 4 秒多算的）也在这期间到期了：同样只是退出
+    check([[live valueForKey:@"stalePumpsIgnored"] unsignedIntegerValue] == 2, "the second cancelled wake-up also just exits");
+    [live removeAllItems];
+    // 一批里起飞的几条：动画的起点就是算放行时间用的那个时刻；回调等整批都起飞了才来
+    NSMutableArray<IKFlyByItem *> *batch = [NSMutableArray array];
+    for (int i = 0; i < 6; i++) [batch addObject:[live flyIcon:nil round:NO title:@"一批" message:longText titleColor:nil messageColor:nil duration:7]];
+    __block NSUInteger airborneAtFirstCallback = NSNotFound;
+    live.queuedItemLaunched = ^(IKFlyByItem *item) {
+        if (airborneAtFirstCallback == NSNotFound) airborneAtFirstCallback = !batch[3].pending + !batch[4].pending + !batch[5].pending;
+    };
+    CFTimeInterval pumpTime = CACurrentMediaTime() + 30;
+    CGFloat batchSpeed = [[live valueForKey:@"speed"] doubleValue];
+    [live pumpAt:pumpTime];
+    BOOL anchored = YES;
+    for (int i = 3; i < 6; i++) {
+        CABasicAnimation *batchFly = (CABasicAnimation *)[batch[i].layer animationForKey:@"ik.fly"];
+        CFTimeInterval clears = [[batch[i] valueForKey:@"clearsLaneAt"] doubleValue];
+        anchored = anchored && batchFly && fabs(batchFly.beginTime - [batch[i].layer convertTime:pumpTime fromLayer:nil]) < 1e-6 &&
+                   fabs(clears - pumpTime - (batch[i].bounds.size.width + 36) / batchSpeed) < 1e-6;
+    }
+    check(anchored && batch[3].lane == 0 && batch[4].lane == 1 && batch[5].lane == 2,
+          "every banner of a batch starts its flight at the instant its lane timing is counted from");
+    check(airborneAtFirstCallback == 3, "take-off callbacks run after the whole batch is airborne, not between take-offs");
+    [live removeAllItems];
+
+    // ---- 审查 #300：清理按动画起点算；飞完的横幅不再算在场；新来的那条先起飞、再回调 ----
+    NSMutableArray<IKFlyByItem *> *endedLate = [NSMutableArray array];
+    live.itemEnded = ^(IKFlyByItem *item) { [endedLate addObject:item]; };
+    live.queuedItemLaunched = nil;
+    // 三条在飞、一条排队；把三行标成已经空出来，再用 1 秒前的时刻让排队的起飞：
+    // 相当于取了时刻之后主线程被拖了 1 秒才提交动画
+    NSMutableArray<IKFlyByItem *> *late = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [late addObject:[live flyIcon:nil round:NO title:@"迟" message:longText titleColor:nil messageColor:nil duration:2]];
+    for (int i = 0; i < 3; i++) [late[i] setValue:@0 forKey:@"clearsLaneAt"];
+    CFTimeInterval stamped = CACurrentMediaTime() - 1.0;
+    [live pumpAt:stamped];
+    NSTimeInterval lateDuration = ((CABasicAnimation *)[late[3].layer animationForKey:@"ik.fly"]).duration;
+    check(!late[3].pending && near(lateDuration, 2, 0.01) && near([[late[3] valueForKey:@"endsAt"] doubleValue], stamped + lateDuration, 1e-6) &&
+          late[3].isLive, "a banner committed late still ends when its flight ends, counted from the stamped instant");
+    // 它的飞行在 1 秒后结束、1.2 秒后清理；另外三条是现在起飞的，要到 2.2 秒后。等 1.6 秒：只有它结束了
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.6, false);
+    check(endedLate.count == 1 && endedLate.firstObject == late[3] && !late[3].superview && late[0].superview == live,
+          "it is cleaned up at the end of its own flight, not a whole flight after the late commit");
+    [live removeAllItems];
+    [endedLate removeAllObjects];
+    // 时刻取得比整个飞行时间还早：横幅挂上舞台时就已经算飞完了，不再算在场，随后马上被清理
+    NSMutableArray<IKFlyByItem *> *over = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [over addObject:[live flyIcon:nil round:NO title:@"过" message:longText titleColor:nil messageColor:nil duration:2]];
+    for (int i = 0; i < 3; i++) [over[i] setValue:@0 forKey:@"clearsLaneAt"];
+    [live pumpAt:CACurrentMediaTime() - 5];
+    check(over[3].superview == live && !over[3].isLive && over[0].isLive,
+          "a banner whose flight time is over no longer counts as on stage, even before it is cleaned up");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+    check(endedLate.count == 1 && endedLate.firstObject == over[3] && !over[3].superview, "and it is cleaned up right away, reported once");
+    [live removeAllItems];
+    [endedLate removeAllObjects];
+    // 新消息到的时候有两条在排队、三行都空着：两条排队的和新来的都起飞之后，才轮到排队那两条的回调
+    NSMutableArray<IKFlyByItem *> *ahead = [NSMutableArray array];
+    for (int i = 0; i < 5; i++) [ahead addObject:[live flyIcon:nil round:NO title:@"先" message:@"短" titleColor:nil messageColor:nil duration:7]];
+    for (int i = 0; i < 3; i++) [ahead[i] setValue:@0 forKey:@"clearsLaneAt"];
+    __block NSUInteger onStageAtFirstCallback = NSNotFound, callbacks = 0;
+    __weak IKFlyByStage *weakLive = live;
+    live.queuedItemLaunched = ^(IKFlyByItem *item) {
+        callbacks++;
+        if (onStageAtFirstCallback == NSNotFound) onStageAtFirstCallback = [[weakLive valueForKey:@"items"] count];
+    };
+    IKFlyByItem *lastIn = [live flyIcon:nil round:NO title:@"后" message:@"短" titleColor:nil messageColor:nil duration:7];
+    check(callbacks == 2 && onStageAtFirstCallback == 6 && !lastIn.pending && lastIn.lane == 2 && ahead[3].lane == 0 && ahead[4].lane == 1,
+          "the newcomer takes off before the queue's take-off callbacks run");
+    [live removeAllItems];
+    live.itemEnded = nil;
+    live.queuedItemLaunched = nil;
+
+    // ---- 用户 #305：飞过时的动画（彗星 / 纸飞机 / 跳跳）----
+    IKFlyByStage *fun = [IKFlyByStage new];
+    [portraitContainer addSubview:fun];
+    [fun layoutInContainer:portraitContainer orientation:UIInterfaceOrientationLandscapeRight];
+    check(fun.style == IKFlyStylePlain, "a stage starts with the plain style");
+    // 审查 #313：认不出的样式值按简洁处理，不带装饰也不带小动作
+    fun.style = (IKFlyStyle)9;
+    IKFlyByItem *unknown = [fun flyIcon:nil round:NO title:@"未知" message:@"样式" titleColor:nil messageColor:nil duration:7];
+    check(fun.style == IKFlyStylePlain && unknown.style == IKFlyStylePlain && unknown.layer.sublayers.count == 3 &&
+          ![((UIView *)[unknown valueForKey:@"iconView"]).layer animationForKey:@"ik.pop"], "an unknown style value falls back to plain");
+    fun.style = (IKFlyStyle)-1;
+    check(fun.style == IKFlyStylePlain, "so does a negative one");
+    [fun removeAllItems];
+    CGFloat funSpeed = (932 + widest) / 7;
+    UIColor *orange = [UIColor colorWithRed:1 green:0.5 blue:0 alpha:1], *green = [UIColor colorWithRed:0 green:0.8 blue:0.2 alpha:1];
+    // 彗星：光尾和星屑在身后，飞到光尾也出了屏幕才算完，同一行多等一条光尾的长度
+    fun.style = IKFlyStyleComet;
+    CFTimeInterval cometStart = CACurrentMediaTime();
+    IKFlyByItem *comet = [fun flyIcon:nil round:NO title:@"彗星" message:@"带光尾" titleColor:orange messageColor:nil duration:7];
+    CABasicAnimation *cometFly = (CABasicAnimation *)[comet.layer animationForKey:@"ik.fly"];
+    CGFloat cw = comet.bounds.size.width, cometTrail = [[comet valueForKey:@"trail"] doubleValue];
+    CAGradientLayer *tail = [comet valueForKey:@"tailLayer"];
+    CAAnimation *flutter = [tail animationForKey:@"ik.flutter"];
+    check(flutter && CAFrameRateRangeIsEqualToRange(flutter.preferredFrameRateRange, CAFrameRateRangeDefault),
+          "continuous flight decoration leaves pacing to Core Animation");
+    CAEmitterLayer *sparks = [comet valueForKey:@"sparkLayer"];
+    check(comet.style == IKFlyStyleComet && [[comet valueForKey:@"lead"] doubleValue] == 0 && cometTrail >= 84 && tail.superlayer == comet.layer &&
+          sparks.superlayer == comet.layer && CGRectGetMaxX(tail.frame) > cw + 80 && CGRectGetMinX(tail.frame) < cw &&
+          sparks.emitterPosition.x >= cw && sparks.emitterCells.count == 1 && sparks.emitterCells.firstObject.contents,
+          "a comet banner carries a tail and sparks behind it");
+    check(near([cometFly.fromValue doubleValue], 932 + cw / 2, 0.01) && near([cometFly.toValue doubleValue], -cw / 2 - cometTrail, 0.01) &&
+          near((932 + cw + cometTrail) / cometFly.duration, funSpeed, 0.01), "it keeps the shared speed and flies until its tail has left the screen");
+    check(near([[comet valueForKey:@"clearsLaneAt"] doubleValue] - cometStart, (cw + cometTrail + 36) / funSpeed, 0.05),
+          "its lane is held until the tail is in as well, plus the gap");
+    check(CGColorEqualToColor((__bridge CGColorRef)tail.colors.firstObject, [orange colorWithAlphaComponent:0.85].CGColor) &&
+          CGColorEqualToColor(comet.layer.shadowColor, orange.CGColor) && comet.layer.shadowOpacity > 0.3, "without a tint the glow takes the title colour");
+    comet.tint = green;
+    check(CGColorEqualToColor((__bridge CGColorRef)tail.colors.firstObject, [green colorWithAlphaComponent:0.85].CGColor) &&
+          CGColorEqualToColor(comet.layer.shadowColor, green.CGColor) && sparks.emitterCells.firstObject.color, "a tint recolours the glow, the tail and the sparks");
+    CALayer *cometIcon = ((UIView *)[comet valueForKey:@"iconView"]).layer;
+    CAKeyframeAnimation *cometPop = (CAKeyframeAnimation *)[cometIcon animationForKey:@"ik.pop"];
+    check(cometPop && cometPop.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfo.processInfo.thermalState).preferred,
+          "the same banner requests the thermal-aware rate for its entrance");
+    check([tail animationForKey:@"ik.flutter"] && cometPop && cometPop.beginTime > cometFly.beginTime && cometPop.beginTime < cometFly.beginTime + cometFly.duration,
+          "the tail flutters and the icon pops once it has come into view");
+    // 纸飞机：飞机和线在前面，所以起点更靠右；横幅和飞机各自起伏，幅度小于行距
+    fun.style = IKFlyStylePlane;
+    IKFlyByItem *towed = [fun flyIcon:nil round:NO title:@"纸飞机" message:@"牵着横幅" titleColor:nil messageColor:nil duration:7];
+    CABasicAnimation *towedFly = (CABasicAnimation *)[towed.layer animationForKey:@"ik.fly"];
+    CGFloat tw = towed.bounds.size.width, towedLead = [[towed valueForKey:@"lead"] doubleValue];
+    CALayer *paper = [towed valueForKey:@"planeLayer"];
+    CAShapeLayer *rope = [towed valueForKey:@"ropeLayer"];
+    check(towed.style == IKFlyStylePlane && towed.lane == 1 && towedLead >= 46 && [[towed valueForKey:@"trail"] doubleValue] == 0 &&
+          paper.superlayer == towed.layer && CGRectGetMaxX(paper.frame) <= -19 && CGRectGetMinX(paper.frame) >= -towedLead && paper.sublayers.count == 2 &&
+          rope.superlayer == towed.layer && CGRectGetMinX(CGPathGetBoundingBox(rope.path)) < CGRectGetMaxX(paper.frame) && CGRectGetMaxX(CGPathGetBoundingBox(rope.path)) >= 0,
+          "a paper plane flies ahead of the banner and a line ties them together");
+    check(near([towedFly.fromValue doubleValue], 932 + tw / 2 + towedLead, 0.01) && near([towedFly.toValue doubleValue], -tw / 2, 0.01) &&
+          near((932 + tw + towedLead) / towedFly.duration, funSpeed, 0.01), "the plane starts beyond the right edge too, at the shared speed");
+    CABasicAnimation *bob = (CABasicAnimation *)[towed.layer animationForKey:@"ik.bob"], *planeBob = (CABasicAnimation *)[paper animationForKey:@"ik.bob"];
+    check(bob.autoreverses && bob.repeatCount > 1e6 && fabs([bob.fromValue doubleValue]) <= 2 && fabs([bob.toValue doubleValue]) <= 2 &&
+          planeBob && [paper animationForKey:@"ik.tilt"] && [rope animationForKey:@"ik.rope"] && near(bob.beginTime, towedFly.beginTime, 1e-6),
+          "banner and plane bob gently, well inside the gap between lanes, and the line follows the plane");
+    // 跳跳：跳的高度小于行距；节拍对着同一个时钟
+    fun.style = IKFlyStyleBounce;
+    IKFlyByItem *hopper = [fun flyIcon:nil round:NO title:@"跳跳" message:@"一路小跳" titleColor:nil messageColor:nil duration:7];
+    CAKeyframeAnimation *hop = (CAKeyframeAnimation *)[hopper.layer animationForKey:@"ik.hop.transform.translation.y"];
+    CAKeyframeAnimation *squash = (CAKeyframeAnimation *)[hopper.layer animationForKey:@"ik.hop.transform.scale.y"];
+    double highest = 0, flattest = 1;
+    for (NSNumber *value in hop.values) highest = MIN(highest, value.doubleValue);
+    for (NSNumber *value in squash.values) flattest = MIN(flattest, value.doubleValue);
+    CALayer *hopperIcon = ((UIView *)[hopper valueForKey:@"iconView"]).layer;
+    check(hopper.style == IKFlyStyleBounce && hopper.lane == 2 && [[hopper valueForKey:@"lead"] doubleValue] == 0 && [[hopper valueForKey:@"trail"] doubleValue] == 0 &&
+          hop.repeatCount > 1e6 && highest < -3 && highest > -8 && flattest < 0.95 && flattest > 0.8 &&
+          [hopper.layer animationForKey:@"ik.hop.transform.scale.x"] && [hopperIcon animationForKey:@"ik.wiggle"],
+          "a bouncing banner hops less than the gap between lanes, squashes when it lands and its icon wiggles");
+    CABasicAnimation *hopperFly = (CABasicAnimation *)[hopper.layer animationForKey:@"ik.fly"];
+    check(near([hopperFly.fromValue doubleValue], 932 + hopper.bounds.size.width / 2, 0.01) && [hopperFly.timingFunction isEqual:cometFly.timingFunction] &&
+          near((932 + hopper.bounds.size.width) / hopperFly.duration, funSpeed, 0.01), "the hop rides on the same straight flight");
+    // 第四条排队；样式换回简洁后新来的没有任何装饰，在场的三条不受影响
+    fun.style = IKFlyStylePlain;
+    IKFlyByItem *plainLater = [fun flyIcon:nil round:NO title:@"简洁" message:@"排队" titleColor:nil messageColor:nil duration:7];
+    check(plainLater.pending && plainLater.style == IKFlyStylePlain && plainLater.layer.sublayers.count == 3 && comet.style == IKFlyStyleComet &&
+          towed.style == IKFlyStylePlane, "the style applies to banners that arrive afterwards only");
+    // 彗星那一行放行的那一刻让排队的起飞：它的前端刚到右边缘，彗星的光尾末端离它正好一个间隔
+    CFTimeInterval cometClears = [[comet valueForKey:@"clearsLaneAt"] doubleValue];
+    [fun pumpAt:cometClears];
+    CABasicAnimation *laterFly = (CABasicAnimation *)[plainLater.layer animationForKey:@"ik.fly"];
+    double cometTailEnd = [cometFly.fromValue doubleValue] - funSpeed * (cometClears - cometStart) + cw / 2 + cometTrail;
+    double laterFront = [laterFly.fromValue doubleValue] - plainLater.bounds.size.width / 2;
+    check(plainLater.lane == 0 && ![plainLater.layer animationForKey:@"ik.bob"] && ![((UIView *)[plainLater valueForKey:@"iconView"]).layer animationForKey:@"ik.pop"] &&
+          near(laterFront, 932, 0.01) && near(laterFront - cometTailEnd, 36, 2.5), "the next banner in a comet's lane keeps the gap behind the tail");
+    [fun removeAllItems];
+    // 两条不同时刻起飞的跳跳，起跳的时刻差整数个节拍
+    fun.style = IKFlyStyleBounce;
+    NSMutableArray<IKFlyByItem *> *chorus = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) [chorus addObject:[fun flyIcon:nil round:NO title:@"合" message:@"跳" titleColor:nil messageColor:nil duration:7]];
+    for (int i = 0; i < 3; i++) [chorus[i] setValue:@0 forKey:@"clearsLaneAt"];
+    [fun pumpAt:CACurrentMediaTime() + 0.37];
+    double beatA = ((CAAnimation *)[chorus[0].layer animationForKey:@"ik.hop.transform.translation.y"]).beginTime;
+    double beatB = ((CAAnimation *)[chorus[3].layer animationForKey:@"ik.hop.transform.translation.y"]).beginTime;
+    double beats = (beatB - beatA) / hop.duration;
+    check(!chorus[3].pending && fabs(beats - round(beats)) < 1e-6, "banners that took off at different moments hop on the same beat");
+    [fun removeAllItems];
+    fun.style = IKFlyStyleEcho;
+    IKFlyByItem *echo = [fun flyIcon:nil round:NO title:@"声波" message:@"现在出发" titleColor:nil messageColor:nil duration:7];
+    CAShapeLayer *arc = [echo valueForKey:@"echoArc"];
+    CAReplicatorLayer *waves = (CAReplicatorLayer *)arc.superlayer;
+    CABasicAnimation *flight = (CABasicAnimation *)[echo.layer animationForKey:@"ik.fly"];
+    check([waves isKindOfClass:CAReplicatorLayer.class] && waves.instanceCount == 3 &&
+          waves.instanceDelay > 0 && [arc animationForKey:@"ik.echo"], "launch three staggered sound waves");
+    check(waves.masksToBounds && near(CGRectGetMinX(waves.frame), echo.bounds.size.width, 0.01) &&
+          near(-[flight.toValue doubleValue] - echo.bounds.size.width / 2, waves.bounds.size.width, 0.01),
+          "reserve the entire clipped wave trail through the end of the flight");
+    CFTimeInterval endsAt = [[echo valueForKey:@"endsAt"] doubleValue];
+    fun.liquidGlass = YES;
+    IKGlassSurface *bannerGlass = [echo valueForKey:@"glassSurface"];
+    [bannerGlass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    check([bannerGlass.materialStatus isEqual:@"staticBanner"] && ![bannerGlass valueForKey:@"native"] &&
+          ![bannerGlass valueForKey:@"lens"], "the masked flying stage uses no live backdrop");
+    fun.glassTintPercent = 36;
+    check(bannerGlass.tintPercent == 36, "update a flying item without rebuilding it");
+    check([echo.subviews.firstObject isKindOfClass:IKGlassSurface.class] && echo.live &&
+          [[echo valueForKey:@"endsAt"] doubleValue] == endsAt && [arc animationForKey:@"ik.echo"],
+          "switch an in-flight banner to glass without interrupting its flight or sound waves");
+    IKFlyByItem *queuedEcho = nil;
+    for (int i = 0; i < 3; i++) queuedEcho = [fun flyIcon:nil round:NO title:@"排队" message:nil titleColor:nil messageColor:nil duration:7];
+    check(queuedEcho.pending && ![queuedEcho valueForKey:@"glassSurface"], "a queued message retains no idle backdrop");
+    [fun pumpAt:[[echo valueForKey:@"clearsLaneAt"] doubleValue] + 0.01];
+    check(!queuedEcho.pending && [queuedEcho.subviews.firstObject isKindOfClass:IKGlassSurface.class], "apply the active material on takeoff");
+    fun.liquidGlass = NO;
+    check(![echo valueForKey:@"glassSurface"] && ![queuedEcho valueForKey:@"glassSurface"], "restore both classic banners in place");
+    [fun removeAllItems];
+    fun.style = IKFlyStyleRandom;
+    IKFlyStyle previous = IKFlyStylePlain;
+    for (int i = 0; i < 16; i++) {
+        IKFlyByItem *item = [fun flyIcon:nil round:NO title:nil message:@"随机" titleColor:nil messageColor:nil duration:7];
+        check(item.style != previous && item.style != IKFlyStyleRandom && item.style != IKFlyStylePlain,
+              "random chooses a concrete decoration and never repeats it consecutively");
+        previous = item.style;
+        [fun removeAllItems];
+    }
+
+    UIView *parent = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+    IKIslandView *island = [[IKIslandView alloc] initWithFrame:CGRectMake(45, 10, 300, 76)];
+    [parent addSubview:island];
+    UIView *foreground = [island valueForKey:@"content"];
+    check(![island valueForKey:@"glassSurface"] && [island.backgroundColor isEqual:UIColor.blackColor],
+          "classic appearance starts with a black shell and no live backdrop");
+    island.liquidGlass = YES;
+    island.coversCutout = YES;
+    island.nativeIslandFrame = CGRectMake(120, 14, 150, 36);
+    [island layoutIfNeeded];
+    IKGlassSurface *glass = [island valueForKey:@"glassSurface"];
+    UIView *occluder = [island valueForKey:@"nativeCover"];
+    check(occluder.hidden && CGColorGetAlpha((occluder.backgroundColor ?: UIColor.clearColor).CGColor) == 0 &&
+          !CGRectIsEmpty(glass.nativeCapsule), "the physical cutout has a sampling exclusion without a painted black pill");
+    island.hasNativeActivity = YES;
+    [island layoutIfNeeded];
+#if __has_include("TrollSpeed-Swift.h")
+    UITextField *shield = (id)occluder.subviews.firstObject;
+    if (shield) {
+        check([shield isKindOfClass:UITextField.class] && shield.secureTextEntry &&
+              CGRectEqualToRect(shield.frame, occluder.bounds) && ![foreground isDescendantOfView:shield],
+              "secure capture covers only the active system activity backing");
+        printf("Capture shield: secure field installed over the activity only\n");
+    } else {
+        check(occluder.backgroundColor == nil && !occluder.subviews.count, "an unsupported canvas leaves the backing transparent");
+        printf("Capture shield: transparent fallback on this host\n");
+    }
+#endif
+    check(glass && !glass.userInteractionEnabled && !island.opaque && CGRectEqualToRect(glass.frame, island.bounds) &&
+          [island.subviews indexOfObject:glass] < [island.subviews indexOfObject:foreground],
+          "glass occupies only the shell below the original sharp content");
+    check([island.subviews indexOfObject:occluder] > [island.subviews indexOfObject:glass] &&
+          [island.subviews indexOfObject:occluder] < [island.subviews indexOfObject:foreground] &&
+          CGRectEqualToRect(glass.nativeCapsule, occluder.frame), "native black cover over glass, content over the cover");
+    check(!occluder.hidden && CGRectEqualToRect([island convertRect:occluder.frame toView:parent], island.nativeIslandFrame),
+          "cover the system activity in the original coordinate space");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [glass layoutIfNeeded];
+    BOOL native = [glass nativeEffect] != nil;
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "select the system material when available");
+    printf("System material selected: %s\n", glass.materialStatus.UTF8String);
+    if (native) {
+        UIVisualEffectView *original = [glass valueForKey:@"native"];
+        CAShapeLayer *mask = (id)original.maskView.layer;
+        check(mask && !glass.layer.mask &&
+              !CGPathContainsPoint(mask.path, NULL, CGPointMake(150, 4), true) &&
+              CGPathContainsPoint(mask.path, NULL, CGPointMake(32, 4), true),
+              "only the native effect view receives its exclusion mask");
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+        [glass layoutIfNeeded];
+        check(original && original == [glass valueForKey:@"native"] && [glass.materialStatus isEqual:@"nativeClear"],
+              "keep the installed native material at serious temperature");
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+        [glass layoutIfNeeded];
+        check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class] &&
+              ![glass valueForKey:@"resample"], "recover directly into native glass while still serious");
+        [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+        IKGlassOptics adjusted = glass.optics;
+        adjusted.thickness = 10;
+        glass.optics = adjusted;
+        [glass layoutIfNeeded];
+        check(![glass valueForKey:@"native"], "a custom thickness selects the adjustable material");
+        IKGlassOptics reset = IKDefaultGlassOptics();
+        reset.dispersion = -0.0;
+        glass.optics = reset;
+        [glass layoutIfNeeded];
+        check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class],
+              "restoring numeric defaults returns to the native material including signed zero");
+    }
+    verifyContinuousBackdrop();
+    verifyNativeSamplingExclusion();
+    IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
+    [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [legacy layoutIfNeeded];
+    IKGlassOptics dispersedMap = legacy.optics;
+    dispersedMap.dispersion = 1;
+    legacy.optics = dispersedMap;
+    [legacy layoutIfNeeded];
+    NSArray *mapFilters = [[legacy valueForKey:@"lens"] layer].filters;
+    check(mapFilters.count == 2 && [mapFilters[1] valueForKey:@"inputMaskImage"] == installedMap(legacy),
+          "channel separation uses the edge displacement map with a neutral centre");
+    legacy.optics = IKDefaultGlassOptics();
+    [legacy layoutIfNeeded];
+    verifyOpticalResponse(legacy);
+    verifyStripeRefraction(legacy, YES);
+    id map = installedMap(legacy);
+    [legacy setNeedsLayout]; [legacy layoutIfNeeded];
+    check(map == installedMap(legacy), "reuse the map at an unchanged size");
+    __block NSUInteger materialChanges = 0;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:IKGlassMaterialDidChange object:legacy queue:nil
+                                                              usingBlock:^(NSNotification *note) { materialChanges++; }];
+    UIView *carrier = [legacy valueForKey:@"lens"];
+    check([carrier isKindOfClass:HUDBackdropView.class] && carrier.layer.filters.count == 1,
+          "install displacement on the live sampling layer itself");
+    legacy.geometryTransition = YES;
+    legacy.frame = CGRectMake(0, 0, 220, 50);
+    [legacy layoutIfNeeded];
+    check(!carrier.hidden && map == installedMap(legacy) && CGRectEqualToRect(carrier.frame, legacy.bounds), "retain a visible lens while the shell is moving");
+    legacy.refractionWidth = 10;
+    [legacy layoutIfNeeded];
+    check(!carrier.hidden && map != installedMap(legacy),
+          "apply the slider even before an interrupted resize completes");
+    legacy.geometryTransition = NO;
+    [legacy layoutIfNeeded];
+    [legacy ripple];
+    CAKeyframeAnimation *wave = (id)[legacy.layer animationForKey:@"ik.glass.ripple"];
+    if (wave) check(wave.preferredFrameRateRange.preferred == IKMotionFrameRate(UIScreen.mainScreen.maximumFramesPerSecond, NSProcessInfo.processInfo.thermalState).preferred,
+                    "the installed ripple animation carries the display rate preference");
+    BOOL insideShell = YES;
+    CGFloat minX = 1, minY = 1;
+    for (NSValue *value in wave.values) {
+        CATransform3D scale = value.CATransform3DValue;
+        CGFloat insetX = (1 - scale.m11) * legacy.bounds.size.width / 2;
+        CGFloat insetY = (1 - scale.m22) * legacy.bounds.size.height / 2;
+        insideShell &= insetX >= 0 && insetY >= 0 && insetX <= 2.5 && insetY <= 2.5;
+        minX = MIN(minX, scale.m11);
+        minY = MIN(minY, scale.m22);
+    }
+    check(UIAccessibilityIsReduceMotionEnabled() ? wave == nil :
+          (insideShell && minX < 1 && minY < 1 && wave.duration < 1 &&
+           CATransform3DIsIdentity([wave.values.firstObject CATransform3DValue]) &&
+           CATransform3DIsIdentity([wave.values.lastObject CATransform3DValue])),
+          "both oscillating edges stay within 2.5 points of the foreground and settle at identity");
+    [legacy stopGeometryAnimations];
+    check(![legacy.layer animationForKey:@"ik.glass.ripple"], "a cancelled transition releases its spring");
+    check(materialChanges == 0, "resizing the active filter emits no material change events");
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    verifyStripeRefraction(legacy, NO);
+    UIView *settingsPreview = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 480, 160)];
+    [settingsPreview addSubview:legacy];
+    legacy.refractionWidth = 8;
+    legacy.refractionWidth = 2;
+    [legacy layoutIfNeeded];
+    check(![legacy.layer animationForKey:@"ik.glass.ripple"],
+          "changing the preview band updates optics without shaking");
+    verifyStripeRefraction(legacy, NO);
+    legacy.frame = CGRectMake(0, 0, 300, 90);
+    legacy.refractionWidth = 20;
+    [legacy layoutIfNeeded];
+    check(legacy.refractionWidth == 20, "wider shells accept a 20 pt refraction band");
+    verifyStripeRefraction(legacy, NO);
+    legacy.refractionWidth = 6;
+    legacy.tintPercent = 50;
+    UIView *tintView = [legacy valueForKey:@"tint"];
+    check(near(CGColorGetAlpha(tintView.backgroundColor.CGColor), 0.5, 0.001),
+          "the chosen tint is applied above the lens");
+    legacy.frame = CGRectMake(0, 0, 460, 40);
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, NO);
+    legacy.frame = CGRectMake(0, 0, 36, 36);
+    [legacy layoutIfNeeded];
+    verifyStripeRefraction(legacy, NO);
+    [legacy updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check(![legacy valueForKey:@"lens"] && [legacy.materialStatus isEqual:@"reduced"], "release filter backing for solid mode");
+    [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [legacy layoutIfNeeded];
+    check([legacy.materialStatus isEqual:@"displacementConfigured"], "rebuild the displacement map after accessibility mode clears");
+    island.glowBorder = YES;
+    island.glowBacklight = YES;
+    [island layoutIfNeeded];
+    check([[island valueForKey:@"glowBorderView"] alpha] == 0 && [[island valueForKey:@"backlightBreather"] layer].mask,
+          "keep the coloured outline and the backlight out of the glass centre");
+    CALayer *haloMask = [[island valueForKey:@"backlightBreather"] layer].mask;
+    check(haloMask.actions[@"path"] == NSNull.null && haloMask.actions[@"position"] == NSNull.null &&
+          haloMask.actions[@"bounds"] == NSNull.null, "disable implicit motion on the halo cutout");
+    UILabel *glassLabel = [island valueForKey:@"appLabel"];
+    check(!glassLabel.layer.shadowOpacity &&
+          !foreground.layer.shadowOpacity, "app name stays free of dark backing");
+    island.lyricLines = 2;
+    [island setNotifTitle:@"Sender" message:@"Message"];
+    UILabel *title = [island valueForKeyPath:@"row1.baseLabel"];
+    UILabel *lyric = [island valueForKeyPath:@"row2.baseLabel"];
+    UILabel *highlight = [island valueForKeyPath:@"row2.topLabel"];
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "notification rows also stay free of shadow");
+    [island setLyric:@"Line" title:@"Song" lineDuration:3 elapsed:1 playing:YES];
+    [island setLyric:@"Next" title:@"Song" lineDuration:3 elapsed:0 playing:YES];
+    UILabel *departing = [island valueForKeyPath:@"row2.ghost"];
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity && !highlight.layer.shadowOpacity &&
+          !departing.layer.shadowOpacity, "remove shadows from both music rows, karaoke and outgoing text");
+    UIView *songRow = [island valueForKey:@"row1"];
+    songRow.frame = CGRectMake(0, 0, 200, 24);
+    [songRow layoutIfNeeded];
+    check(songRow.subviews.count == 1 && songRow.subviews.firstObject == [songRow valueForKey:@"track"] &&
+          CGColorGetAlpha((title.backgroundColor ?: UIColor.clearColor).CGColor) == 0,
+          "music text and its row have no backing plate");
+    [island setNotifTitle:@"Next sender" message:@"Message"];
+    [island setTitle:@"Song" subtitle:@"Artist" playing:YES];
+    check(!title.layer.shadowOpacity && !lyric.layer.shadowOpacity, "plain music metadata also clears notification shadows");
+    island.pressed = YES;
+    check(CGAffineTransformIsIdentity(foreground.transform), "pressing glass keeps the text at its original size");
+    island.pressed = NO;
+    [island beginFollowingShell];
+    check(glass.geometryTransition, "the production resize entry starts the material transition");
+    [island stopAnimations];
+    check(!glass.geometryTransition, "interrupting a resize restores the material");
+    island.outlineOnly = YES;
+    [island layoutIfNeeded];
+    check(glass.hidden && occluder.hidden, "calibration shows only the outline in glass mode");
+    island.nativeIslandFrame = CGRectZero;
+    island.outlineOnly = NO;
+    island.bounds = CGRectMake(0, 0, 120, 30);
+    [island layoutIfNeeded];
+    check(!glass.hidden && occluder.hidden && near(glass.layer.cornerRadius, 15, 0.01) &&
+          CGRectEqualToRect(glass.frame, island.bounds), "the hanging glass fits a compact shell without covering the system island");
+    [glass updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
+    check([glass.materialStatus isEqual:@"reduced"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) == 1,
+          "Reduce Transparency releases the backdrop and uses a solid surface");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateCritical];
+    check([glass.materialStatus isEqual:@"thermal"] && ![glass valueForKey:@"lens"] && ![glass valueForKey:@"native"] && CGColorGetAlpha(glass.backgroundColor.CGColor) < 1,
+          "thermal pressure leaves thin glass without live sampling");
+    [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [glass layoutIfNeeded];
+    check([glass.materialStatus isEqual:native ? @"nativeClear" : @"displacementConfigured"], "the lens returns when thermal pressure clears");
+    island.liquidGlass = NO;
+    check(!glass.superview && !occluder.superview && [island valueForKey:@"content"] == foreground &&
+          [island.backgroundColor isEqual:UIColor.blackColor], "switching back releases the material and keeps content intact");
+    NSLog(@"UIKit layout: %lu checks passed", (unsigned long)checks);
+    return 0;
+} }

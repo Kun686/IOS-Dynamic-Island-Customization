@@ -1,4 +1,17 @@
+#import "IKCoverLayout.h"
+#import "IKFrameRate.h"
 #import "IKIslandView.h"
+#if __has_include("TrollSpeed-Swift.h")
+#import "TrollSpeed-Swift.h"
+#endif
+
+static void IKGlassTextShadow(UILabel *label, BOOL glass) {
+    if (!label || label.layer.shadowOpacity == (glass ? 0.85f : 0)) return;
+    label.layer.shadowColor = UIColor.blackColor.CGColor;
+    label.layer.shadowOpacity = glass ? 0.85 : 0;
+    label.layer.shadowRadius = 3;
+    label.layer.shadowOffset = CGSizeMake(0, 0.75);
+}
 
 #pragma mark - 封面
 
@@ -7,6 +20,7 @@
 @property (nonatomic, strong) UIView *hole;
 @property (nonatomic) BOOL spinning;
 @property (nonatomic) double period;
+@property (nonatomic) CGFloat restAngle;   // 停转时停在的角度，再转时从这里接着转
 @end
 
 @implementation IKCoverView
@@ -14,6 +28,7 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _period = 8;
+        self.clipsToBounds = YES;
         _disc = [UIImageView new];
         _disc.contentMode = UIViewContentModeScaleAspectFill;
         _disc.clipsToBounds = YES;
@@ -29,15 +44,36 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat s = MIN(self.bounds.size.width, self.bounds.size.height);
+    CGFloat corner = self.squared ? round(s * 0.22) : s / 2;
+    self.layer.cornerRadius = corner;
+    self.layer.cornerCurve = self.squared ? kCACornerCurveContinuous : kCACornerCurveCircular;
     self.disc.bounds = CGRectMake(0, 0, s, s);
     self.disc.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
-    self.disc.layer.cornerRadius = s / 2;
+    self.disc.layer.cornerRadius = corner;
+    self.hole.hidden = self.squared;
     CGFloat h = MAX(4, s * 0.16);
     self.hole.bounds = CGRectMake(0, 0, h, h);
     self.hole.center = self.disc.center;
     self.hole.layer.cornerRadius = h / 2;
     self.hole.layer.borderWidth = 1;
     self.hole.layer.borderColor = (self.accent ?: [UIColor whiteColor]).CGColor;
+}
+
+// 方形专辑图不转：停掉旋转并转回正位，下次再变回圆形时从 0 度起转
+- (void)setSquared:(BOOL)squared {
+    if (_squared == squared) return;
+    _squared = squared;
+    if (squared) {
+        [self.disc.layer removeAnimationForKey:@"ik.spin"];
+        self.restAngle = 0;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.disc.layer.transform = CATransform3DIdentity;
+        [CATransaction commit];
+    } else {
+        [self applySpin];
+    }
+    [self setNeedsLayout];
 }
 
 - (void)setImage:(UIImage *)image {
@@ -59,33 +95,38 @@
     BOOL periodChanged = fabs(seconds - self.period) > 0.01;
     self.spinning = spinning;
     self.period = seconds;
-    if (periodChanged) [self.disc.layer removeAnimationForKey:@"ik.spin"];
+    if (periodChanged) [self freeze]; // 换了转速：从当前角度重新起转
     [self applySpin];
+}
+
+// 停转：把当前转到的角度写进图层，再拿掉旋转动画。
+// 不能用 layer.speed = 0 来暂停：图层被暂停后，UIKit 动画块里给它加的布局动画永远走不完，
+// 那个动画块的完成回调也就永远不会来（之前“暂停后收起的胶囊一直留在屏幕上”就是这个原因）
+- (void)freeze {
+    CALayer *layer = self.disc.layer;
+    if (![layer animationForKey:@"ik.spin"]) return;
+    CALayer *shown = layer.presentationLayer ?: layer;
+    CGFloat angle = [[shown valueForKeyPath:@"transform.rotation.z"] doubleValue];
+    [layer removeAnimationForKey:@"ik.spin"];
+    self.restAngle = angle;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [layer setValue:@(angle) forKeyPath:@"transform.rotation.z"];
+    [CATransaction commit];
 }
 
 - (void)applySpin {
     CALayer *layer = self.disc.layer;
-    if (![layer animationForKey:@"ik.spin"]) {
-        // 先恢复时间线再加动画，否则暂停状态下新动画不会走
-        layer.speed = 1; layer.timeOffset = 0; layer.beginTime = 0;
-        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        a.fromValue = @0;
-        a.toValue = @(M_PI * 2);
-        a.duration = self.period;
-        a.repeatCount = HUGE_VALF;
-        a.removedOnCompletion = NO;
-        [layer addAnimation:a forKey:@"ik.spin"];
-    }
-    BOOL paused = (layer.speed == 0);
-    if (self.spinning && paused) {
-        CFTimeInterval pausedAt = layer.timeOffset;
-        layer.speed = 1; layer.timeOffset = 0; layer.beginTime = 0;
-        layer.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] - pausedAt;
-    } else if (!self.spinning && !paused) {
-        CFTimeInterval t = [layer convertTime:CACurrentMediaTime() fromLayer:nil];
-        layer.speed = 0;
-        layer.timeOffset = t;
-    }
+    if (self.squared) return;
+    if (!self.spinning) { [self freeze]; return; }
+    if ([layer animationForKey:@"ik.spin"] || !self.window) return;
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    a.fromValue = @(self.restAngle);
+    a.toValue = @(self.restAngle + M_PI * 2);
+    a.duration = self.period;
+    a.repeatCount = HUGE_VALF;
+    a.removedOnCompletion = NO;
+    [layer addAnimation:a forKey:@"ik.spin"];
 }
 
 @end
@@ -157,28 +198,583 @@
 
 @end
 
+#pragma mark - 一行文字
+
+typedef NS_ENUM(NSInteger, IKLineChange) {
+    IKLineChangeNone = 0,
+    IKLineChangeFade,
+    IKLineChangePush,   // 旧的一行向上滑出，新的一行从下面滑入
+};
+
+// 一行文字。可以带一层从左到右铺开的高亮；文字比视图宽时不截断，而是跟着进度向左滚动
+@interface IKLineView : UIView
+@property (nonatomic, strong) UIFont *font;
+@property (nonatomic, strong) UIColor *textColor;
+@property (nonatomic, strong) UIColor *highlightColor;   // nil：这一行没有高亮层
+@property (nonatomic) BOOL truncates;                    // YES：过长时截断并加省略号，不滚动
+// 居中和自定义时文字中心想放的位置（本行坐标），由岛按胶囊中线换算；NAN 表示按本行自己的宽度居中
+@property (nonatomic) CGFloat anchor;
+@property (nonatomic, copy, readonly) NSString *text;
+- (void)setText:(NSString *)text change:(IKLineChange)change;
+// duration > 0：这一行在 duration 秒内唱完。fill 为 YES 时高亮从左到右铺开，过长的文字跟着进度向左滚动。
+// duration <= 0：没有时间信息，整行直接高亮；过长时来回缓慢滚动。
+// playing 为 NO 时停在当前位置
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill;
+// words：每个字的时间（相对这一行开始，秒；start、end、location、length）。有它时填色和滚动按字的节奏走
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill words:(NSArray<NSDictionary *> *)words;
+@end
+
+@interface IKLineView ()
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, strong) UIView *track;        // 承载两层文字，滚动时整体平移
+@property (nonatomic, strong) UILabel *baseLabel;
+@property (nonatomic, strong) UILabel *topLabel;    // 高亮层，叠在 baseLabel 上
+@property (nonatomic, strong) CALayer *fillMask;
+@property (nonatomic) CGFloat textWidth;
+@property (nonatomic) NSInteger alignment;
+@property (nonatomic) double duration;
+@property (nonatomic) double startTime;             // 这一行开始的时刻（CACurrentMediaTime 基准）
+@property (nonatomic) double pausedFraction;
+@property (nonatomic) BOOL playing;
+@property (nonatomic) BOOL fill;
+@property (nonatomic) BOOL applied;                 // 当前参数已经变成动画了
+@property (nonatomic) CGFloat appliedWidth;
+@property (nonatomic, weak) UILabel *ghost;         // 换句时正在滑出去的旧的一句
+@property (nonatomic) BOOL marqueeRunning;          // 正在跑“没有时间信息”的来回滚动
+@property (nonatomic, copy) NSArray<NSDictionary *> *words;
+// 填色前沿随时间走的折线：fillTimes（秒，相对行开始）→ fillValues（已填的宽度占文字宽度的比例）。按 curve* 记的参数算出来的
+@property (nonatomic, copy) NSArray<NSNumber *> *fillTimes, *fillValues;
+@property (nonatomic, copy) NSString *curveText;
+@property (nonatomic, copy) NSArray<NSDictionary *> *curveWords;
+@property (nonatomic) double curveDuration;
+@property (nonatomic) CGFloat curveWidth;
+@property (nonatomic) CGFloat restOffset;           // 来回滚动被打断时已经滚过去的量，之后从这里接着滚
+@end
+
+@implementation IKLineView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.clipsToBounds = YES;
+        self.userInteractionEnabled = NO;
+        _anchor = NAN;
+        _text = @"";
+        _font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+        _textColor = [UIColor whiteColor];
+        _track = [UIView new];
+        _baseLabel = [UILabel new];
+        _topLabel = [UILabel new];
+        for (UILabel *l in @[_baseLabel, _topLabel]) {
+            l.font = _font;
+            l.lineBreakMode = NSLineBreakByClipping;
+            [_track addSubview:l];
+        }
+        _baseLabel.textColor = _textColor;
+        _topLabel.hidden = YES;
+        [self addSubview:_track];
+    }
+    return self;
+}
+
+- (void)setFont:(UIFont *)font {
+    if ([_font isEqual:font]) return;
+    _font = font;
+    self.baseLabel.font = font;
+    self.topLabel.font = font;
+    [self measure];
+}
+
+- (void)setTextColor:(UIColor *)textColor {
+    _textColor = textColor;
+    self.baseLabel.textColor = textColor;
+}
+
+- (void)setHighlightColor:(UIColor *)highlightColor {
+    BOOL had = (_highlightColor != nil);
+    _highlightColor = highlightColor;
+    self.topLabel.textColor = highlightColor;
+    if (had != (highlightColor != nil)) [self invalidate];
+}
+
+- (void)setTruncates:(BOOL)truncates {
+    if (_truncates == truncates) return;
+    _truncates = truncates;
+    NSLineBreakMode mode = truncates ? NSLineBreakByTruncatingTail : NSLineBreakByClipping;
+    self.baseLabel.lineBreakMode = mode;
+    self.topLabel.lineBreakMode = mode;
+    [self invalidate];
+}
+
+- (void)invalidate {
+    self.applied = NO;
+    [self setNeedsLayout];
+}
+
+- (void)setAlignment:(NSInteger)alignment {
+    if (_alignment == alignment) return;
+    _alignment = alignment;
+    [self setNeedsLayout];
+}
+
+- (void)setAnchor:(CGFloat)anchor {
+    if ((isnan(anchor) && isnan(_anchor)) || fabs(anchor - _anchor) < 0.25) return;
+    _anchor = anchor;
+    [self setNeedsLayout];
+}
+
+- (void)measure {
+    self.textWidth = self.text.length
+        ? ceil([self.text sizeWithAttributes:@{NSFontAttributeName: self.font}].width) + 1 : 0;
+    // 文字或字体变了：之前滚到哪里已经没有意义，从头开始
+    [self.track.layer removeAnimationForKey:@"ik.scroll"];
+    self.marqueeRunning = NO;
+    self.restOffset = 0;
+    [self invalidate];
+}
+
+- (void)setText:(NSString *)text change:(IKLineChange)change {
+    NSString *t = text ?: @"";
+    if ([t isEqualToString:self.text]) return;
+    // 换句动画全部在这一行里面完成：旧的一句画成一个临时标签，和新的一句一起做位移和淡入淡出，
+    // 这一行自己裁切（clipsToBounds），所以滑出去的字不会画到行外。
+    // 以前用 CATransition 的 push：悬挂歌词那一行只有 16pt 高，真机截图里旧的一句滑到了行的上方（开孔那一条里），
+    // 被行的上沿切出一道横线，看起来像多了一条边缘线
+    BOOL animate = change != IKLineChangeNone && self.window && !self.hidden;
+    BOOL push = (change == IKLineChangePush);
+    NSTimeInterval duration = push ? 0.3 : 0.2;
+    // 位移只走半行左右，主要靠淡入淡出：行很矮（悬挂歌词 16pt）时，字被行的上沿切掉的部分就很少
+    CGFloat travel = MAX(5, MIN(self.bounds.size.height * 0.5, 11));
+    [self.ghost removeFromSuperview];
+    if (animate && self.text.length) {
+        UILabel *ghost = [UILabel new];
+        ghost.font = self.font;
+        ghost.text = self.text;
+        ghost.lineBreakMode = self.baseLabel.lineBreakMode;
+        ghost.textColor = self.highlightColor ?: self.textColor;
+        CALayer *shown = self.track.layer.presentationLayer ?: self.track.layer;
+        CGFloat dx = [[shown valueForKeyPath:@"transform.translation.x"] doubleValue];
+        CGSize size = self.track.bounds.size;
+        ghost.frame = CGRectMake(self.track.center.x - size.width / 2 + dx, self.track.center.y - size.height / 2, size.width, size.height);
+        [self addSubview:ghost];
+        self.ghost = ghost;
+        [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            ghost.alpha = 0;
+            if (push) ghost.transform = CGAffineTransformMakeTranslation(0, -travel);
+        } completion:^(BOOL finished) { [ghost removeFromSuperview]; }];
+    }
+    self.text = t;
+    self.baseLabel.text = t;
+    self.topLabel.text = t;
+    [self measure];
+    if (animate) {
+        CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @0;
+        fade.toValue = @1;
+        fade.duration = duration;
+        fade.timingFunction = ease;
+        IKAddTransition(self.track.layer, fade, @"ik.lineFade");
+        if (push) {
+            CABasicAnimation *rise = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+            rise.fromValue = @(travel);
+            rise.toValue = @0;
+            rise.duration = duration;
+            rise.timingFunction = ease;
+            IKAddTransition(self.track.layer, rise, @"ik.lineRise");
+        }
+    }
+}
+
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill {
+    [self setDuration:duration elapsed:elapsed playing:playing fill:fill words:nil];
+}
+
+- (void)setDuration:(double)duration elapsed:(double)elapsed playing:(BOOL)playing fill:(BOOL)fill words:(NSArray<NSDictionary *> *)words {
+    elapsed = MAX(0, elapsed);
+    double start = CACurrentMediaTime() - elapsed;
+    double frac = duration > 0 ? MIN(1, elapsed / duration) : 1;
+    BOOL sameWords = words == self.words || [words isEqual:self.words];
+    if (self.applied && fabs(duration - self.duration) < 0.01 && playing == self.playing && fill == self.fill && sameWords) {
+        // 控制器每 0.25 秒会重新送一次参数，没有实质变化就不要打断正在跑的动画
+        if (duration <= 0) return;
+        BOOL missingFill = playing && fill && self.highlightColor && self.textWidth > 0 &&
+            elapsed + 0.01 < duration && ![self.fillMask animationForKey:@"ik.fill"];
+        if (!missingFill && (playing ? fabs(start - self.startTime) < 0.3 :
+                             fabs(frac - self.pausedFraction) * duration < 0.001)) return;
+    }
+    self.duration = duration;
+    self.startTime = start;
+    self.pausedFraction = frac;
+    self.playing = playing;
+    self.fill = fill;
+    self.words = words;
+    [self applyProgress];
+}
+
+// 填色前沿随时间走的折线。有每个字的时间（QRC / YRC）时按字：每个字在自己的时间段里铺过自己那几个字的宽度，
+// 字与字之间停住。两句重叠时保留每个字原来的速度，过渡到下一句时再截断曲线。
+// 文字、字体、时长或字的时间变了才重算（量每个字的宽度要走一遍文字排版）
+- (void)rebuildFillCurve {
+    NSString *text = self.text ?: @"";
+    double D = self.duration;
+    CGFloat tw = self.textWidth;
+    if (self.fillTimes.count && [text isEqualToString:self.curveText] && fabs(D - self.curveDuration) < 1e-9 &&
+        fabs(tw - self.curveWidth) < 0.5 && (self.words == self.curveWords || [self.words isEqual:self.curveWords])) return;
+    NSMutableArray<NSNumber *> *times = [NSMutableArray arrayWithObject:@0], *values = [NSMutableArray arrayWithObject:@0];
+    if (D > 0.01 && self.words.count && tw > 0 && text.length) {
+        NSDictionary *attrs = @{NSFontAttributeName: self.font};
+        CGFloat (^fractionAt)(NSUInteger) = ^CGFloat(NSUInteger index) {
+            if (index == 0) return 0;
+            if (index >= text.length) return 1;
+            return MAX(0, MIN(1, [[text substringToIndex:index] sizeWithAttributes:attrs].width / tw));
+        };
+        // 折线的时间递增，填色值不下降。保留晚于换句时间的点，才能在截断时算出正确的填色比例。
+        void (^add)(double, double) = ^(double t, double v) {
+            double lastT = times.lastObject.doubleValue, lastV = values.lastObject.doubleValue;
+            t = MAX(0, t);
+            v = MAX(lastV, MIN(1, v));
+            if (t <= lastT + 1e-6) {
+                if (v <= lastV + 1e-6) return;
+                if (t == 0 && lastT == 0) { values[0] = @(v); return; }
+                t = lastT + 0.001;
+            }
+            [times addObject:@(t)];
+            [values addObject:@(v)];
+        };
+        for (NSDictionary *w in self.words) {
+            NSUInteger loc = [w[@"location"] unsignedIntegerValue], len = [w[@"length"] unsignedIntegerValue];
+            double s = [w[@"start"] doubleValue], e = [w[@"end"] doubleValue];
+            if (!isfinite(s) || !isfinite(e) || e <= s || loc >= text.length || !len) continue;
+            double from = fractionAt(loc), to = fractionAt(loc + MIN(text.length - loc, len));
+            if (s < 0 && e > 0) from += (to - from) * (-s / (e - s));
+            add(s, from);
+            add(e, to);
+        }
+        // 最后一个字之后还有时间才把剩余文字补齐。
+        if (times.lastObject.doubleValue < D - 1e-6) { [times addObject:@(D)]; [values addObject:@1]; }
+        else if (times.lastObject.doubleValue <= D) values[values.count - 1] = @1;
+    } else {
+        [times addObject:@(MAX(D, 0.001))];
+        [values addObject:@1];
+    }
+    self.fillTimes = times;
+    self.fillValues = values;
+    self.curveText = text;
+    self.curveDuration = D;
+    self.curveWidth = tw;
+    self.curveWords = self.words;
+}
+
+// 折线在 t 秒时的值（线性插值）
+- (double)fillAt:(double)t {
+    NSArray<NSNumber *> *T = self.fillTimes, *V = self.fillValues;
+    if (T.count < 2) return 1;
+    if (t <= T[0].doubleValue) return V[0].doubleValue;
+    for (NSUInteger i = 1; i < T.count; i++) {
+        double t1 = T[i].doubleValue;
+        if (t <= t1) {
+            double t0 = T[i-1].doubleValue, v0 = V[i-1].doubleValue, v1 = V[i].doubleValue;
+            return t1 > t0 ? v0 + (v1 - v0) * (t - t0) / (t1 - t0) : v1;
+        }
+    }
+    return V.lastObject.doubleValue;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self invalidate];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    CGFloat lw = self.truncates ? W : self.textWidth;
+    // Use center and bounds because the track may have an independent scrolling transform.
+    void (^place)(void) = ^{
+        self.track.bounds = CGRectMake(0, 0, lw, H);
+        self.track.center = CGPointMake(IKTextOrigin(W, lw, self.alignment, self.anchor) + lw / 2, H / 2);
+        self.baseLabel.frame = self.track.bounds;
+        self.topLabel.frame = self.track.bounds;
+    };
+    // 截断的行宽度跟着胶囊走，可以随胶囊的形变一起动画；
+    // 不截断的行宽度只取决于文字，换句时直接到位，不要被外层的弹簧动画带着伸缩
+    if (self.truncates) place();
+    else [UIView performWithoutAnimation:place];
+    if (!self.applied || fabs(self.appliedWidth - W) > 0.5) [self applyProgress];
+}
+
+// 按当前的进度参数摆好高亮遮罩和滚动位置；正在播放时再加上走到这一行结束的动画
+- (void)applyProgress {
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    CALayer *trackLayer = self.track.layer;
+    if (self.marqueeRunning) {
+        // 来回滚动要被打断了（暂停、宽度变化）：记下此刻滚到的位置
+        CALayer *shown = trackLayer.presentationLayer;
+        if (shown) self.restOffset = -[[shown valueForKeyPath:@"transform.translation.x"] doubleValue];
+        self.marqueeRunning = NO;
+    }
+    [trackLayer removeAnimationForKey:@"ik.scroll"];
+    [self.fillMask removeAnimationForKey:@"ik.fill"];
+
+    BOOL highlight = (self.highlightColor != nil);
+    self.topLabel.hidden = !highlight;
+    if (W <= 0 || H <= 0) { self.applied = NO; return; }
+    self.applied = YES;
+    self.appliedWidth = W;
+
+    CGFloat tw = self.textWidth;
+    CGFloat overflow = self.truncates ? 0 : MAX(0, tw - W);
+    BOOL scrolls = overflow > 0.5;
+    BOOL timed = self.duration > 0;
+    BOOL filling = highlight && self.fill && timed && tw > 0;
+    // 这一行唱到了第几秒，以及此刻填色前沿在哪里（0…1）：填色和滚动都由它决定
+    double now = 0, fill = 1;
+    if (timed) {
+        [self rebuildFillCurve];
+        now = self.playing ? CACurrentMediaTime() - self.startTime : self.pausedFraction * self.duration;
+        now = MAX(0, MIN(self.duration, now));
+        fill = [self fillAt:now];
+    }
+
+    // 滚动量是填色前沿的分段线性函数。填色时让前沿停在可见宽度的 55% 处，
+    // 所以开头和结尾不动、中间跟着前沿走；不填色时用中间 70% 的进度匀速滚完
+    double f1 = filling ? (W * 0.55) / tw : 0.15;
+    double f2 = filling ? (W * 0.55 + overflow) / tw : 0.85;
+    CGFloat (^offsetAt)(double) = ^CGFloat(double f) {
+        if (!scrolls || f2 <= f1) return 0;
+        return overflow * MAX(0, MIN(1, (f - f1) / (f2 - f1)));
+    };
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (filling) {
+        if (!self.fillMask) {
+            self.fillMask = [CALayer layer];
+            self.fillMask.backgroundColor = [UIColor blackColor].CGColor;
+            self.fillMask.anchorPoint = CGPointZero;
+        }
+        CALayer *m = self.fillMask;
+        m.position = CGPointZero;
+        m.bounds = CGRectMake(0, 0, tw, H);
+        m.transform = CATransform3DMakeScale(MAX(fill, 0.0001), 1, 1);
+        self.topLabel.layer.mask = m;
+    } else {
+        self.topLabel.layer.mask = nil;
+    }
+    // 没有时间信息的一行停在上次滚到的位置（暂停时不跳回开头）
+    CGFloat rest = (!timed && scrolls) ? MAX(0, MIN(self.restOffset, overflow)) : 0;
+    if (timed || !scrolls) self.restOffset = 0;
+    trackLayer.transform = CATransform3DMakeTranslation(timed ? -offsetAt(fill) : -rest, 0, 0);
+    [CATransaction commit];
+
+    if (!self.playing) return;
+
+    if (!timed) {
+        if (!scrolls) return;
+        // 没有时间信息（歌名等）：停一下，匀速滚到头，停一下，再滚回来。
+        // 之前滚到一半被打断的话，用 timeOffset 把动画的起点挪到那个位置，接着往前滚
+        double hold = 1.6, travel = MAX(1.5, overflow / 28.0), total = hold * 2 + travel;
+        CAKeyframeAnimation *s = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+        s.values = @[@0, @0, @(-overflow), @(-overflow)];
+        s.keyTimes = @[@0, @(hold / total), @((hold + travel) / total), @1];
+        s.duration = total;
+        if (rest > 0.5) s.timeOffset = hold + travel * (rest / overflow);
+        s.autoreverses = YES;
+        s.repeatCount = HUGE_VALF;
+        s.removedOnCompletion = NO;
+        [trackLayer addAnimation:s forKey:@"ik.scroll"];
+        self.marqueeRunning = YES;
+        return;
+    }
+
+    double remaining = self.duration - now;
+    if (remaining <= 0.001) return;
+    // 从现在到这一行结束，填色前沿的折线：拐点之外再加上穿过 f1、f2 的时刻（滚动开始和停下的地方）
+    NSMutableArray<NSNumber *> *ts = [NSMutableArray arrayWithObject:@(now)], *vs = [NSMutableArray arrayWithObject:@(fill)];
+    NSArray<NSNumber *> *T = self.fillTimes, *V = self.fillValues;
+    for (NSUInteger i = 1; i < T.count; i++) {
+        double t0 = T[i-1].doubleValue, t1 = T[i].doubleValue, v0 = V[i-1].doubleValue, v1 = V[i].doubleValue;
+        if (t0 >= self.duration) break;
+        if (t1 > self.duration) {
+            v1 = v0 + (v1 - v0) * (self.duration - t0) / (t1 - t0);
+            t1 = self.duration;
+        }
+        if (t1 <= now) continue;
+        if (scrolls && t1 > t0 && v1 > v0) {
+            for (NSNumber *f in @[@(f1), @(f2)]) {
+                double fv = f.doubleValue;
+                if (v0 < fv && fv < v1) {
+                    double tc = t0 + (fv - v0) * (t1 - t0) / (v1 - v0);
+                    if (tc > ts.lastObject.doubleValue && tc < t1) { [ts addObject:@(tc)]; [vs addObject:@(fv)]; }
+                }
+            }
+        }
+        if (t1 > ts.lastObject.doubleValue) { [ts addObject:@(t1)]; [vs addObject:@(v1)]; }
+    }
+    if (ts.count < 2) return;
+    NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray array], *scales = [NSMutableArray array], *offsets = [NSMutableArray array];
+    for (NSUInteger i = 0; i < ts.count; i++) {
+        double k = i + 1 == ts.count ? 1 : MAX(0, MIN(1, (ts[i].doubleValue - now) / remaining));
+        [keyTimes addObject:@(k)];
+        [scales addObject:@(MAX(vs[i].doubleValue, 0.0001))];
+        [offsets addObject:@(-offsetAt(vs[i].doubleValue))];
+    }
+    if (filling) {
+        CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
+        a.values = scales;
+        a.keyTimes = keyTimes;
+        a.duration = remaining;
+        a.calculationMode = kCAAnimationLinear;
+        a.fillMode = kCAFillModeForwards;
+        a.removedOnCompletion = NO;
+        [self.fillMask addAnimation:a forKey:@"ik.fill"];
+    }
+    if (scrolls) {
+        CAKeyframeAnimation *s = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+        s.values = offsets;
+        s.keyTimes = keyTimes;
+        s.duration = remaining;
+        s.calculationMode = kCAAnimationLinear;
+        s.fillMode = kCAFillModeForwards;
+        s.removedOnCompletion = NO;
+        [trackLayer addAnimation:s forKey:@"ik.scroll"];
+    }
+}
+
+@end
+
+#pragma mark - 进度环的遮罩
+
+// 以中心为顶点的扇形，从 12 点方向顺时针张开。尺寸固定得很大（远大于胶囊），
+// 所以胶囊变形时它只需要把中心对准环的中心：中心跟着同一个弹簧动画平移，扇形本身不用变
+@interface IKWedgeView : UIView
+@end
+
+@implementation IKWedgeView
++ (Class)layerClass { return [CAShapeLayer class]; }
+@end
+
+static const CGFloat IKWedgeSide = 2400;
+static const NSInteger IKWedgeSteps = 48;
+
+// 圆角矩形（宽 w、高 h、圆角 r）的边上，从顶部中点顺时针走过全长 p 倍的那个点，
+// 相对矩形中心的角度（弧度，12 点方向为 -π/2，顺时针增大，取值 [-π/2, 3π/2]）
+CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p) {
+    w = MAX(w, 1); h = MAX(h, 1);
+    r = MAX(0, MIN(r, MIN(w, h) / 2));
+    p = MAX(0, MIN(1, p));
+    CGFloat a = w / 2 - r, b = h - 2 * r, c = w - 2 * r, q = M_PI_2 * r;
+    CGFloat lengths[9] = { a, q, b, q, c, q, b, q, a };
+    CGFloat total = 0;
+    for (int i = 0; i < 9; i++) total += lengths[i];
+    CGFloat s = p * total, x = w / 2, y = 0;
+    for (int i = 0; i < 9; i++) {
+        CGFloat len = lengths[i];
+        CGFloat t = (i == 8 || s <= len) ? (len > 0 ? MIN(1, s / len) : 1) : -1;
+        if (t < 0) { s -= len; continue; }
+        CGFloat ang;
+        switch (i) {
+            case 0: x = w / 2 + a * t; y = 0; break;
+            case 1: ang = -M_PI_2 + M_PI_2 * t; x = w - r + r * cos(ang); y = r + r * sin(ang); break;
+            case 2: x = w; y = r + b * t; break;
+            case 3: ang = M_PI_2 * t; x = w - r + r * cos(ang); y = h - r + r * sin(ang); break;
+            case 4: x = w - r - c * t; y = h; break;
+            case 5: ang = M_PI_2 + M_PI_2 * t; x = r + r * cos(ang); y = h - r + r * sin(ang); break;
+            case 6: x = 0; y = h - r - b * t; break;
+            case 7: ang = M_PI + M_PI_2 * t; x = r + r * cos(ang); y = r + r * sin(ang); break;
+            default: x = r + a * t; y = 0; break;
+        }
+        break;
+    }
+    if (p >= 1) return M_PI * 1.5;
+    CGFloat angle = atan2(y - h / 2, x - w / 2);
+    if (angle < -M_PI_2 - 1e-6) angle += 2 * M_PI;
+    // 走到最后一小段（回到 12 点左侧）时 atan2 会接近 -π/2，按整圈处理
+    if (p > 0.5 && angle < 0 && x <= w / 2) angle += 2 * M_PI;
+    return MAX(-M_PI_2, MIN(M_PI * 1.5, angle));
+}
+
 #pragma mark - 岛
 
+typedef NS_ENUM(NSInteger, IKTextKind) {
+    IKTextKindPlain = 0,   // 歌名 + 歌手
+    IKTextKindLyric,       // 歌词（双行时上面是歌名）
+    IKTextKindNotif,       // 通知标题 + 正文
+};
+
 @interface IKIslandView ()
+@property (nonatomic, strong) IKGlassSurface *glassSurface;
+@property (nonatomic, strong) UIView *nativeCover;
+@property (nonatomic, strong) UIView *content;       // 除黑色底以外的所有内容，可以单独淡出
 @property (nonatomic, strong) IKCoverView *cover;
 @property (nonatomic, strong) IKBarsView *barsView;
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *appLabel;
-@property (nonatomic, strong) UILabel *label1;
-@property (nonatomic, strong) UILabel *label2;
+@property (nonatomic, strong) IKLineView *row1;
+@property (nonatomic, strong) IKLineView *row2;
+@property (nonatomic, copy) NSArray<NSString *> *lyricsBefore, *lyricsAfter;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *contextLabels;
 @property (nonatomic) BOOL iconRound;
-@property (nonatomic, strong) UILabel *label1H;      // 当前行的高亮层，叠在 label1 上
-@property (nonatomic, strong) UILabel *label2H;      // 双行模式下当前歌词的高亮层
-@property (nonatomic, strong) CALayer *sweepMask;
-@property (nonatomic) double sweepStart;             // 这一行开始的时刻（CACurrentMediaTime 基准）
-@property (nonatomic) double sweepDuration;
-@property (nonatomic) double sweepPausedFraction;
-@property (nonatomic) BOOL sweepPlaying;
-@property (nonatomic, strong) CAShapeLayer *ringTrack;
-@property (nonatomic, strong) CAShapeLayer *ring;
+@property (nonatomic) IKTextKind textKind;
+@property (nonatomic, strong) CADisplayLink *sizeLink;
+@property (nonatomic) BOOL resizingShell;
+@property (nonatomic) CGSize drawnSize;
+@property (nonatomic) CGSize drawnFit;                 // 形变期间按它判断内容放不放得下（变小时比 drawnSize 小）
+// 进度环。不放在 content 里：content 在形变时逐帧排版，会比胶囊慢一帧；
+// 环用视图的描边画，尺寸和圆角在同一个动画块里设置，跟胶囊用同一条弹簧曲线，形变时不用藏起来。
+//   ringHolder 透明度跟随 contentAlpha（收进开孔时一起淡出），ringBox 透明度表示开没开进度环
+@property (nonatomic, strong) UIView *ringHolder;
+@property (nonatomic, strong) UIView *ringBox;
+@property (nonatomic, strong) UIView *ringTrack;
+@property (nonatomic, strong) UIView *ring;
+@property (nonatomic, strong) IKWedgeView *ringWedge;
+@property (nonatomic) CGSize wedgeSize;                 // 遮罩扇形是按多大的胶囊算的
+@property (nonatomic, weak) UIView *fadingSnapshot;
+@property (nonatomic, strong) UIView *recordDot;       // 录屏红点（录屏状态里在左边，音乐状态里在音柱左边）
+@property (nonatomic, strong) UILabel *recordLabel;    // 录屏时长
+// 流光描边：glowBorderView 铺满胶囊，用 glowMask（只有一圈描边的视图）当遮罩，里面的 glowSpinner 是一大块
+// 锥形渐变，绕自己的中心匀速旋转。三个视图的位置、尺寸、圆角都在 layoutShell 里设置，和胶囊同一个动画
+@property (nonatomic, strong) UIView *glowBorderView;
+@property (nonatomic, strong) UIView *glowSpinner;
+@property (nonatomic, strong) CAGradientLayer *glowGradient;
+@property (nonatomic, strong) UIView *glowMask;
+// 呼吸背光：backlight 放在胶囊的父视图里、胶囊的下面，frame、transform、透明度都跟着胶囊走。
+// 里面几块彩色圆角条（caster）藏在胶囊背后，只有它们的阴影从胶囊下沿漫出来；breather 负责一呼一吸
+@property (nonatomic, strong) UIView *backlight;
+@property (nonatomic, strong) UIView *backlightBreather;
+@property (nonatomic, copy) NSArray<UIView *> *casters;
 @end
 
-@implementation IKIslandView
+static const CGFloat IKGlowSide = 900;       // 锥形渐变那一块的边长，远大于胶囊
+static const CGFloat IKGlowWidth = 2.5;      // 流光描边的宽度
+static const NSUInteger IKCasterCount = 3;
+
+// Four damped coordinates describe the drop. Width and height exchange a
+// small amount of deformation as the rim stretches. All units are pt and s.
+typedef struct { CGFloat value, velocity; } IKDropAxis;
+
+static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CGFloat damping,
+                           CGFloat lower, CGFloat upper, CGFloat dt) {
+    CGFloat acceleration = frequency * frequency * (goal - axis->value)
+                         - 2 * damping * frequency * axis->velocity;
+    axis->velocity += acceleration * dt;
+    axis->value += axis->velocity * dt;
+    if (axis->value < lower || axis->value > upper) {
+        axis->value = MIN(upper, MAX(lower, axis->value));
+        axis->velocity = 0;
+    }
+}
+
+@implementation IKIslandView {
+    IKDropAxis _dropWidth, _dropHeight, _dropMidX, _dropTop;
+    CGRect _dropStart, _dropTarget;
+    CFTimeInterval _dropLastTime;
+    BOOL _dropMoving;
+    CFTimeInterval _firstTick, _previousTick, _largestTickGap;
+    NSUInteger _tickIntervals;
+    NSInteger _requestedHz;
+    NSDictionary *_lastMotionSample;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -187,6 +783,71 @@
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _lyricLines = 2;
         _cutoutWidth = 126;
+        _cutoutBand = 37;
+        _lyricEffect = 1;
+        _lyricFontSize = 16;
+        _contentAlpha = 1;
+
+        _ringHolder = [[UIView alloc] initWithFrame:self.bounds];
+        _ringHolder.userInteractionEnabled = NO;
+        _ringBox = [[UIView alloc] initWithFrame:self.bounds];
+        _ringBox.alpha = 0;
+        [_ringHolder addSubview:_ringBox];
+        _ringTrack = [UIView new];
+        _ring = [UIView new];
+        for (UIView *v in @[_ringTrack, _ring]) {
+            v.layer.borderWidth = 2;
+            v.layer.cornerCurve = kCACornerCurveContinuous;
+            [_ringBox addSubview:v];
+        }
+        _ringTrack.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
+        _ringWedge = [[IKWedgeView alloc] initWithFrame:CGRectMake(0, 0, IKWedgeSide, IKWedgeSide)];
+        _ringWedge.userInteractionEnabled = NO;
+        ((CAShapeLayer *)_ringWedge.layer).fillColor = [UIColor blackColor].CGColor;
+        _ring.maskView = _ringWedge;
+        [self addSubview:_ringHolder];
+
+        _glowBorderView = [[UIView alloc] initWithFrame:self.bounds];
+        _glowBorderView.userInteractionEnabled = NO;
+        _glowBorderView.alpha = 0;
+        _glowSpinner = [[UIView alloc] initWithFrame:CGRectMake(0, 0, IKGlowSide, IKGlowSide)];
+        _glowGradient = [CAGradientLayer layer];
+        _glowGradient.type = kCAGradientLayerConic;
+        _glowGradient.startPoint = CGPointMake(0.5, 0.5);
+        _glowGradient.endPoint = CGPointMake(0.5, 0);
+        _glowGradient.frame = _glowSpinner.bounds;
+        [_glowSpinner.layer addSublayer:_glowGradient];
+        [_glowBorderView addSubview:_glowSpinner];
+        _glowMask = [UIView new];
+        _glowMask.layer.borderWidth = IKGlowWidth;
+        _glowMask.layer.borderColor = [UIColor blackColor].CGColor;
+        _glowMask.layer.cornerCurve = kCACornerCurveContinuous;
+        _glowBorderView.maskView = _glowMask;
+        [self addSubview:_glowBorderView];
+
+        _backlight = [UIView new];
+        _backlight.userInteractionEnabled = NO;
+        _backlight.alpha = 0;
+        _backlightBreather = [UIView new];
+        [_backlight addSubview:_backlightBreather];
+        _backlightRadius = 32;
+        NSMutableArray *casters = [NSMutableArray array];
+        for (NSUInteger i = 0; i < IKCasterCount; i++) {
+            UIView *caster = [UIView new];
+            caster.layer.shadowOpacity = 0.95;
+            caster.layer.shadowRadius = _backlightRadius * 0.75;
+            caster.layer.shadowOffset = CGSizeMake(0, _backlightRadius * 0.4);
+            [_backlightBreather addSubview:caster];
+            [casters addObject:caster];
+        }
+        _casters = casters;
+        _glowSeconds = 5;
+        _glowColors = @[[UIColor cyanColor], [UIColor magentaColor], [UIColor yellowColor]];
+        [self applyGlowColors];
+
+        _content = [[UIView alloc] initWithFrame:self.bounds];
+        _content.userInteractionEnabled = NO;
+        [self addSubview:_content];
 
         _cover = [IKCoverView new];
         _barsView = [IKBarsView new];
@@ -201,44 +862,24 @@
         _appLabel.textColor = [UIColor colorWithWhite:0.66 alpha:1];
         _appLabel.textAlignment = NSTextAlignmentRight;
 
-        _label1 = [UILabel new];
-        _label1.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
-        _label1.lineBreakMode = NSLineBreakByTruncatingTail;
+        _row1 = [IKLineView new];
+        _row2 = [IKLineView new];
 
-        _label2 = [UILabel new];
-        _label2.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-        _label2.textColor = [UIColor colorWithWhite:0.66 alpha:1];
-        _label2.lineBreakMode = NSLineBreakByTruncatingTail;
-
-        for (UIView *v in @[_cover, _barsView, _iconView, _appLabel, _label1, _label2]) [self addSubview:v];
-
-        _label1H = [UILabel new];
-        _label1H.font = _label1.font;
-        _label1H.lineBreakMode = NSLineBreakByTruncatingTail;
-        _label1H.hidden = YES;
-        [self addSubview:_label1H];
-        _label2H = [UILabel new];
-        _label2H.font = _label2.font;
-        _label2H.lineBreakMode = NSLineBreakByTruncatingTail;
-        _label2H.hidden = YES;
-        [self addSubview:_label2H];
-        _lyricEffect = 1;
-        _lyricFontSize = 16;
-
-        _ringTrack = [CAShapeLayer layer];
-        _ringTrack.fillColor = [UIColor clearColor].CGColor;
-        _ringTrack.strokeColor = [UIColor colorWithWhite:1 alpha:0.14].CGColor;
-        _ringTrack.lineWidth = 2;
-        _ring = [CAShapeLayer layer];
-        _ring.fillColor = [UIColor clearColor].CGColor;
-        _ring.lineWidth = 2;
-        _ring.lineCap = kCALineCapRound;
-        _ring.strokeEnd = 0;
-        _ringTrack.hidden = YES;
-        _ring.hidden = YES;
-        [self.layer addSublayer:_ringTrack];
-        [self.layer addSublayer:_ring];
+        _recordDot = [UIView new];
+        _recordDot.backgroundColor = [UIColor colorWithRed:1 green:0.23 blue:0.19 alpha:1];
+        _recordDot.hidden = YES;
+        _recordLabel = [UILabel new];
+        _recordLabel.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
+        _recordLabel.textColor = [UIColor colorWithRed:1 green:0.27 blue:0.23 alpha:1];
+        _recordLabel.textAlignment = NSTextAlignmentRight;
+        _recordLabel.adjustsFontSizeToFitWidth = YES;
+        _recordLabel.minimumScaleFactor = 0.7;
+        _recordLabel.text = @"00:00";
+        _recordLabel.hidden = YES;
+        for (UIView *v in @[_cover, _barsView, _iconView, _appLabel, _row1, _row2, _recordDot, _recordLabel]) [_content addSubview:v];
+        [self applyFonts];
         self.accent = [UIColor whiteColor];
+        [self applyWedgeAnimated:NO];
     }
     return self;
 }
@@ -247,158 +888,633 @@
     _accent = accent;
     self.cover.accent = accent;
     [self.barsView setColor:accent];
-    [self applyColors];
+    [self applyTextStyles];
 }
 
-- (void)applyColors {
-    BOOL notif = (self.state == IKStateNotif);
+// 每一行用什么颜色、要不要高亮层，取决于现在显示的是哪一类文字
+- (void)applyTextStyles {
+    BOOL glassMusic = self.liquidGlass && self.textKind != IKTextKindNotif;
+    UIColor *dim = [UIColor colorWithWhite:1 alpha:glassMusic ? 0.82 : 0.5];
+    UIColor *title = self.titleColor ?: [UIColor whiteColor];
     UIColor *lyric = self.lyricColor ?: self.accent;
-    // 双行时第一行是歌名，第二行是当前歌词。高亮层只覆盖当前歌词。
-    self.label1.textColor = notif ? [UIColor whiteColor]
-                                  : (self.lyricLines >= 2 ? [UIColor colorWithWhite:1 alpha:0.66]
-                                                          : [UIColor colorWithWhite:1 alpha:0.5]);
-    self.label2.textColor = notif ? [UIColor colorWithWhite:1 alpha:0.66]
-                                  : [UIColor colorWithWhite:1 alpha:0.5];
-    self.label1H.textColor = lyric;
-    self.label2H.textColor = lyric;
-    self.ring.strokeColor = (self.ringColor ?: self.accent).CGColor;
+    UIColor *c1 = title, *c2 = dim, *h1 = nil, *h2 = nil;
+    BOOL truncates = NO;
+    switch (self.textKind) {
+        case IKTextKindNotif:
+            c1 = self.notifTitleColor ?: [UIColor whiteColor];
+            c2 = self.notifMessageColor ?: [UIColor colorWithWhite:1 alpha:0.66];
+            truncates = YES;
+            break;
+        case IKTextKindLyric:
+            // 双行：第一行歌名（自己的颜色，不带高亮），第二行歌词。单行：只有歌词
+            if (self.lyricLines >= 2) { h2 = lyric; }
+            else { c1 = dim; h1 = lyric; }
+            break;
+        case IKTextKindPlain:
+            break;
+    }
+    self.row1.textColor = c1;
+    // 悬挂歌词只有开孔正下方一行，默认居中；选了“自定义”时照样按偏移摆
+    NSInteger align = self.lyricAlignment;
+    if (self.state == IKStateLyricHang && align != 3) align = 1;
+    self.row1.alignment = self.textKind == IKTextKindNotif ? 0 : align;
+    self.row2.alignment = self.row1.alignment;
+    self.row1.highlightColor = h1;
+    self.row1.truncates = truncates;
+    self.row2.textColor = c2;
+    self.row2.highlightColor = h2;
+    self.row2.truncates = truncates;
+    self.appLabel.textColor = self.notifTitleColor ?: [UIColor colorWithWhite:1 alpha:0.66];
+    self.ring.layer.borderColor = (self.ringColor ?: self.accent).CGColor;
 }
 
-- (void)setLyricColor:(UIColor *)lyricColor { _lyricColor = lyricColor; [self applyColors]; }
-- (void)setRingColor:(UIColor *)ringColor { _ringColor = ringColor; [self applyColors]; }
-
-- (void)setLyricEffect:(NSInteger)lyricEffect {
-    if (_lyricEffect == lyricEffect) return;
-    _lyricEffect = lyricEffect;
-    [self applySweep];
+- (void)applyFonts {
+    CGFloat size = self.lyricFontSize;
+    if (self.state == IKStateLyricHang) {
+        // 悬挂歌词的字要小，才能塞进开孔下面那一条
+        CGFloat small = MAX(11, MIN(13, size - 4));
+        self.row1.font = [UIFont systemFontOfSize:small weight:UIFontWeightMedium];
+        self.row2.font = self.row1.font;
+        return;
+    }
+    self.row1.font = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
+    self.row2.font = [UIFont systemFontOfSize:MAX(11, size - 3) weight:UIFontWeightRegular];
 }
+
+- (void)setLyricColor:(UIColor *)lyricColor { _lyricColor = lyricColor; [self applyTextStyles]; }
+- (void)setTitleColor:(UIColor *)titleColor { _titleColor = titleColor; [self applyTextStyles]; }
+- (void)setRingColor:(UIColor *)ringColor { _ringColor = ringColor; [self applyTextStyles]; }
+- (void)setNotifTitleColor:(UIColor *)color { _notifTitleColor = color; [self applyTextStyles]; }
+- (void)setNotifMessageColor:(UIColor *)color { _notifMessageColor = color; [self applyTextStyles]; }
 
 - (void)setLyricFontSize:(CGFloat)size {
     if (fabs(_lyricFontSize - size) < 0.1) return;
     _lyricFontSize = size;
-    self.label1.font = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
-    self.label1H.font = self.label1.font;
-    self.label2.font = [UIFont systemFontOfSize:MAX(11, size - 3) weight:UIFontWeightRegular];
-    self.label2H.font = self.label2.font;
-    [self applySweep];
+    [self applyFonts];
 }
 
 - (void)setState:(IKState)state {
+    BOOL hangChanged = (state == IKStateLyricHang) != (_state == IKStateLyricHang);
     _state = state;
-    [self applyColors];
+    self.cover.squared = (state == IKStateLyricHang && self.hangSquareCover);
+    [self updateRecordPulse];
+    if (hangChanged) {
+        [self applyFonts];
+        [self applyTextStyles];
+    }
     [self setNeedsLayout];
 }
 
+#pragma mark 流光描边和呼吸背光
+
+- (void)applyGlowColors {
+    NSArray<UIColor *> *colors = self.glowColors.count >= 2 ? self.glowColors : @[[UIColor whiteColor], [UIColor grayColor]];
+    NSMutableArray *cg = [NSMutableArray array];
+    for (UIColor *c in colors) [cg addObject:(__bridge id)c.CGColor];
+    [cg addObject:(__bridge id)colors.firstObject.CGColor];   // 首尾同色，转起来没有接缝
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.glowGradient.colors = cg;
+    for (NSUInteger i = 0; i < self.casters.count; i++) {
+        // 几块背光从预设颜色里等间隔取色
+        UIColor *c = colors[(i * colors.count) / self.casters.count];
+        self.casters[i].backgroundColor = self.liquidGlass ? UIColor.clearColor : c;
+        self.casters[i].layer.shadowColor = c.CGColor;
+    }
+    [CATransaction commit];
+}
+
+- (void)setGlowColors:(NSArray<UIColor *> *)glowColors {
+    if ([_glowColors isEqualToArray:glowColors]) return;
+    _glowColors = [glowColors copy];
+    [self applyGlowColors];
+}
+
+- (void)setGlowSeconds:(double)glowSeconds {
+    if (fabs(_glowSeconds - glowSeconds) < 0.01) return;
+    _glowSeconds = glowSeconds;
+    [self.glowSpinner.layer removeAnimationForKey:@"ik.glowSpin"];
+    [self updateGlowAnimations];
+}
+
+- (void)setGlowBorder:(BOOL)glowBorder {
+    if (_glowBorder == glowBorder) return;
+    _glowBorder = glowBorder;
+    self.wedgeSize = CGSizeZero;   // 进度环要往里让，扇形按新的位置重算
+    [self syncGlowAlpha];
+    [self updateGlowAnimations];
+    [self setNeedsLayout];
+}
+
+- (void)setGlowBacklight:(BOOL)glowBacklight {
+    if (_glowBacklight == glowBacklight) return;
+    _glowBacklight = glowBacklight;
+    [self syncGlowAlpha];
+    [self updateGlowAnimations];
+    [self setNeedsLayout];
+}
+
+- (void)setBacklightRadius:(CGFloat)radius {
+    radius = isfinite(radius) ? MIN(48, MAX(16, radius)) : 32;
+    if (_backlightRadius == radius) return;
+    _backlightRadius = radius;
+    for (UIView *caster in self.casters) {
+        caster.layer.shadowRadius = radius * 0.75;
+        caster.layer.shadowOffset = CGSizeMake(0, radius * 0.4);
+    }
+    [self.backlightBreather.layer removeAnimationForKey:@"ik.breath"];
+    [self updateGlowAnimations];
+    [self setNeedsLayout];
+}
+
+// 描边跟着内容的透明度；背光在胶囊外面，还要乘上胶囊自己的透明度
+- (void)syncGlowAlpha {
+    self.glowBorderView.alpha = self.glowBorder && !self.liquidGlass ? self.contentAlpha : 0;
+    self.backlight.alpha = self.glowBacklight ? self.alpha * self.contentAlpha : 0;
+    self.backlight.hidden = self.hidden;
+}
+
+// 旋转和呼吸是一直跑的动画，交给渲染服务，不占主线程。关掉时移除
+- (void)updateGlowAnimations {
+    CALayer *spin = self.glowSpinner.layer;
+    if (self.glowBorder && !self.liquidGlass && self.window) {
+        if (![spin animationForKey:@"ik.glowSpin"]) {
+            CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            a.fromValue = @0;
+            a.toValue = @(M_PI * 2);
+            a.duration = MAX(1, self.glowSeconds);
+            a.repeatCount = HUGE_VALF;
+            a.removedOnCompletion = NO;
+            [spin addAnimation:a forKey:@"ik.glowSpin"];
+        }
+    } else {
+        [spin removeAnimationForKey:@"ik.glowSpin"];
+    }
+    CALayer *breath = self.backlightBreather.layer;
+    BOOL on = self.glowBacklight && self.window;
+    if (on && ![breath animationForKey:@"ik.breath"]) {
+        CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        a.fromValue = @0.35;
+        a.toValue = @1;
+        a.duration = 2.6;
+        a.autoreverses = YES;
+        a.repeatCount = HUGE_VALF;
+        a.removedOnCompletion = NO;
+        a.timingFunction = ease;
+        [breath addAnimation:a forKey:@"ik.breath"];
+        for (UIView *caster in self.casters) {
+            // 模糊半径跟着呼吸变：亮的时候光散得更开
+            CABasicAnimation *blur = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
+            blur.fromValue = @(self.backlightRadius / 2);
+            blur.toValue = @(self.backlightRadius);
+            blur.duration = 2.6;
+            blur.autoreverses = YES;
+            blur.repeatCount = HUGE_VALF;
+            blur.removedOnCompletion = NO;
+            blur.timingFunction = ease;
+            [caster.layer addAnimation:blur forKey:@"ik.breathBlur"];
+        }
+    } else if (!on) {
+        [breath removeAnimationForKey:@"ik.breath"];
+        for (UIView *caster in self.casters) [caster.layer removeAnimationForKey:@"ik.breathBlur"];
+    }
+}
+
+// 背光是胶囊父视图里的另一个视图：胶囊换父视图、改位置、改透明度、做缩放时它都照着做。
+// 这些设置如果发生在动画块里，背光就拿到同一个动画
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    if (self.superview) {
+        [self.superview insertSubview:self.backlight belowSubview:self];
+        self.backlight.frame = self.frame;
+    } else {
+        [self.backlight removeFromSuperview];
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window && _dropMoving) [self finishGlassMorph];
+    [self updateGlowAnimations];
+}
+
+- (void)setFrame:(CGRect)frame {
+    BOOL moved = !CGPointEqualToPoint(self.frame.origin, frame.origin);
+    [super setFrame:frame];
+    self.backlight.frame = frame;
+    if (moved && self.glassSurface && !CGRectIsEmpty(self.nativeIslandFrame)) [self setNeedsLayout];
+}
+
+- (void)setTransform:(CGAffineTransform)transform {
+    [super setTransform:transform];
+    self.backlight.transform = transform;
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    [super setAlpha:alpha];
+    [self syncGlowAlpha];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    [self syncGlowAlpha];
+}
+
+// 背光条藏在胶囊下半部背后，离边留够距离，圆头不会从胶囊的圆角外面露出来
+- (void)layoutBacklightForSize:(CGSize)size {
+    // Keep the coloured light outside a transparent shell. The larger backing
+    // surface leaves room for the shadow even when its centre is punched out.
+    BOOL cutOut = self.liquidGlass && self.glowBacklight;
+    CGFloat pad = cutOut ? ceil(self.backlightRadius * 3) : 0;
+    self.backlightBreather.frame = CGRectInset((CGRect){CGPointZero, size}, -pad, -pad);
+    if (cutOut) {
+        CAShapeLayer *mask = (CAShapeLayer *)self.backlightBreather.layer.mask;
+        if (!mask) {
+            mask = [CAShapeLayer layer];
+            mask.fillRule = kCAFillRuleEvenOdd;
+            mask.actions = @{@"path":NSNull.null, @"bounds":NSNull.null, @"position":NSNull.null};
+            self.backlightBreather.layer.mask = mask;
+        }
+        mask.frame = self.backlightBreather.bounds;
+        UIBezierPath *outside = [UIBezierPath bezierPathWithRect:mask.bounds];
+        [outside appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(pad, pad, size.width, size.height)
+                                                       cornerRadius:[self shellRadiusForSize:size]]];
+        mask.path = outside.CGPath;
+    } else {
+        self.backlightBreather.layer.mask = nil;
+    }
+    CGFloat inset = MAX(6, 24 - self.backlightRadius * 0.375), h = MAX(4, MIN(size.height * 0.4, 22));
+    CGFloat y = size.height - h - 4, span = MAX(0, size.width - 2 * inset);
+    NSUInteger n = self.casters.count;
+    CGFloat each = n ? span / n : 0, w = each * 1.3;
+    for (NSUInteger i = 0; i < n; i++) {
+        UIView *caster = self.casters[i];
+        CGFloat x = inset + each * i - (w - each) / 2;
+        x = MAX(inset, MIN(x, inset + span - w));
+        caster.frame = CGRectMake(x + pad, y + pad, MAX(0, w), h);
+        caster.layer.cornerRadius = h / 2;
+        caster.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:caster.bounds cornerRadius:h / 2].CGPath;
+    }
+}
+
+- (CGFloat)ringInset {
+    // 开了流光描边时，进度环让到描边里面去
+    return self.glowBorder && !self.liquidGlass ? IKGlowWidth + 1 : 0.5;
+}
+
+- (void)setHangSquareCover:(BOOL)hangSquareCover {
+    _hangSquareCover = hangSquareCover;
+    self.cover.squared = (self.state == IKStateLyricHang && hangSquareCover);
+}
+
+- (void)setRecording:(BOOL)recording {
+    if (_recording == recording) return;
+    _recording = recording;
+    [self updateRecordPulse];
+    [self setNeedsLayout];
+}
+
+- (void)setRecordElapsed:(NSTimeInterval)recordElapsed {
+    _recordElapsed = recordElapsed;
+    NSInteger t = (NSInteger)MAX(0, floor(recordElapsed));
+    self.recordLabel.text = t >= 3600
+        ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)(t / 3600), (long)(t / 60 % 60), (long)(t % 60)]
+        : [NSString stringWithFormat:@"%02ld:%02ld", (long)(t / 60), (long)(t % 60)];
+}
+
+// 红点一呼一吸地闪，表示正在录
+- (void)updateRecordPulse {
+    CALayer *dot = self.recordDot.layer;
+    BOOL on = self.recording || self.state == IKStateRecord;
+    if (!on) { [dot removeAnimationForKey:@"ik.recordPulse"]; return; }
+    if ([dot animationForKey:@"ik.recordPulse"]) return;
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    a.fromValue = @1;
+    a.toValue = @0.3;
+    a.duration = 0.8;
+    a.autoreverses = YES;
+    a.repeatCount = HUGE_VALF;
+    a.removedOnCompletion = NO;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [dot addAnimation:a forKey:@"ik.recordPulse"];
+}
+
 - (void)setCoversCutout:(BOOL)coversCutout {
+    if (_coversCutout != coversCutout) self.wedgeSize = CGSizeZero; // 圆角变了，扇形要重算
     _coversCutout = coversCutout;
     [self setNeedsLayout];
 }
 
-- (void)setLyricLines:(NSInteger)lyricLines {
-    _lyricLines = lyricLines;
-    [self applyColors];
+- (void)setCutoutBand:(CGFloat)cutoutBand {
+    if (fabs(_cutoutBand - cutoutBand) < 0.01) return;
+    _cutoutBand = cutoutBand;
     [self setNeedsLayout];
 }
 
-- (void)setLine1:(NSString *)l1 line2:(NSString *)l2 {
-    if (![(l1 ?: @"") isEqualToString:self.label1.text ?: @""]) {
-        CATransition *t = [CATransition animation];
-        t.type = kCATransitionFade;
-        t.duration = 0.2;
-        [self.label1.layer addAnimation:t forKey:@"ik.fade"];
-        [self.label2.layer addAnimation:t forKey:@"ik.fade"];
-    }
-    self.label1.text = l1;
-    self.label1H.text = l1;
-    self.label2.text = l2;
-    self.label2H.text = l2;
-    self.sweepDuration = 0; // 没有时间信息：整行高亮
-    [self applySweep];
+- (void)setLyricLines:(NSInteger)lyricLines {
+    if (_lyricLines == lyricLines) return;
+    _lyricLines = lyricLines;
+    [self applyTextStyles];
+    [self setNeedsLayout];
 }
 
-- (void)setLyricCurrent:(NSString *)current next:(NSString *)next
-           lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
-    BOOL two = self.lyricLines >= 2;
-    BOOL changed = ![(current ?: @"") isEqualToString:(two ? self.label2.text : self.label1.text) ?: @""];
-    if (changed) {
-        // 换行：旧的一行向上滑出，新的一行从下面滑入（“淡入”效果时改为淡入）
-        CATransition *t = [CATransition animation];
-        if (self.lyricEffect == 2) {
-            t.type = kCATransitionFade;
-        } else {
-            t.type = kCATransitionPush;
-            t.subtype = kCATransitionFromTop;
+- (void)setLyricAlignment:(NSInteger)lyricAlignment {
+    if (_lyricAlignment == lyricAlignment) return;
+    _lyricAlignment = lyricAlignment;
+    [self applyTextStyles];
+    [self setNeedsLayout];
+}
+
+- (void)setLyricOffsetX:(CGFloat)lyricOffsetX {
+    if (fabs(_lyricOffsetX - lyricOffsetX) < 0.01) return;
+    _lyricOffsetX = lyricOffsetX;
+    [self setNeedsLayout];
+}
+
+- (void)setLyricOffsetY:(CGFloat)lyricOffsetY {
+    if (fabs(_lyricOffsetY - lyricOffsetY) < 0.01) return;
+    _lyricOffsetY = lyricOffsetY;
+    [self setNeedsLayout];
+}
+
+- (void)setContentAlpha:(CGFloat)contentAlpha {
+    _contentAlpha = contentAlpha;
+    self.content.alpha = contentAlpha;
+    self.ringHolder.alpha = contentAlpha * (self.liquidGlass ? 0.55 : 1);
+    [self syncGlowAlpha];
+}
+
+- (void)setOutlineOnly:(BOOL)outlineOnly {
+    _outlineOnly = outlineOnly;
+    self.backgroundColor = outlineOnly || self.liquidGlass ? UIColor.clearColor : UIColor.blackColor;
+    self.opaque = !outlineOnly && !self.liquidGlass;
+    self.glassSurface.hidden = outlineOnly;
+    if (outlineOnly) self.nativeCover.hidden = YES;
+    [self setNeedsLayout];
+    // 红色在白底和黑色的系统岛上都看得清
+    self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.33 alpha:1].CGColor;
+    self.layer.borderWidth = outlineOnly ? 1.5 : 0;
+}
+
+- (void)setLiquidGlass:(BOOL)glass {
+    if (_liquidGlass == glass) return;
+    if (!glass && _dropMoving) [self finishGlassMorph];
+    _liquidGlass = glass;
+    if (glass) {
+        self.nativeCover = [UIView new];
+        self.nativeCover.hidden = YES;
+        self.nativeCover.clipsToBounds = YES;
+#if __has_include("TrollSpeed-Swift.h")
+        UIView *ink = [UIView new];
+        ink.backgroundColor = UIColor.blackColor;
+        ink.userInteractionEnabled = NO;
+        ScreenshotInvisibleContainer *shield = [[ScreenshotInvisibleContainer alloc] initWithContent:ink];
+        [shield setupContainerAsHideContentInScreenshots];
+        UIView *canvas = shield.hiddenContainer;
+        if (canvas && ink.superview == canvas) {
+            shield.frame = self.nativeCover.bounds;
+            shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [self.nativeCover addSubview:shield];
         }
-        t.duration = 0.32;
-        t.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        for (UIView *v in @[self.label1, self.label1H, self.label2, self.label2H]) {
-            v.clipsToBounds = YES;
-            [v.layer addAnimation:t forKey:@"ik.line"];
-        }
-    }
-    if (two) {
-        self.label1.text = next;
-        self.label1H.text = next;
-        self.label2.text = current;
-        self.label2H.text = current;
+#endif
+        self.nativeCover.userInteractionEnabled = NO;
+        self.nativeCover.layer.cornerCurve = kCACornerCurveContinuous;
+        [self insertSubview:self.nativeCover atIndex:0];
+        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds];
+        self.glassSurface.geometryTransition = self.resizingShell;
+        [self insertSubview:self.glassSurface belowSubview:self.nativeCover];
+        if (_pressed) self.content.transform = CGAffineTransformIdentity;
     } else {
-        self.label1.text = current;
-        self.label1H.text = current;
-        self.label2.text = @"";
-        self.label2H.text = @"";
+        [self.glassSurface removeFromSuperview];
+        [self.nativeCover removeFromSuperview];
+        self.glassSurface = nil;
+        self.nativeCover = nil;
     }
-
-    self.sweepDuration = lineDuration;
-    self.sweepPlaying = playing;
-    self.sweepPausedFraction = lineDuration > 0 ? MAX(0, MIN(1, elapsed / lineDuration)) : 1;
-    self.sweepStart = CACurrentMediaTime() - elapsed;
-    [self applySweep];
+    IKGlassTextShadow(self.recordLabel, glass);
+    [self applyTextStyles];
+    self.ring.layer.borderWidth = self.ringTrack.layer.borderWidth = glass ? 1 : 2;
+    self.wedgeSize = CGSizeZero;
+    self.contentAlpha = _contentAlpha;
+    [self updateGlowAnimations];
+    [self applyGlowColors];
+    self.outlineOnly = _outlineOnly;
+    [self setNeedsLayout];
 }
 
-// 当前行从左到右填色：用一个宽度随时间增长的遮罩盖在高亮层上
-- (void)applySweep {
-    UILabel *highlight = self.lyricLines >= 2 ? self.label2H : self.label1H;
-    CALayer *host = highlight.layer;
-    if (self.lyricEffect != 1 || self.sweepDuration <= 0 || highlight.hidden) {
-        self.label1H.layer.mask = nil;
-        self.label2H.layer.mask = nil;
+- (void)setNativeIslandFrame:(CGRect)frame {
+    if (CGRectEqualToRect(_nativeIslandFrame, frame)) return;
+    _nativeIslandFrame = frame;
+    [self setNeedsLayout];
+}
+
+- (void)setHasNativeActivity:(BOOL)active {
+    if (_hasNativeActivity == active) return;
+    _hasNativeActivity = active;
+    [self setNeedsLayout];
+}
+
+- (void)stopAnimations {
+    [self endFollowingShell];
+    [self.layer removeAllAnimations];
+    [self.content.layer removeAllAnimations];
+    [self.fadingSnapshot removeFromSuperview];
+    [self removeRingAnimationsKeepingFades:NO];
+}
+
+- (void)stopShellAnimations {
+    [self.layer removeAllAnimations];
+    [self removeRingAnimationsKeepingFades:YES];
+}
+
+// 环的几个视图和胶囊一起做形变动画。胶囊的动画被拿掉时它们的也要一起拿掉，否则会和胶囊错开
+- (void)removeRingAnimationsKeepingFades:(BOOL)keepFades {
+    [self.nativeCover.layer removeAllAnimations];
+    [self.backlightBreather.layer.mask removeAllAnimations];
+    [self.glassSurface stopGeometryAnimations];
+    NSMutableArray<UIView *> *views = [@[self.ringHolder, self.ringBox, self.ringTrack, self.ring, self.ringWedge,
+                                         self.glowBorderView, self.glowMask, self.glowSpinner,
+                                         self.backlight, self.backlightBreather] mutableCopy];
+    [views addObjectsFromArray:self.casters];
+    for (UIView *v in views) {
+        for (NSString *key in [v.layer.animationKeys copy]) {
+            if (keepFades && [key isEqualToString:@"opacity"]) continue;
+            // ik. 开头的是一直在跑的动画（进度、旋转、呼吸），不属于形变
+            if ([key hasPrefix:@"ik."]) continue;
+            [v.layer removeAnimationForKey:key];
+        }
+    }
+}
+
+- (void)hideContentImmediately {
+    [self.content.layer removeAllAnimations];
+    [self.ringHolder.layer removeAnimationForKey:@"opacity"];
+    [UIView performWithoutAnimation:^{ self.contentAlpha = 0; }];
+}
+
+// 换一类内容（音乐 ↔ 通知）时：旧内容留一张快照淡出，真正的内容先隐去，再由过渡把新内容淡入。
+// 进度环不在 content 里，不受影响，由 showsProgress 自己淡入淡出
+- (void)crossfadeContent {
+    [self.fadingSnapshot removeFromSuperview];
+    UIView *snap = nil;
+    if (self.window && !self.hidden && self.alpha > 0.01 && self.content.alpha > 0.01)
+        snap = [self.content snapshotViewAfterScreenUpdates:NO];
+    [self.content.layer removeAllAnimations];
+    [UIView performWithoutAnimation:^{ self.content.alpha = 0; }];
+    _contentAlpha = 0;
+    if (!snap) return;
+    snap.frame = self.content.frame;
+    snap.userInteractionEnabled = NO;
+    // 胶囊左右对称地变宽变窄：快照跟着中线走，不贴着左边
+    snap.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
+        | UIViewAutoresizingFlexibleBottomMargin;
+    [self insertSubview:snap aboveSubview:self.content];
+    self.fadingSnapshot = snap;
+    [UIView animateWithDuration:0.18 delay:0
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ snap.alpha = 0; }
+                     completion:^(BOOL finished) { [snap removeFromSuperview]; }];
+}
+
+// 按压反馈：手指按下时内容压到 0.96，松开时用阻尼小的弹簧弹回去，会略微超过 1 再回到位。
+// 只缩内容，不缩黑色胶囊本身：覆盖模式下胶囊一缩，系统岛的边就露出来了
+- (void)setPressed:(BOOL)pressed {
+    if (_pressed == pressed) return;
+    _pressed = pressed;
+    if (self.glassSurface) {
+        if (pressed && !_dropMoving) [self.glassSurface ripple];
         return;
     }
-    CGFloat h = highlight.bounds.size.height;
-    CGFloat textW = [highlight.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: highlight.font}].width + 2;
-    CGFloat full = MIN(highlight.bounds.size.width, textW);
-    if (full <= 0 || h <= 0) { host.mask = nil; return; }
-
-    double frac = self.sweepPlaying
-        ? MAX(0, MIN(1, (CACurrentMediaTime() - self.sweepStart) / self.sweepDuration))
-        : self.sweepPausedFraction;
-
-    if (!self.sweepMask) {
-        self.sweepMask = [CALayer layer];
-        self.sweepMask.backgroundColor = [UIColor blackColor].CGColor;
-        self.sweepMask.anchorPoint = CGPointZero;
-    }
-    CALayer *m = self.sweepMask;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [m removeAllAnimations];
-    m.position = CGPointZero;
-    m.bounds = CGRectMake(0, 0, full, h);
-    m.transform = CATransform3DMakeScale(frac, 1, 1);
-    host.mask = m;
-    [CATransaction commit];
-
-    if (self.sweepPlaying && frac < 1) {
-        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
-        a.fromValue = @(frac);
-        a.toValue = @1.0;
-        a.duration = self.sweepDuration * (1 - frac);
-        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        a.fillMode = kCAFillModeForwards;
-        a.removedOnCompletion = NO;
-        [m addAnimation:a forKey:@"ik.sweep"];
+    UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
+    if (pressed) {
+        [UIView animateWithDuration:0.16 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:options animations:^{
+            self.content.transform = CGAffineTransformMakeScale(0.96, 0.96);
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.42 initialSpringVelocity:0.8 options:options animations:^{
+            self.content.transform = CGAffineTransformIdentity;
+        } completion:nil];
     }
 }
+
+- (void)playInteractionPulse {
+    if (self.glassSurface) {
+        if (!_dropMoving) [self.glassSurface ripple];
+        return;
+    }
+    CAKeyframeAnimation *pulse = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    pulse.values = @[@1, @0.975, @1];
+    pulse.duration = 0.28;
+    IKAddTransition(self.content.layer, pulse, @"interactionPulse");
+}
+
+#pragma mark 文字
+
+- (void)setLyricContextBefore:(NSArray<NSString *> *)before after:(NSArray<NSString *> *)after {
+    before = before ?: @[];
+    after = after ?: @[];
+    if ([before isEqual:self.lyricsBefore] && [after isEqual:self.lyricsAfter]) return;
+    self.lyricsBefore = before;
+    self.lyricsAfter = after;
+    [self setNeedsLayout];
+}
+
+- (void)invalidateLyricProgress {
+    [self.row1 invalidate];
+    [self.row2 invalidate];
+}
+
+- (void)setNotifTitle:(NSString *)title message:(NSString *)message {
+    [self setLyricContextBefore:nil after:nil];
+    self.textKind = IKTextKindNotif;
+    [self applyTextStyles];
+    [self.row1 setText:title change:IKLineChangeFade];
+    [self.row2 setText:message change:IKLineChangeFade];
+    [self.row1 setDuration:0 elapsed:0 playing:NO fill:NO];
+    [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
+}
+
+- (NSUInteger)hiddenTextRows {
+    BOOL firstHidden = self.row1.hidden || CGRectIsEmpty(self.row1.bounds);
+    BOOL secondHidden = self.row2.hidden || CGRectIsEmpty(self.row2.bounds);
+    return (firstHidden ? 1 : 0) | (secondHidden ? 2 : 0);
+}
+
+- (BOOL)isTextContentVisible {
+    return self.window && !self.hidden && !self.content.hidden &&
+        (self.layer.presentationLayer ?: self.layer).opacity > 0.01 &&
+        (self.content.layer.presentationLayer ?: self.content.layer).opacity > 0.01;
+}
+
+- (BOOL)showsLyricText {
+    if (self.textKind != IKTextKindLyric || (self.state != IKStateLyric && self.state != IKStateLyricHang)) return NO;
+    IKLineView *row = self.lyricLines >= 2 ? self.row2 : self.row1;
+    return row.text.length > 0;
+}
+
+static CGRect IKPlaybackViewFrame(UIView *view) {
+    if (!view) return CGRectNull;
+    UIWindow *window = view.window;
+    CALayer *shown = view.layer.presentationLayer, *shownWindow = window.layer.presentationLayer;
+    CGRect inWindow = shown && shownWindow ? [shown convertRect:shown.bounds toLayer:shownWindow]
+                                         : [view convertRect:view.bounds toView:window];
+    id<UICoordinateSpace> screen = window.screen.coordinateSpace;
+    return screen ? [window convertRect:inWindow toCoordinateSpace:screen] : inWindow;
+}
+
+- (NSDictionary *)playbackGeometryForLyricRow:(NSUInteger)row {
+    IKLineView *line = row == 1 ? self.row1 : row == 2 ? self.row2 : nil;
+    NSMutableDictionary *geometry = [@{@"capsule":IKDiagnosticFrame(IKPlaybackViewFrame(self)),
+        @"row":IKDiagnosticFrame(IKPlaybackViewFrame(line)), @"textWidth":@(line.textWidth),
+        @"fitted":@(self.coversCutout && self.fitInset > 0)} mutableCopy];
+    NSUInteger neighbors = 0;
+    for (UILabel *label in self.contextLabels) if (!label.hidden) neighbors++;
+    geometry[@"contextRows"] = @(neighbors);
+    if (line && self.textKind == IKTextKindLyric) {
+        NSString *timing = line.words.count && line.duration > 0 ? @"word" : line.duration > 0 ? @"line" : @"currentOnly";
+        geometry[@"lyricTiming"] = timing;
+        geometry[@"fillEnabled"] = @(line.fill);
+        geometry[@"wordCount"] = @(line.words.count);
+    }
+    if (_lastMotionSample) geometry[@"motion"] = _lastMotionSample;
+    return geometry;
+}
+
+- (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing {
+    [self setLyricContextBefore:nil after:nil];
+    self.textKind = IKTextKindPlain;
+    [self applyTextStyles];
+    [self.row1 setText:title change:IKLineChangeFade];
+    [self.row2 setText:subtitle change:IKLineChangeFade];
+    [self.row1 setDuration:0 elapsed:0 playing:playing fill:NO];
+    [self.row2 setDuration:0 elapsed:0 playing:playing fill:NO];
+}
+
+- (void)setLyric:(NSString *)lyric title:(NSString *)title
+    lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
+    [self setLyric:lyric title:title words:nil lineDuration:lineDuration elapsed:elapsed playing:playing];
+}
+
+- (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
+    lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
+    self.textKind = IKTextKindLyric;
+    [self applyTextStyles];
+    BOOL two = self.lyricLines >= 2;
+    IKLineView *lyricRow = two ? self.row2 : self.row1;
+    // 换句的动画只作用在歌词这一行；歌名只有自己的文字变了才淡入一次
+    IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone : (self.lyricEffect == 2 ? IKLineChangeFade : IKLineChangePush);
+    if (two) {
+        [self.row1 setText:title change:IKLineChangeFade];
+        [self.row1 setDuration:0 elapsed:0 playing:playing fill:NO];
+    } else {
+        [self.row2 setText:@"" change:IKLineChangeNone];
+        [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
+    }
+    [lyricRow setText:lyric change:change];
+    [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(self.lyricEffect == 1) words:words];
+}
+
+#pragma mark 通知、音柱、进度环
 
 - (void)setNotifIcon:(UIImage *)icon appName:(NSString *)app round:(BOOL)round {
     self.iconView.image = icon;
@@ -412,139 +1528,1224 @@
     [self.barsView setAnimating:on];
 }
 
+// 开关进度环时淡入淡出，不再一下子出现或消失（形变期间也照常显示，见 ringHolder 的说明）
 - (void)setShowsProgress:(BOOL)showsProgress {
+    if (_showsProgress == showsProgress) return;
     _showsProgress = showsProgress;
-    self.ring.hidden = !showsProgress;
-    self.ringTrack.hidden = !showsProgress;
+    CGFloat alpha = showsProgress ? 1 : 0;
+    if (!self.window) {
+        [self.ringBox.layer removeAnimationForKey:@"opacity"];
+        self.ringBox.alpha = alpha;
+        return;
+    }
+    [UIView animateWithDuration:0.22 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ self.ringBox.alpha = alpha; } completion:nil];
 }
 
 - (void)setProgress:(CGFloat)progress {
-    _progress = MAX(0, MIN(1, progress));
-    self.ring.strokeEnd = _progress; // 独立图层自带隐式动画，变化是平滑的
+    CGFloat p = MAX(0, MIN(1, progress));
+    BOOL small = fabs(p - _progress) < 0.05;
+    _progress = p;
+    [self applyWedgeAnimated:(small && !self.resizingShell && self.window != nil)];
 }
 
-// 从顶部中点出发、顺时针绕胶囊一圈的路径
-- (void)layoutRingWithCornerRadius:(CGFloat)cr {
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height, i = 1.5;
-    CGFloat x0 = i, y0 = i, x1 = W - i, y1 = H - i;
-    CGFloat r = MAX(0, MIN(cr - i, MIN((y1 - y0) / 2, (x1 - x0) / 2)));
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(W / 2, y0)];
-    [p addLineToPoint:CGPointMake(x1 - r, y0)];
-    [p addArcWithCenter:CGPointMake(x1 - r, y0 + r) radius:r startAngle:-M_PI_2 endAngle:0 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x1, y1 - r)];
-    [p addArcWithCenter:CGPointMake(x1 - r, y1 - r) radius:r startAngle:0 endAngle:M_PI_2 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x0 + r, y1)];
-    [p addArcWithCenter:CGPointMake(x0 + r, y1 - r) radius:r startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
-    [p addLineToPoint:CGPointMake(x0, y0 + r)];
-    [p addArcWithCenter:CGPointMake(x0 + r, y0 + r) radius:r startAngle:M_PI endAngle:M_PI * 1.5 clockwise:YES];
-    [p addLineToPoint:CGPointMake(W / 2, y0)];
+static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
+    return MAX(0, MIN(size.height / 2, coversCutout ? 36 : 29));
+}
 
+// 贴合原生岛时，圆角 = 原生岛圆头的半径 + 外扩：原生岛高 cutoutBand − fitInset，所以是 (cutoutBand + fitInset) / 2。
+// 紧凑态里它正好是自己高度的一半；悬挂歌词更高，上面两个角仍然和原生岛的圆头同心
+- (CGFloat)shellRadiusForSize:(CGSize)size {
+    CGFloat radius = IKShellRadius(size, self.coversCutout);
+    if (self.fitInset > 0 && self.coversCutout) radius = MIN(radius, MAX(0, (self.cutoutBand + self.fitInset) / 2));
+    return radius;
+}
+
+- (void)setFitInset:(CGFloat)fitInset {
+    if (fabs(_fitInset - fitInset) < 0.01) return;
+    _fitInset = fitInset;
+    self.wedgeSize = CGSizeZero; // 圆角变了，扇形要重算
+    [self setNeedsLayout];
+}
+
+- (BOOL)recordDotHit:(CGPoint)point {
+    if (self.recordDot.hidden || !self.recording) return NO;
+    CGPoint center = [self.recordDot.superview convertPoint:self.recordDot.center toView:self];
+    return hypot(point.x - center.x, point.y - center.y) <= 22;
+}
+
+// 按此刻看得见的胶囊尺寸，把遮罩扇形张到 progress 对应的角度。
+// 形变期间每一帧都按看得见的尺寸重算一次：扇形只决定进度走到哪里，晚一帧看不出来
+- (void)applyWedgeAnimated:(BOOL)animated {
+    CGSize size = (self.resizingShell && self.sizeLink) ? self.drawnSize : self.bounds.size;
+    self.wedgeSize = size;
+    CGFloat inset = [self ringInset];
+    CGFloat w = MAX(1, size.width - 2 * inset), h = MAX(1, size.height - 2 * inset);
+    CGFloat r = MAX(0, [self shellRadiusForSize:size] - inset);
+    CGFloat stroke = self.ring.layer.borderWidth;
+    CGFloat end = IKRingAngle(w - stroke, h - stroke, MAX(0, r - stroke / 2), self.progress);
+    CGFloat c = IKWedgeSide / 2, R = IKWedgeSide / 2;
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, NULL, c, c);
+    for (NSInteger i = 0; i <= IKWedgeSteps; i++) {
+        CGFloat a = -M_PI_2 + (end + M_PI_2) * i / IKWedgeSteps;
+        CGPathAddLineToPoint(path, NULL, c + R * cos(a), c + R * sin(a));
+    }
+    CGPathCloseSubpath(path);
+    CAShapeLayer *shape = (CAShapeLayer *)self.ringWedge.layer;
+    if (animated && shape.path) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"path"];
+        CAShapeLayer *shown = (CAShapeLayer *)shape.presentationLayer;
+        a.fromValue = (__bridge id)((shown && shown.path) ? shown.path : shape.path);
+        a.toValue = (__bridge id)path;
+        a.duration = 0.25;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [shape addAnimation:a forKey:@"ik.progress"];
+    } else {
+        [shape removeAnimationForKey:@"ik.progress"];
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.ring.frame = self.bounds;
-    self.ringTrack.frame = self.bounds;
-    self.ring.path = p.CGPath;
-    self.ringTrack.path = p.CGPath;
+    shape.path = path;
     [CATransaction commit];
+    CGPathRelease(path);
+}
+
+// 环和胶囊外形：在 layoutSubviews 里、不包 performWithoutAnimation 地设置，
+// 胶囊在动画块里改尺寸时，它们就和胶囊用同一个弹簧，一帧不差
+- (void)layoutShell {
+    CGSize size = self.bounds.size;
+    CGFloat radius = [self shellRadiusForSize:size];
+    self.layer.cornerRadius = radius;
+    CGRect bounds = (CGRect){CGPointZero, size};
+    if (self.glassSurface) {
+        self.glassSurface.frame = bounds;
+        self.glassSurface.cornerLimit = radius;
+        CGRect local = self.superview && !CGRectIsEmpty(self.nativeIslandFrame)
+            ? [self convertRect:self.nativeIslandFrame fromView:self.superview] : CGRectZero;
+        self.glassSurface.nativeCapsule = local;
+        [self.glassSurface layoutIfNeeded];
+        self.nativeCover.hidden = !self.hasNativeActivity || self.outlineOnly || !self.coversCutout ||
+                                  CGRectIsEmpty(local) || !CGRectIntersectsRect(bounds, local);
+        if (!self.nativeCover.hidden) {
+            self.nativeCover.frame = local;
+            self.nativeCover.layer.cornerRadius = CGRectGetHeight(self.nativeCover.bounds) / 2;
+        }
+    }
+    // 贴合原生岛又开着流光描边时不画进度环：环让到描边里面以后，正好压在系统沿原生岛轮廓画的那圈线上
+    self.ringHolder.hidden = self.fitInset > 0 && self.glowBorder && !self.liquidGlass;
+    self.ringHolder.frame = bounds;
+    self.ringBox.frame = bounds;
+    CGFloat inset = [self ringInset];
+    CGRect ringRect = CGRectInset(bounds, inset, inset);
+    for (UIView *v in @[self.ringTrack, self.ring]) {
+        v.frame = ringRect;
+        v.layer.cornerRadius = MAX(0, radius - inset);
+    }
+    self.ringWedge.center = CGPointMake(ringRect.size.width / 2, ringRect.size.height / 2);
+    self.glowBorderView.frame = bounds;
+    self.glowMask.frame = bounds;
+    self.glowMask.layer.cornerRadius = radius;
+    self.glowSpinner.center = CGPointMake(size.width / 2, size.height / 2);
+    [self layoutBacklightForSize:size];
 }
 
 - (void)playNotifEntrance {
-    self.iconView.transform = CGAffineTransformMakeScale(0.3, 0.3);
-    self.iconView.alpha = 0;
-    [UIView animateWithDuration:0.5 delay:0.08 usingSpringWithDamping:0.55 initialSpringVelocity:0.8
-                        options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self.iconView.transform = CGAffineTransformIdentity;
-        self.iconView.alpha = 1;
-    } completion:nil];
+    [self playNotifEntranceAfter:0];
+}
 
-    NSArray<UIView *> *texts = @[self.label1, self.label2, self.appLabel];
-    for (NSUInteger idx = 0; idx < texts.count; idx++) {
-        UIView *v = texts[idx];
-        v.transform = CGAffineTransformMakeTranslation(0, 10);
-        v.alpha = 0;
-        [UIView animateWithDuration:0.35 delay:0.14 + 0.06 * idx options:UIViewAnimationOptionCurveEaseOut animations:^{
-            v.transform = CGAffineTransformIdentity;
-            v.alpha = 1;
-        } completion:nil];
+// 通知的入场，只播这一遍：图标从小弹到位（带一点回弹）并淡入，标题、应用名、正文依次上滑淡入。
+// 只加显示用的动画，不改视图的布局值，所以胶囊正在变形时播也没关系。
+// delay 之前各元素保持“还没出现”的样子（fillMode backwards），不会先以完整大小闪一下
+- (void)playNotifEntranceAfter:(NSTimeInterval)delay {
+    void (^add)(CALayer *, CAAnimation *, NSString *, NSTimeInterval) = ^(CALayer *layer, CAAnimation *a, NSString *key, NSTimeInterval wait) {
+        a.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay + wait;
+        a.fillMode = kCAFillModeBackwards;
+        IKAddTransition(layer, a, key);
+    };
+    CASpringAnimation *pop = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+    pop.fromValue = @0.4;
+    pop.toValue = @1;
+    pop.mass = 1;
+    pop.stiffness = 240;
+    pop.damping = 15;
+    pop.duration = pop.settlingDuration;
+    add(self.iconView.layer, pop, @"notificationEntrance", 0);
+    CABasicAnimation *iconFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    iconFade.fromValue = @0;
+    iconFade.toValue = @1;
+    iconFade.duration = 0.16;
+    add(self.iconView.layer, iconFade, @"notificationEntranceFade", 0);
+    NSArray<UIView *> *texts = @[self.row1, self.appLabel, self.row2];
+    for (NSUInteger i = 0; i < texts.count; i++) {
+        NSTimeInterval wait = 0.06 + 0.05 * i;
+        CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        slide.fromValue = @9;
+        slide.toValue = @0;
+        slide.duration = 0.32;
+        slide.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1.0];
+        add(texts[i].layer, slide, @"notificationEntrance", wait);
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @0;
+        fade.toValue = @1;
+        fade.duration = 0.22;
+        add(texts[i].layer, fade, @"notificationEntranceFade", wait);
     }
+}
+
+#pragma mark 布局
+
+- (BOOL)reduceGlassMotion {
+    return UIAccessibilityIsReduceMotionEnabled() || self.glassSurface.thermalState >= NSProcessInfoThermalStateCritical;
+}
+
+- (void)morphGlassToFrame:(CGRect)target {
+    if (!_dropMoving) {
+        CALayer *visible = self.layer.presentationLayer;
+        CGRect start = visible ? visible.frame : self.frame;
+        [self stopShellAnimations];
+        [UIView performWithoutAnimation:^{
+            self.transform = CGAffineTransformIdentity;
+            self.frame = start;
+        }];
+        [self beginFollowingShell];
+        // This motion drives the whole shell; an independent press ripple
+        // would slide the glass relative to the lyrics and progress ring.
+        [self.glassSurface.layer removeAnimationForKey:@"ik.glass.ripple"];
+        _dropWidth = (IKDropAxis){start.size.width, 0};
+        _dropHeight = (IKDropAxis){start.size.height, 0};
+        _dropMidX = (IKDropAxis){CGRectGetMidX(start), 0};
+        _dropTop = (IKDropAxis){CGRectGetMinY(start), 0};
+        _dropLastTime = CACurrentMediaTime();
+        _dropMoving = YES;
+    }
+    _dropStart = self.frame;
+    _dropTarget = target;
+    if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart)) [self finishGlassMorph];
+}
+
+- (void)cancelGlassMorph {
+    if (_dropMoving) [self endFollowingShell];
+}
+
+- (void)finishGlassMorph {
+    if (!_dropMoving) return;
+    [UIView performWithoutAnimation:^{
+        self.frame = self->_dropTarget;
+        [self endFollowingShell];
+        [self layoutIfNeeded];
+    }];
+}
+
+- (void)advanceGlassMorphToTime:(CFTimeInterval)now {
+    if (!_dropMoving) return;
+    CGFloat elapsed = now - _dropLastTime;
+    if (elapsed <= 0) return;
+    _dropLastTime = now;
+    if (elapsed > 0.15 || [self reduceGlassMotion]) {
+        [self finishGlassMorph];
+        return;
+    }
+    CGSize from = _dropStart.size, to = _dropTarget.size;
+    CGFloat allowance = self.coversCutout ? 0 : 3;
+    CGFloat minW = MAX(1, MIN(from.width, to.width) - allowance);
+    CGFloat minH = MAX(1, MIN(from.height, to.height) - allowance);
+    CGFloat maxW = MAX(from.width, to.width) + 5;
+    if (self.superview.bounds.size.width > 0) maxW = MAX(minW, MIN(maxW, self.superview.bounds.size.width));
+    CGFloat maxH = MAX(from.height, to.height) + 4;
+    CGFloat midX = CGRectGetMidX(_dropTarget), top = CGRectGetMinY(_dropTarget);
+    // Small integration steps keep the response consistent at 30/60/120 Hz.
+    NSUInteger steps = (NSUInteger)ceil(elapsed * 240);
+    CGFloat dt = elapsed / steps;
+    for (NSUInteger i = 0; i < steps; i++) {
+        CGFloat bulge = -4 * tanh(_dropHeight.velocity / 260);
+        CGFloat squeeze = -3 * tanh(_dropWidth.velocity / 400);
+        IKStepDropAxis(&_dropWidth, to.width + bulge, 21, 0.77, minW, maxW, dt);
+        IKStepDropAxis(&_dropHeight, to.height + squeeze, 18, 0.76, minH, maxH, dt);
+        IKStepDropAxis(&_dropMidX, midX, 22, 1, MIN(midX, CGRectGetMidX(_dropStart)), MAX(midX, CGRectGetMidX(_dropStart)), dt);
+        IKStepDropAxis(&_dropTop, top, 22, 1, MIN(top, CGRectGetMinY(_dropStart)), MAX(top, CGRectGetMinY(_dropStart)), dt);
+    }
+    CGFloat distance = MAX(MAX(fabs(_dropWidth.value - to.width), fabs(_dropHeight.value - to.height)),
+                           MAX(fabs(_dropMidX.value - midX), fabs(_dropTop.value - top)));
+    CGFloat speed = MAX(MAX(fabs(_dropWidth.velocity), fabs(_dropHeight.velocity)),
+                        MAX(fabs(_dropMidX.velocity), fabs(_dropTop.velocity)));
+    if (distance < 0.08 && speed < 1) {
+        [self finishGlassMorph];
+        return;
+    }
+    CGSize size = CGSizeMake(_dropWidth.value, _dropHeight.value);
+    self.drawnFit = CGSizeMake(MIN(size.width, MAX(0, size.width + size.width - self.drawnSize.width)),
+                               MIN(size.height, MAX(0, size.height + size.height - self.drawnSize.height)));
+    self.drawnSize = size;
+    [UIView performWithoutAnimation:^{
+        self.frame = CGRectMake(self->_dropMidX.value - size.width / 2, self->_dropTop.value, size.width, size.height);
+        self.glassSurface.surfaceStrain = tanh(0.22 * (self->_dropWidth.velocity / size.width - self->_dropHeight.velocity / size.height));
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    }];
+}
+
+- (CADisplayLink *)newShellDisplayLink {
+    return [CADisplayLink displayLinkWithTarget:self selector:@selector(followShell:)];
+}
+
+- (NSProcessInfoThermalState)shellThermalState {
+    return NSProcessInfo.processInfo.thermalState;
+}
+
+- (void)refreshShellRate:(NSNotification *)note {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshShellRate:nil]; });
+        return;
+    }
+    if (!self.sizeLink) return;
+    UIScreen *screen = self.window.screen ?: UIScreen.mainScreen;
+    NSInteger peak = screen.maximumFramesPerSecond ?: 60;
+    if (@available(iOS 15.0, *)) {
+        CAFrameRateRange range = IKMotionFrameRate(peak, [self shellThermalState]);
+        if (_requestedHz == range.preferred) return;
+        self.sizeLink.preferredFrameRateRange = range;
+        _requestedHz = range.preferred;
+    } else {
+        if ([self shellThermalState] >= NSProcessInfoThermalStateSerious) peak = MIN(30, peak);
+        if (_requestedHz == peak) return;
+        self.sizeLink.preferredFramesPerSecond = peak;
+        _requestedHz = peak;
+    }
+    // Keep the reported callbacks and their requested rate in the same period.
+    _firstTick = _previousTick = _largestTickGap = 0;
+    _tickIntervals = 0;
+}
+
+- (void)beginFollowingShell {
+    _dropMoving = NO;
+    self.glassSurface.surfaceStrain = 0;
+    if (self.resizingShell) return;
+    self.resizingShell = YES;
+    self.glassSurface.geometryTransition = YES;
+    self.drawnSize = (self.layer.presentationLayer ?: self.layer).bounds.size;
+    self.drawnFit = self.drawnSize;
+    self.sizeLink = [self newShellDisplayLink];
+    _requestedHz = 0;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshShellRate:)
+        name:NSProcessInfoThermalStateDidChangeNotification object:nil];
+    [self refreshShellRate:nil];
+    [self.sizeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [self setNeedsLayout];
+}
+
+- (void)endFollowingShell {
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSProcessInfoThermalStateDidChangeNotification object:nil];
+    if (self.sizeLink && _tickIntervals >= 2 && _previousTick > _firstTick)
+        _lastMotionSample = @{@"preferred":@(_requestedHz), @"intervals":@(_tickIntervals),
+            @"callbackHz":@(_tickIntervals / (_previousTick - _firstTick)), @"maxGapMs":@(_largestTickGap * 1000)};
+    _dropMoving = NO;
+    self.glassSurface.surfaceStrain = 0;
+    self.resizingShell = NO;
+    self.glassSurface.geometryTransition = NO;
+    [self.sizeLink invalidate];
+    self.sizeLink = nil;
+    [UIView performWithoutAnimation:^{ [self layoutContentForSize:self.bounds.size]; }];
+    [self refreshWedgeIfSizeChanged];
+    [self setNeedsLayout];
+}
+
+- (void)followShell:(CADisplayLink *)link {
+    if (link != self.sizeLink) return;
+    CFTimeInterval tick = link.timestamp;
+    if (tick > _previousTick) {
+        if (_previousTick > 0) {
+            _tickIntervals++;
+            _largestTickGap = MAX(_largestTickGap, tick - _previousTick);
+        } else _firstTick = tick;
+        _previousTick = tick;
+    }
+    if (_dropMoving) {
+        [self advanceGlassMorphToTime:link.targetTimestamp];
+        return;
+    }
+    CALayer *visible = self.layer.presentationLayer;
+    if (!visible || CGSizeEqualToSize(visible.bounds.size,self.drawnSize)) return;
+    CGSize now = visible.bounds.size, before = self.drawnSize;
+    self.drawnSize = now;
+    // 这里排好的内容要到下一帧才显示，那时胶囊又变了一点。变小的方向往前多看两帧判断放不放得下
+    // （收起用的是先慢后快的曲线，只看一帧不够），免得最后一行文字被胶囊底边切掉；
+    // 变大的方向仍按此刻的尺寸，宁可晚一帧出现
+    CGSize fit = CGSizeMake(MIN(now.width, now.width + 2 * (now.width - before.width)),
+                            MIN(now.height, now.height + 2 * (now.height - before.height)));
+    self.drawnFit = fit;
+    [UIView performWithoutAnimation:^{ [self layoutContentForSize:now fitSize:fit]; }];
+    [self refreshWedgeIfSizeChanged];
+}
+
+- (void)refreshWedgeIfSizeChanged {
+    CGSize size = (self.resizingShell && self.sizeLink) ? self.drawnSize : self.bounds.size;
+    if (CGSizeEqualToSize(size, self.wedgeSize)) return;
+    self.wedgeSize = size;
+    [self applyWedgeAnimated:NO];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    self.layer.cornerRadius = MIN(H / 2, 36);
+    // 外形和环跟着当前的动画走；内容按此刻看得见的尺寸排，不做动画
+    [self layoutShell];
+    CGSize size = self.resizingShell ? (self.sizeLink ? self.drawnSize : CGSizeZero) : self.bounds.size;
+    // 形变期间的其他布局（属性变化触发的）沿用逐帧算出的“放不放得下”，不要把刚藏起来的内容又放出来
+    CGSize fit = (self.resizingShell && self.sizeLink) ? self.drawnFit : size;
+    [UIView performWithoutAnimation:^{ [self layoutContentForSize:size fitSize:fit]; }];
+    [self refreshWedgeIfSizeChanged];
+}
+
+- (void)layoutContentForSize:(CGSize)size {
+    [self layoutContentForSize:size fitSize:size];
+}
+
+// size 决定各元素摆在哪里；fit 决定放不放得下（形变时可能比 size 小一点，见 followShell:）
+- (void)layoutContentForSize:(CGSize)size fitSize:(CGSize)fit {
+    CGFloat W = size.width, H = size.height;
+    // 用 bounds 和 center 摆（不用 frame）：按压反馈会给 content 加缩放，带着缩放设 frame 会把尺寸算错
+    self.content.bounds = (CGRect){CGPointZero,size};
+    self.content.center = CGPointMake(W / 2, H / 2);
 
     BOOL compact = (self.state == IKStateMusicCompact);
     BOOL lyric   = (self.state == IKStateLyric);
     BOOL notif   = (self.state == IKStateNotif);
+    BOOL hang    = (self.state == IKStateLyricHang);
+    BOOL rec     = (self.state == IKStateRecord);
     BOOL two     = notif || (lyric && self.lyricLines >= 2);
 
-    self.cover.hidden    = !(compact || lyric);
-    self.barsView.hidden = !(compact || lyric);
-    self.iconView.hidden = !notif;
-    self.appLabel.hidden = !notif;
-    self.label1.hidden   = !(lyric || notif);
-    self.label2.hidden   = !two;
-
-    [self layoutRingWithCornerRadius:(self.coversCutout ? MIN(H / 2, 36) : MIN(H / 2, 29))];
+    CGFloat bandHeight = self.cutoutBand > 0 ? self.cutoutBand : 37;
+    CGRect disc = IKCoverDisc(size, self.cutoutWidth, bandHeight);
+    IKCoverTextLayout rows = IKCoverRows(size, bandHeight, notif ? 70 : CGRectGetMaxX(disc) + 12, two);
+    CGRect fitDisc = IKCoverDisc(fit, self.cutoutWidth, bandHeight);
+    IKCoverTextLayout fitRows = IKCoverRows(fit, bandHeight, notif ? 70 : CGRectGetMaxX(fitDisc) + 12, two);
+    CGFloat side = MAX(0,(W-self.cutoutWidth)/2);
+    // 贴合原生岛时两侧只有原生岛圆头那么宽（约 30），封面和音柱缩小后放得下
+    BOOL fitted = self.fitInset > 0 && self.coversCutout && (compact || hang);
+    BOOL decorFits = !self.coversCutout || MAX(0, (fit.width - self.cutoutWidth) / 2) >= (fitted ? 24 : 32);
+    BOOL textFits = self.coversCutout ? fitRows.fits
+        : (fit.width >= (notif ? 200 : 104) && fit.height >= (two ? 42 : 24));
+    if (hang) {
+        // 悬挂歌词：文字那一行在开孔下沿，左右夹在封面和音柱之间
+        textFits = self.coversCutout
+            ? (fit.height >= bandHeight + (fitted ? 19 : 17) && fit.width >= self.cutoutWidth + (fitted ? 0 : 40))
+            : (fit.width >= 120 && fit.height >= 22);
+        if (self.coversCutout) decorFits = decorFits && fit.height >= 33;
+    }
+    // 贴合时两侧放不下“音柱 + 红点”：放歌同时录屏就只显示红点
+    BOOL dotOnly = fitted && self.recording;
+    self.cover.hidden    = !(compact || lyric || hang) || !decorFits || (self.coversCutout && lyric && fitDisc.size.width < 22);
+    self.barsView.hidden = !(compact || lyric || hang) || !decorFits || dotOnly;
+    self.iconView.hidden = !notif || !decorFits;
+    self.appLabel.hidden = !notif || !decorFits;
+    self.row1.hidden     = !(lyric || notif || hang) || !textFits;
+    self.row2.hidden     = !two || !textFits;
+    self.recordLabel.hidden = !rec || !decorFits;
+    self.recordDot.hidden = !decorFits || !(rec || (self.recording && (compact || lyric || hang)));
 
     if (!self.coversCutout) {
         // 独立胶囊：左边封面或图标，中间文字，右边音柱
-        self.layer.cornerRadius = MIN(H / 2, 29);
         if (compact) {
             self.cover.frame = CGRectMake(4, (H - 26) / 2, 26, 26);
             self.barsView.frame = CGRectMake(W - 12 - 18, (H - 16) / 2, 18, 16);
         } else if (lyric) {
-            CGFloat c = H - 12;
-            self.cover.frame = CGRectMake(6, 6, c, c);
+            CGFloat c = MIN(56, MAX(0, MIN(H - 12, W / 3)));
+            self.cover.frame = CGRectMake(6, (H - c) / 2, c, c);
             self.barsView.frame = CGRectMake(W - 16 - 18, (H - 16) / 2, 18, 16);
-            CGFloat x = 6 + c + 10, w = W - x - 16 - 18 - 10;
+            CGFloat x = 6 + c + 10, w = MAX(0,W - x - 16 - 18 - 10);
             if (two) {
-                self.label1.frame = CGRectMake(x, H / 2 - 21, w, 22);
-                self.label2.frame = CGRectMake(x, H / 2 + 2, w, 18);
+                self.row1.frame = CGRectMake(x, H / 2 - 21, w, 22);
+                self.row2.frame = CGRectMake(x, H / 2 + 2, w, 18);
             } else {
-                self.label1.frame = CGRectMake(x, (H - 22) / 2, w, 22);
+                self.row1.frame = CGRectMake(x, (H - 22) / 2, w, 22);
             }
         } else if (notif) {
             self.iconView.frame = CGRectMake(8, (H - 42) / 2, 42, 42);
             CGFloat x = 60, w = W - x - 18;
             self.appLabel.frame = CGRectMake(W - 18 - 96, H / 2 - 19, 96, 16);
-            self.label1.frame = CGRectMake(x, H / 2 - 21, w - 102, 22);
-            self.label2.frame = CGRectMake(x, H / 2 + 2, w, 18);
+            self.row1.frame = CGRectMake(x, H / 2 - 21, MAX(0,w - 102), 22);
+            self.row2.frame = CGRectMake(x, H / 2 + 2, w, 18);
+        } else if (hang) {
+            CGFloat a = MAX(0, MIN(20, H - 8));
+            self.cover.frame = CGRectMake(6, (H - a) / 2, a, a);
+            self.barsView.frame = CGRectMake(W - 10 - 16, (H - 12) / 2, 16, 12);
+            CGFloat x = 6 + a + 8;
+            self.row1.frame = CGRectMake(x, (H - 16) / 2, MAX(0, CGRectGetMinX(self.barsView.frame) - 8 - x), 16);
+        } else if (rec) {
+            self.recordDot.frame = CGRectMake(12, (H - 10) / 2, 10, 10);
+            self.recordLabel.frame = CGRectMake(W - 12 - 64, (H - 18) / 2, 64, 18);
         }
-        self.label1H.frame = self.label1.frame;
-        self.label1H.hidden = self.label1.hidden || notif;
-        self.label2H.frame = self.label2.frame;
-        self.label2H.hidden = self.label2.hidden || notif;
-        self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
-        [self applySweep];
+    } else {
+        // 开孔占据顶部 band 高、居中 cutoutWidth 宽的区域，文字一律放到它下面
+        CGFloat band = self.cutoutBand > 0 ? self.cutoutBand : 37;
+        if (fitted) {
+            // 贴合原生岛：封面和音柱各自放在开孔一侧那一小块的正中，上下对着原生岛那一行的中线（开孔上沿在 fitInset）。
+            // 悬挂歌词的那行字放在原生岛下沿之下，留 3 给系统画的那圈线，左右用满整个胶囊
+            CGFloat rowMid = (self.fitInset + band) / 2;
+            CGFloat a = MAX(0, MIN(27, MIN(side - 7, band - self.fitInset - 8)));
+            self.cover.frame = CGRectMake((side - a) / 2 + 0.5, rowMid - a / 2, a, a);
+            CGFloat bw = MAX(0, MIN(18, side - 12)), bh = 14;
+            self.barsView.frame = CGRectMake(W - side + (side - bw) / 2 - 0.5, rowMid - bh / 2, bw, bh);
+            if (hang) self.row1.frame = CGRectMake(10, band + 3, MAX(0, W - 20), 16);
+        } else if (compact) {
+            self.cover.frame = CGRectMake(5, (H - 27) / 2, 27, 27);
+            self.barsView.frame = CGRectMake(W - 14 - 18, (H - 16) / 2, 18, 16);
+        } else if (lyric) {
+            self.cover.frame = disc;
+            self.barsView.frame = CGRectMake(W - 20 - 18, (band - 16) / 2, 18, 16);
+            self.row1.frame = rows.first;
+            self.row2.frame = rows.second;
+        } else if (notif) {
+            CGFloat iconSize = MAX(0,MIN(44,MIN(H-6,side-14)));
+            self.iconView.frame = CGRectMake(14, (H-iconSize)/2, iconSize, iconSize);
+            CGFloat ax = W / 2 + self.cutoutWidth / 2 + 6;
+            self.appLabel.frame = CGRectMake(ax, (band - 16) / 2, MAX(0, W - ax - 16), 16);
+            self.row1.frame = rows.first;
+            self.row2.frame = rows.second;
+        } else if (hang) {
+            // 方形专辑图和音柱在整个胶囊里上下居中，歌词贴着开孔下沿，左右夹在两者之间
+            CGFloat a = MAX(0, MIN(27, H - 14));
+            self.cover.frame = CGRectMake(10, (H - a) / 2, a, a);
+            self.barsView.frame = CGRectMake(W - 12 - 18, (H - 16) / 2, 18, 16);
+            CGFloat x = 10 + a + 8;
+            self.row1.frame = CGRectMake(x, band - 1, MAX(0, CGRectGetMinX(self.barsView.frame) - 8 - x), 16);
+        } else if (rec) {
+            self.recordDot.frame = CGRectMake(16, (H - 10) / 2, 10, 10);
+            // 时长只放在开孔右边那一块里，不伸进开孔
+            CGFloat lx = MAX(W / 2 + self.cutoutWidth / 2 + 4, W - 14 - 64);
+            self.recordLabel.frame = CGRectMake(lx, (H - 18) / 2, MAX(0, W - 14 - lx), 18);
+        }
+    }
+    if (self.recording && !rec) {
+        // 音乐状态里的录屏提示：音柱左边一个小红点
+        CGRect bars = self.barsView.frame;
+        self.recordDot.frame = dotOnly ? CGRectMake(CGRectGetMidX(bars) - 4, CGRectGetMidY(bars) - 4, 8, 8)
+                                       : CGRectMake(CGRectGetMinX(bars) - 8 - 7, CGRectGetMidY(bars) - 3.5, 7, 7);
+    }
+    self.recordDot.layer.cornerRadius = self.recordDot.bounds.size.width / 2;
+    [self placeTextForSize:size lyric:(lyric || hang) two:two band:(hang ? bandHeight - 2 : bandHeight)];
+    [self layoutLyricContextForSize:size fit:fit two:two band:bandHeight];
+    self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
+    [self.content layoutIfNeeded];
+}
+
+// Keep the title (if selected) above the lyric block. Allocate whole rows only;
+// prefer the next cue in a single free slot, and use spare slots at song boundaries.
+- (void)layoutLyricContextForSize:(CGSize)size fit:(CGSize)fit two:(BOOL)two band:(CGFloat)band {
+    IKLineView *current = two ? self.row2 : self.row1;
+    CGFloat top = self.coversCutout ? band + 3 : 4;
+    CGFloat bottom = MIN(size.height, fit.height) - 5;
+    CGFloat heading = two ? CGRectGetHeight(self.row1.frame) : 0;
+    CGFloat active = CGRectGetHeight(current.frame);
+    CGFloat pitch = ceil(current.font.lineHeight) + 3;
+    NSInteger slots = 0;
+    if (self.textKind == IKTextKindLyric && (self.state == IKStateLyric || self.state == IKStateLyricHang) &&
+        !current.hidden && current.bounds.size.width >= 36 && pitch > 3)
+        slots = MAX(0, MIN(8, floor((bottom - top - heading - active) / pitch)));
+    NSInteger after = MIN((NSInteger)self.lyricsAfter.count, (slots + 1) / 2);
+    NSInteger before = MIN((NSInteger)self.lyricsBefore.count, slots - after);
+    after = MIN((NSInteger)self.lyricsAfter.count, slots - before);
+    NSInteger count = before + after;
+    for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
+    if (!count) return;
+
+    CGFloat height = heading + active + count * pitch;
+    CGFloat offset = self.lyricAlignment == 3 ? self.lyricOffsetY : 0;
+    CGFloat y = top + MAX(0, MIN(bottom - top - height, (bottom - top - height) / 2 + offset));
+    CGRect row = current.frame;
+    if (two) {
+        CGRect title = self.row1.frame;
+        title.origin.y = y;
+        self.row1.frame = title;
+        y += heading;
+    }
+    row.origin.y = y + before * pitch;
+    current.frame = row;
+    if (!self.contextLabels) self.contextLabels = [NSMutableArray array];
+    for (NSInteger i = 0; i < count; ++i) {
+        if (i == (NSInteger)self.contextLabels.count) {
+            UILabel *label = [UILabel new];
+            label.lineBreakMode = NSLineBreakByTruncatingTail;
+            [self.content addSubview:label];
+            [self.contextLabels addObject:label];
+        }
+        UILabel *label = self.contextLabels[i];
+        label.hidden = NO;
+        label.font = [UIFont systemFontOfSize:current.font.pointSize weight:UIFontWeightRegular];
+        label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:0.68];
+        label.text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
+        CGFloat width = MIN(row.size.width, ceil(label.intrinsicContentSize.width));
+        CGFloat x = IKTextOrigin(row.size.width, width, current.alignment, current.anchor);
+        label.frame = CGRectMake(row.origin.x + x, y + i * pitch + (i >= before ? active : 0), width, pitch);
+    }
+}
+
+// 歌词态的文字位置。居中和自定义都以整个胶囊的中线（= 屏幕中线）为基准，
+// 而不是封面右边剩下那块文字区域的中间；自定义再加上左右、上下偏移。
+// 文字只在自己那一行里移动，所以不会压到封面、音柱或胶囊边缘，到边就停住
+- (void)placeTextForSize:(CGSize)size lyric:(BOOL)lyric two:(BOOL)two band:(CGFloat)band {
+    if (!lyric) {
+        self.row1.anchor = NAN;
+        self.row2.anchor = NAN;
         return;
     }
-
-    // 开孔占据顶部 37pt 高、居中 cutoutWidth 宽的区域，文字一律放到它下面
-    CGFloat band = self.cutoutHeight > 0 ? self.cutoutHeight : 37;
-    if (compact) {
-        self.cover.frame = CGRectMake(5, (H - 27) / 2, 27, 27);
-        self.barsView.frame = CGRectMake(W - 14 - 18, (H - 16) / 2, 18, 16);
-    } else if (lyric) {
-        self.cover.frame = CGRectMake(12, (H - 52) / 2, 52, 52);
-        self.barsView.frame = CGRectMake(W - 20 - 18, (band - 16) / 2, 18, 16);
-        self.label1.frame = CGRectMake(76, band + 6, W - 76 - 18, 22);
-        self.label2.frame = CGRectMake(76, band + 28, W - 76 - 18, 18);
-    } else if (notif) {
-        self.iconView.frame = CGRectMake(14, (H - 44) / 2, 44, 44);
-        CGFloat ax = W / 2 + self.cutoutWidth / 2 + 6;
-        self.appLabel.frame = CGRectMake(ax, (band - 16) / 2, MAX(0, W - ax - 16), 16);
-        self.label1.frame = CGRectMake(70, band + 6, W - 70 - 18, 22);
-        self.label2.frame = CGRectMake(70, band + 28, W - 70 - 18, 18);
+    BOOL custom = (self.lyricAlignment == 3);
+    if (custom && fabs(self.lyricOffsetY) > 0.01) {
+        CGRect used = two ? CGRectUnion(self.row1.frame, self.row2.frame) : self.row1.frame;
+        // 覆盖模式下不能往上移进开孔那一条
+        CGFloat top = self.coversCutout ? band + 1 : 3, bottom = size.height - 3;
+        CGFloat dy = MIN(bottom - CGRectGetMaxY(used), self.lyricOffsetY);
+        dy = MAX(top - CGRectGetMinY(used), dy);
+        self.row1.frame = CGRectOffset(self.row1.frame, 0, dy);
+        if (two) self.row2.frame = CGRectOffset(self.row2.frame, 0, dy);
     }
-    self.label1H.frame = self.label1.frame;
-    self.label1H.hidden = self.label1.hidden || notif;
-    self.label2H.frame = self.label2.frame;
-    self.label2H.hidden = self.label2.hidden || notif;
-    self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
-    [self applySweep];
+    CGFloat mid = size.width / 2 + (custom ? self.lyricOffsetX : 0);
+    self.row1.anchor = mid - CGRectGetMinX(self.row1.frame);
+    self.row2.anchor = mid - CGRectGetMinX(self.row2.frame);
+}
+
+@end
+
+#pragma mark - 横屏时飞过屏幕的消息
+
+static const CGFloat IKFlyHeight = 38, IKFlyIconSide = 28, IKFlyLaneGap = 8, IKFlyTop = 12;
+static const CGFloat IKFlyFollowGap = 36;        // 同一行里前后两条之间留的空
+static const NSInteger IKFlyLanes = 3;
+static const NSUInteger IKFlyQueueLimit = 6;     // 三行都占着时最多排这么多条
+// 动画样式用的尺寸
+static const CGFloat IKFlyTailLength = 84;       // 彗星光尾伸出横幅右端的长度
+static const CGFloat IKFlyRopeLength = 20, IKFlyPlaneWidth = 26, IKFlyPlaneHeight = 20;   // 纸飞机和牵着横幅的线
+static const CGFloat IKFlyHopHeight = 6;         // 跳起来的高度：小于行距（8），上下两行不会碰到
+static const NSTimeInterval IKFlyHopCycle = 1.4; // 跳一下再滑一段，一个来回的时间
+
+// 往白色靠一点（星屑要比光尾亮）
+static UIColor *IKFlyLighten(UIColor *color, CGFloat amount) {
+    CGFloat r = 1, g = 1, b = 1, a = 1;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) { CGFloat w = 1; [color getWhite:&w alpha:&a]; r = g = b = w; }
+    return [UIColor colorWithRed:r + (1 - r) * amount green:g + (1 - g) * amount blue:b + (1 - b) * amount alpha:1];
+}
+
+// 星屑：一颗白色的四角星（发射器按 tint 上色）
+static CGImageRef IKFlySparkImage(void) {
+    static CGImageRef image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const size_t side = 24;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, side, side, 8, side * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!ctx) return;
+        CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+        for (int i = 0; i < 8; i++) {
+            CGFloat radius = i % 2 ? 3 : 12, angle = i * M_PI_4;
+            CGFloat x = side / 2.0 + radius * cos(angle), y = side / 2.0 + radius * sin(angle);
+            if (i) CGContextAddLineToPoint(ctx, x, y); else CGContextMoveToPoint(ctx, x, y);
+        }
+        CGContextClosePath(ctx);
+        CGContextFillPath(ctx);
+        image = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+    });
+    return image;
+}
+
+@interface IKFlyByItem ()
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *messageLabel;
+@property (nonatomic) NSInteger lane;
+@property (nonatomic) BOOL pending;
+@property (nonatomic) CFTimeInterval portraitDeadline;
+@property (nonatomic) CFTimeInterval clearsLaneAt;   // 这一条的尾巴完全进场、同一行可以再跟一条的时刻
+@property (nonatomic) CFTimeInterval endsAt;         // 这一条飞出左边屏幕外的时刻（起飞时刻 + 飞行时间）；没起飞时是 0
+@property (nonatomic) IKFlyStyle style;
+@property (nonatomic) CGFloat lead, trail;           // 装饰伸出横幅前面（左）和后面（右）的长度：纸飞机在前，光尾在后
+@property (nonatomic, strong) CAGradientLayer *tailLayer;   // 彗星
+@property (nonatomic, strong) CAEmitterLayer *sparkLayer;
+@property (nonatomic, strong) CALayer *planeLayer;          // 纸飞机
+@property (nonatomic, strong) CAShapeLayer *ropeLayer;
+@property (nonatomic, strong) CAShapeLayer *echoArc;
+@property (nonatomic, strong) IKGlassSurface *glassSurface;
+@end
+
+@implementation IKFlyByItem
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
+        self.layer.cornerRadius = IKFlyHeight / 2;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
+        _iconView = [UIImageView new];
+        _iconView.contentMode = UIViewContentModeScaleAspectFill;
+        _iconView.clipsToBounds = YES;
+        _iconView.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_iconView];
+        _titleLabel = [UILabel new];
+        _titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:_titleLabel];
+        _messageLabel = [UILabel new];
+        _messageLabel.font = [UIFont systemFontOfSize:15];
+        _messageLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:_messageLabel];
+    }
+    return self;
+}
+
+// 在排队，或者在舞台上而且还没飞完。飞行时间一过就不算了，不等清理的定时任务：
+// 清理总会晚一点（留了 0.2 秒，主线程忙时更晚），这段时间里横幅已经在屏幕外，再给它补图没有意义（审查 #300）
+- (BOOL)isLive { return self.pending || (self.superview != nil && CACurrentMediaTime() < self.endsAt); }
+
+- (void)applyGlass:(BOOL)glass tintPercent:(CGFloat)tint {
+    if (glass == (self.glassSurface != nil)) {
+        self.glassSurface.tintPercent = tint;
+        return;
+    }
+    if (glass) {
+        self.glassSurface = [[IKGlassSurface alloc] initWithFrame:self.bounds staticMaterial:YES];
+        self.glassSurface.tintPercent = tint;
+        self.glassSurface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self insertSubview:self.glassSurface atIndex:0];
+    } else {
+        [self.glassSurface removeFromSuperview];
+        self.glassSurface = nil;
+    }
+    self.backgroundColor = glass ? UIColor.clearColor : [UIColor colorWithWhite:0 alpha:0.78];
+    self.layer.borderWidth = glass ? 0 : 0.5;
+}
+
+- (void)setTint:(UIColor *)tint {
+    _tint = tint;
+    [self applyTint];
+}
+
+- (void)applyTint {
+    UIColor *tint = self.tint ?: self.titleLabel.textColor ?: [UIColor whiteColor];
+    if (self.echoArc) self.echoArc.strokeColor = IKFlyLighten(tint, 0.45).CGColor;
+    if (self.style != IKFlyStyleComet) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.shadowColor = tint.CGColor;
+    self.tailLayer.colors = @[(id)[tint colorWithAlphaComponent:0.85].CGColor, (id)[tint colorWithAlphaComponent:0.32].CGColor,
+                              (id)[tint colorWithAlphaComponent:0].CGColor];
+    self.sparkLayer.emitterCells.firstObject.color = IKFlyLighten(tint, 0.7).CGColor;
+    [CATransaction commit];
+}
+
+// 牵着横幅的线：从纸飞机的尾巴到横幅左端，中间垂一点。lift 是纸飞机相对横幅的起伏
+- (CGPathRef)ropePathWithLift:(CGFloat)lift {
+    CGFloat mid = IKFlyHeight / 2, tail = -(IKFlyRopeLength + 7);
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(tail, mid + lift)];
+    [path addQuadCurveToPoint:CGPointMake(1, mid) controlPoint:CGPointMake(tail / 2, mid + lift / 2 + 4)];
+    return path.CGPath;
+}
+
+// 按样式搭好装饰（大小定了之后调用一次）。装饰是横幅图层的子图层，可以伸到横幅外面
+- (void)buildDecorations {
+    CGFloat w = self.bounds.size.width, h = IKFlyHeight;
+    if (self.style == IKFlyStyleComet) {
+        // 光尾：贴着横幅右端的圆头往后收成一个尖，颜色从实到透明；圆头那一块挖掉，看起来是从横幅后面出来的
+        CGFloat r = h / 2, tailHeight = h - 6, length = r + IKFlyTailLength;
+        CAGradientLayer *tail = [CAGradientLayer layer];
+        tail.anchorPoint = CGPointMake(0, 0.5);
+        tail.bounds = CGRectMake(0, 0, length, tailHeight);
+        tail.position = CGPointMake(w - r, h / 2);
+        tail.startPoint = CGPointMake(0, 0.5);
+        tail.endPoint = CGPointMake(1, 0.5);
+        tail.locations = @[@0, @0.4, @1];
+        UIBezierPath *shape = [UIBezierPath bezierPath];
+        [shape moveToPoint:CGPointZero];
+        [shape addLineToPoint:CGPointMake(r, 0)];
+        [shape addQuadCurveToPoint:CGPointMake(length, tailHeight / 2) controlPoint:CGPointMake(r + IKFlyTailLength * 0.45, tailHeight * 0.14)];
+        [shape addQuadCurveToPoint:CGPointMake(r, tailHeight) controlPoint:CGPointMake(r + IKFlyTailLength * 0.45, tailHeight * 0.86)];
+        [shape addLineToPoint:CGPointMake(0, tailHeight)];
+        [shape closePath];
+        [shape appendPath:[UIBezierPath bezierPathWithArcCenter:CGPointMake(0, tailHeight / 2) radius:r - 0.5 startAngle:0 endAngle:2 * M_PI clockwise:YES]];
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.frame = tail.bounds;
+        mask.path = shape.CGPath;
+        mask.fillRule = kCAFillRuleEvenOdd;
+        tail.mask = mask;
+        [self.layer addSublayer:tail];
+        self.tailLayer = tail;
+        // 星屑：从尾巴根上往后撒，慢慢变小变淡。相对横幅往后飘，在屏幕上就是被横幅甩在身后
+        CAEmitterLayer *sparks = [CAEmitterLayer layer];
+        sparks.emitterShape = kCAEmitterLayerRectangle;
+        sparks.emitterPosition = CGPointMake(w + 4, h / 2);
+        sparks.emitterSize = CGSizeMake(4, h - 16);
+        CAEmitterCell *cell = [CAEmitterCell emitterCell];
+        cell.contents = (__bridge id)IKFlySparkImage();
+        cell.birthRate = 12;
+        cell.lifetime = 0.9;
+        cell.lifetimeRange = 0.3;
+        cell.velocity = 52;
+        cell.velocityRange = 22;
+        cell.emissionLongitude = 0;          // 往右（横幅往左飞，右边是身后）
+        cell.emissionRange = M_PI / 7;
+        cell.scale = 0.44;
+        cell.scaleRange = 0.18;
+        cell.scaleSpeed = -0.22;
+        cell.alphaSpeed = -1.0;
+        cell.spin = 1.5;
+        cell.spinRange = 3;
+        sparks.emitterCells = @[cell];
+        [self.layer addSublayer:sparks];
+        self.sparkLayer = sparks;
+        // 横幅自己发一圈光
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:r].CGPath;
+        self.layer.shadowOffset = CGSizeZero;
+        self.layer.shadowRadius = 8;
+        self.layer.shadowOpacity = 0.6;
+        self.trail = IKFlyTailLength + 14;   // 星屑还会再飘出去一点
+    } else if (self.style == IKFlyStylePlane) {
+        // 纸飞机：机头朝左（飞的方向），上下两片机翼一亮一暗，看得出折痕
+        CALayer *plane = [CALayer layer];
+        plane.bounds = CGRectMake(0, 0, IKFlyPlaneWidth, IKFlyPlaneHeight);
+        plane.position = CGPointMake(-(IKFlyRopeLength + IKFlyPlaneWidth / 2), h / 2);
+        CGFloat nose = IKFlyPlaneHeight / 2, notch = IKFlyPlaneWidth - 7;
+        for (int half = 0; half < 2; half++) {
+            UIBezierPath *wing = [UIBezierPath bezierPath];
+            [wing moveToPoint:CGPointMake(0, nose)];
+            [wing addLineToPoint:CGPointMake(IKFlyPlaneWidth, half ? IKFlyPlaneHeight : 0)];
+            [wing addLineToPoint:CGPointMake(notch, nose)];
+            [wing closePath];
+            CAShapeLayer *layer = [CAShapeLayer layer];
+            layer.frame = plane.bounds;
+            layer.path = wing.CGPath;
+            layer.fillColor = [UIColor colorWithWhite:1 alpha:half ? 0.66 : 0.96].CGColor;
+            [plane addSublayer:layer];
+        }
+        CAShapeLayer *rope = [CAShapeLayer layer];
+        rope.path = [self ropePathWithLift:0];
+        rope.fillColor = nil;
+        rope.strokeColor = [UIColor colorWithWhite:1 alpha:0.6].CGColor;
+        rope.lineWidth = 1;
+        rope.lineCap = kCALineCapRound;
+        [self.layer addSublayer:rope];
+        [self.layer addSublayer:plane];
+        self.ropeLayer = rope;
+        self.planeLayer = plane;
+        self.lead = IKFlyRopeLength + IKFlyPlaneWidth + 6;
+    } else if (self.style == IKFlyStyleEcho) {
+        // 从圆头向外发出三道声波。把整个波列裁在预留的尾部宽度内。
+        self.trail = 40;
+        CAReplicatorLayer *waves = [CAReplicatorLayer layer];
+        waves.frame = CGRectMake(w, 0, self.trail, h);
+        waves.masksToBounds = YES;
+        waves.instanceCount = 3;
+        waves.instanceDelay = 0.40;
+        [self.layer addSublayer:waves];
+        CAShapeLayer *arc = [CAShapeLayer layer];
+        arc.bounds = CGRectMake(0, 0, 12, 22);
+        arc.position = CGPointMake(6, h / 2);
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(1, 1)];
+        [path addQuadCurveToPoint:CGPointMake(1, 21) controlPoint:CGPointMake(14, 11)];
+        arc.path = path.CGPath;
+        arc.fillColor = nil;
+        arc.lineWidth = 1.5;
+        arc.lineCap = kCALineCapRound;
+        arc.opacity = 0;
+        [waves addSublayer:arc];
+        self.echoArc = arc;
+    }
+    [self applyTint];
+}
+
+static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInterval half, CFTimeInterval begin) {
+    CABasicAnimation *swing = [CABasicAnimation animationWithKeyPath:keyPath];
+    swing.fromValue = from;
+    swing.toValue = to;
+    swing.duration = half;
+    swing.autoreverses = YES;
+    swing.repeatCount = HUGE_VALF;
+    swing.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    swing.beginTime = begin;
+    return swing;
+}
+
+// 起飞时调用。now 是起飞的时刻（和飞行、放行计时用的是同一个），from 是横幅中心的起点，speed 是飞的速度
+- (void)startStyleAnimationsAt:(CFTimeInterval)now from:(CGFloat)from speed:(CGFloat)speed stageWidth:(CGFloat)stageWidth {
+    if (self.style == IKFlyStylePlain) return;
+    CFTimeInterval begin = [self.layer convertTime:now fromLayer:nil];
+    // 图标“亮相”：图标刚过右边的渐隐区、看得清的时候弹一下
+    CGFloat iconStart = from - self.bounds.size.width / 2 + CGRectGetMidX(self.iconView.frame);
+    NSTimeInterval untilSeen = speed > 0 ? MAX(0, (iconStart - stageWidth * 0.8) / speed) : 0;
+    CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    pop.values = @[@1, @1.28, @0.92, @1.06, @1];
+    pop.keyTimes = @[@0, @0.3, @0.6, @0.8, @1];
+    pop.duration = 0.55;
+    pop.beginTime = [self.iconView.layer convertTime:now fromLayer:nil] + untilSeen;
+    IKAddTransition(self.iconView.layer, pop, @"ik.pop");
+    if (self.style == IKFlyStyleEcho) {
+        CABasicAnimation *travel = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        travel.fromValue = @3;
+        travel.toValue = @34;
+        CABasicAnimation *expand = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        expand.fromValue = @0.38;
+        expand.toValue = @1.45;
+        CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        fade.values = @[@0, @0.9, @0];
+        fade.keyTimes = @[@0, @0.16, @1];
+        for (CAAnimation *part in @[travel, expand, fade]) part.duration = 1.2;
+        CAAnimationGroup *pulse = [CAAnimationGroup animation];
+        pulse.animations = @[travel, expand, fade];
+        pulse.duration = travel.duration;
+        pulse.repeatCount = HUGE_VALF;
+        pulse.beginTime = [self.echoArc convertTime:now fromLayer:nil];
+        [self.echoArc addAnimation:pulse forKey:@"ik.echo"];
+    } else if (self.style == IKFlyStyleComet) {
+        // 光尾像火苗一样一伸一缩
+        [self.tailLayer addAnimation:IKFlySwing(@"transform.scale.x", @0.8, @1.05, 0.42, 0) forKey:@"ik.flutter"];
+        [self.tailLayer addAnimation:IKFlySwing(@"opacity", @0.7, @1, 0.42, 0) forKey:@"ik.glow"];
+    } else if (self.style == IKFlyStylePlane) {
+        // 横幅轻轻起伏；纸飞机起伏得快一点、大一点，机头跟着一抬一低，线跟着它动
+        [self.layer addAnimation:IKFlySwing(@"transform.translation.y", @(-2), @2, 0.9, begin) forKey:@"ik.bob"];
+        CFTimeInterval planeBegin = [self.planeLayer convertTime:now fromLayer:nil];
+        [self.planeLayer addAnimation:IKFlySwing(@"transform.translation.y", @(-3.5), @3.5, 0.6, planeBegin) forKey:@"ik.bob"];
+        [self.planeLayer addAnimation:IKFlySwing(@"transform.rotation.z", @0.13, @(-0.13), 0.6, planeBegin - 0.3) forKey:@"ik.tilt"];
+        [self.ropeLayer addAnimation:IKFlySwing(@"path", (__bridge id)[self ropePathWithLift:-3.5], (__bridge id)[self ropePathWithLift:3.5], 0.6, planeBegin) forKey:@"ik.rope"];
+    } else if (self.style == IKFlyStyleBounce) {
+        // 跳一下（起跳拉长、落地压扁、回弹），然后滑一段。节拍对着同一个时钟：同时在场的几条一起跳，上下两行不会一上一下碰到
+        CFTimeInterval beat = floor(now / IKFlyHopCycle) * IKFlyHopCycle;
+        CFTimeInterval hopBegin = [self.layer convertTime:beat fromLayer:nil];
+        NSArray *times = @[@0, @0.16, @0.32, @0.40, @0.50, @1];
+        NSDictionary<NSString *, NSArray *> *tracks = @{
+            @"transform.translation.y": @[@0, @(-IKFlyHopHeight), @0, @0, @0, @0],
+            @"transform.scale.x": @[@1, @0.97, @1.05, @0.985, @1, @1],
+            @"transform.scale.y": @[@1, @1.03, @0.88, @1.03, @1, @1],
+        };
+        for (NSString *keyPath in tracks) {
+            CAKeyframeAnimation *hop = [CAKeyframeAnimation animationWithKeyPath:keyPath];
+            hop.values = tracks[keyPath];
+            hop.keyTimes = times;
+            hop.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+                                    [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]];
+            hop.duration = IKFlyHopCycle;
+            hop.repeatCount = HUGE_VALF;
+            hop.beginTime = hopBegin;
+            [self.layer addAnimation:hop forKey:[@"ik.hop." stringByAppendingString:keyPath]];
+        }
+        // 落地时图标晃两下
+        CAKeyframeAnimation *wiggle = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+        wiggle.values = @[@0, @0, @(-0.26), @0.2, @(-0.1), @0, @0];
+        wiggle.keyTimes = @[@0, @0.32, @0.40, @0.48, @0.56, @0.64, @1];
+        wiggle.duration = IKFlyHopCycle;
+        wiggle.repeatCount = HUGE_VALF;
+        wiggle.beginTime = [self.iconView.layer convertTime:beat fromLayer:nil];
+        [self.iconView.layer addAnimation:wiggle forKey:@"ik.wiggle"];
+    }
+}
+
+- (void)setIcon:(UIImage *)icon round:(BOOL)round {
+    self.iconView.image = icon;
+    // 发送者头像是圆的，应用图标和图片附件是圆角方形，和岛上的通知一致
+    self.iconView.layer.cornerRadius = round ? IKFlyIconSide / 2 : 7;
+}
+
+// 图标 | 标题 | 正文 排成一行，整条不超过 maxWidth：标题最多占文字区的 45%，正文放不下时截断。返回整条的大小
+- (CGSize)layoutForMaxWidth:(CGFloat)maxWidth {
+    CGFloat x = 5, trailing = 14;
+    self.iconView.frame = CGRectMake(x, (IKFlyHeight - IKFlyIconSide) / 2, IKFlyIconSide, IKFlyIconSide);
+    x += IKFlyIconSide + 8;
+    CGFloat room = MAX(0, maxWidth - x - trailing);
+    CGFloat titleWidth = self.titleLabel.text.length ? ceil([self.titleLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, IKFlyHeight)].width) : 0;
+    CGFloat messageWidth = self.messageLabel.text.length ? ceil([self.messageLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, IKFlyHeight)].width) : 0;
+    titleWidth = MIN(titleWidth, messageWidth > 0 ? room * 0.45 : room);
+    self.titleLabel.frame = CGRectMake(x, 0, titleWidth, IKFlyHeight);
+    x += titleWidth;
+    if (messageWidth > 0) {
+        if (titleWidth > 0) x += 8;
+        messageWidth = MAX(0, MIN(messageWidth, maxWidth - x - trailing));
+        self.messageLabel.frame = CGRectMake(x, 0, messageWidth, IKFlyHeight);
+        x += messageWidth;
+    } else {
+        self.messageLabel.frame = CGRectZero;
+    }
+    return CGSizeMake(x + trailing, IKFlyHeight);
+}
+
+@end
+
+@interface IKFlyByStage ()
+@property (nonatomic, strong) CAGradientLayer *edgeMask;
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *items;     // 在飞的
+@property (nonatomic, strong) NSMutableArray<IKFlyByItem *> *waiting;   // 等头像或空行，同时就绪的按到达顺序起飞
+@property (nonatomic) CGFloat speed;             // 在飞的和排队的共用的速度（pt/秒）
+@property (nonatomic) CFTimeInterval scheduledPumpTime;   // 单调时钟，0 表示没有待执行的唤醒
+@property (nonatomic) NSUInteger pumpGeneration;   // 清空或把唤醒提前时，使旧任务作废
+@property (nonatomic) NSUInteger stalePumpsIgnored; // 作废的定时任务到期后直接退出的次数
+@property (nonatomic) NSUInteger droppedCount;
+@property (nonatomic) NSUInteger previousRandomIndex;
+@end
+
+@implementation IKFlyByStage
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _items = [NSMutableArray array];
+        _waiting = [NSMutableArray array];
+        _previousRandomIndex = NSNotFound;
+        _glassTintPercent = 55;
+        // 两侧各 14% 的宽度里从透明渐变到不透明：消息进场时渐渐显出来，快出场时渐渐透明
+        _edgeMask = [CAGradientLayer layer];
+        _edgeMask.startPoint = CGPointMake(0, 0.5);
+        _edgeMask.endPoint = CGPointMake(1, 0.5);
+        UIColor *clear = [UIColor colorWithWhite:0 alpha:0], *solid = [UIColor blackColor];
+        _edgeMask.colors = @[(id)clear.CGColor, (id)solid.CGColor, (id)solid.CGColor, (id)clear.CGColor];
+        _edgeMask.locations = @[@0, @0.14, @0.86, @1];
+        self.layer.mask = _edgeMask;
+    }
+    return self;
+}
+
+// 认不出的值按简洁处理：不带任何装饰和小动作
+- (void)setStyle:(IKFlyStyle)style {
+    _style = style >= IKFlyStylePlain && style <= IKFlyStyleEcho ? style : IKFlyStylePlain;
+}
+
+- (void)setLiquidGlass:(BOOL)glass {
+    if (_liquidGlass == glass) return;
+    _liquidGlass = glass;
+    for (IKFlyByItem *item in self.items) [item applyGlass:glass tintPercent:self.glassTintPercent];
+}
+
+- (void)setGlassTintPercent:(CGFloat)tint {
+    if (_glassTintPercent == tint) return;
+    _glassTintPercent = tint;
+    for (IKFlyByItem *item in self.items) item.glassSurface.tintPercent = tint;
+}
+
+- (IKFlyStyle)nextItemStyle {
+    if (UIAccessibilityIsReduceMotionEnabled()) return IKFlyStylePlain;
+    if (self.style != IKFlyStyleRandom) return self.style;
+    static const IKFlyStyle choices[] = { IKFlyStyleComet, IKFlyStylePlane, IKFlyStyleBounce, IKFlyStyleEcho };
+    const uint32_t count = sizeof(choices) / sizeof(choices[0]);
+    NSUInteger previous = self.previousRandomIndex;
+    NSUInteger index = arc4random_uniform(previous == NSNotFound ? count : count - 1);
+    if (index >= previous) index++;
+    self.previousRandomIndex = index;
+    return choices[index];
+}
+
+- (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
+    CGSize size = container.bounds.size;
+    BOOL landscape = UIInterfaceOrientationIsLandscape(orientation);
+    // 宿主有两种做法：让整个界面跟着屏幕转（容器已经是横的），或者界面不转（容器还是竖的）。后一种由舞台自己转
+    BOOL rotate = landscape && size.width < size.height;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.transform = CGAffineTransformIdentity;
+    self.bounds = rotate ? CGRectMake(0, 0, size.height, size.width) : CGRectMake(0, 0, size.width, size.height);
+    self.center = CGPointMake(size.width / 2, size.height / 2);
+    // 和宿主转整个界面时用的角度一致：LandscapeLeft 逆时针 90°，LandscapeRight 顺时针 90°
+    if (rotate) self.transform = CGAffineTransformMakeRotation(orientation == UIInterfaceOrientationLandscapeLeft ? -M_PI_2 : M_PI_2);
+    self.edgeMask.frame = self.bounds;
+    [CATransaction commit];
+}
+
+// 每一行什么时候空出来：这一行最后放出去的那条，尾巴完全进场并留出间隔
+- (CFTimeInterval)freeTimeOfLane:(NSInteger)lane {
+    CFTimeInterval freeAt = 0;
+    for (IKFlyByItem *item in self.items) if (item.lane == lane) freeAt = MAX(freeAt, item.clearsLaneAt);
+    return freeAt;
+}
+
+// 现在空着的一行；都占着返回 -1
+- (NSInteger)freeLaneAt:(CFTimeInterval)now {
+    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) if ([self freeTimeOfLane:lane] <= now) return lane;
+    return -1;
+}
+
+// 把一条放进某一行开始飞。速度是共用的，飞过的时间按这一条自己的宽度算：
+// 0.7.11 每条都用同样的时间，宽的横幅就飞得快，会在同一行里追上前面窄的（审查 #284）
+- (void)launch:(IKFlyByItem *)item lane:(NSInteger)lane at:(CFTimeInterval)now {
+    CGFloat W = self.bounds.size.width, w = item.bounds.size.width;
+    // 装饰（前面的纸飞机、后面的光尾）也要完全在屏幕外开始、完全飞出去才算结束
+    CGFloat from = W + w / 2 + item.lead, to = -w / 2 - item.trail;
+    NSTimeInterval duration = (from - to) / self.speed;
+    item.pending = NO;
+    item.lane = lane;
+    // 同一行的下一条要等这一条连同装饰都进了场、再留出间隔
+    item.clearsLaneAt = now + (item.lead + w + item.trail + IKFlyFollowGap) / self.speed;
+    item.endsAt = now + duration;
+    // 模型值放在终点（屏幕外），动画从起点飞过来：动画万一被系统移除，这一条也不会停在屏幕中间
+    item.center = CGPointMake(to, IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
+    [item applyGlass:self.liquidGlass tintPercent:self.glassTintPercent];
+    [self addSubview:item];
+    [self.items addObject:item];
+    CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    fly.fromValue = @(from);
+    fly.toValue = @(to);
+    fly.duration = duration;
+    fly.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    // 动画的起点钉在 now 上，和上面算“这一行什么时候放行”用的是同一个时刻。
+    // 不钉的话动画从提交那一刻才开始：now 取得早、之后主线程又被别的事（比如写日志）拖住时，
+    // 横幅实际比放行时间算的晚进场，同一行的下一条可能贴上它的尾巴（审查 #292）
+    fly.beginTime = [item.layer convertTime:now fromLayer:nil];
+    [item.layer addAnimation:fly forKey:@"ik.fly"];
+    [item startStyleAnimationsAt:now from:from speed:self.speed stageWidth:W];
+    __weak typeof(self) weak = self;
+    __weak IKFlyByItem *weakItem = item;
+    // 清理也按 now 算的那个时刻来：动画在 now + duration 结束，清理排在它之后 0.2 秒。
+    // 以前是从这里再等一整个 duration，now 取得早的时候，横幅飞完了还要多留那么久（审查 #300）
+    NSTimeInterval untilCleanup = MAX(0, item.endsAt + 0.2 - CACurrentMediaTime());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(untilCleanup * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        IKFlyByItem *done = weakItem;
+        typeof(self) stage = weak;
+        // 中途被 removeAllItems 清掉的已经报过结束了
+        if (!done || !stage || ![stage.items containsObject:done]) return;
+        [done removeFromSuperview];
+        [stage.items removeObject:done];
+        if (stage.itemEnded) stage.itemEnded(done);
+    });
+}
+
+// 有空行就让排队的按先后顺序起飞，返回这次起飞的几条；不在这里回调
+- (NSArray<IKFlyByItem *> *)launchWaitingAt:(CFTimeInterval)now {
+    NSMutableArray<IKFlyByItem *> *launched = nil;
+    while (self.waiting.count) {
+        NSInteger lane = [self freeLaneAt:now];
+        if (lane < 0) break;
+        NSUInteger index = [self.waiting indexOfObjectPassingTest:^BOOL(IKFlyByItem *item, NSUInteger i, BOOL *stop) {
+            return item.portraitDeadline <= now;
+        }];
+        if (index == NSNotFound) break;
+        IKFlyByItem *next = self.waiting[index];
+        [self.waiting removeObjectAtIndex:index];
+        [self launch:next lane:lane at:now];
+        if (!launched) launched = [NSMutableArray array];
+        [launched addObject:next];
+    }
+    return launched;
+}
+
+// 回调（控制器在里面写日志）放到该起飞的都起飞之后，不夹在逐条起飞中间
+- (void)reportLaunched:(NSArray<IKFlyByItem *> *)launched {
+    if (self.queuedItemLaunched) for (IKFlyByItem *item in launched) self.queuedItemLaunched(item);
+}
+
+// 排队的起飞；还有剩下的，等下一行空出来再来
+- (void)pumpAt:(CFTimeInterval)now {
+    NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
+    if (self.waiting.count) [self schedulePump];
+    [self reportLaunched:launched];
+}
+
+- (void)schedulePump {
+    CFTimeInterval soonest = HUGE_VAL;
+    for (NSInteger lane = 0; lane < IKFlyLanes; lane++) soonest = MIN(soonest, [self freeTimeOfLane:lane]);
+    CFTimeInterval earliestReady = HUGE_VAL;
+    for (IKFlyByItem *item in self.waiting) earliestReady = MIN(earliestReady, item.portraitDeadline);
+    CFTimeInterval now = CACurrentMediaTime();
+    soonest = MAX(MAX(soonest, earliestReady), now + 0.05);
+    if (self.scheduledPumpTime && self.scheduledPumpTime <= soonest) return;
+    if (self.scheduledPumpTime) self.pumpGeneration++;
+    self.scheduledPumpTime = soonest;
+    NSUInteger generation = self.pumpGeneration;
+    __weak typeof(self) weak = self;
+    // 等到最早空出来的那一行的放行时刻（绝对时刻，按现在离它还有多久来排）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((soonest - now) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) stage = weak;
+        // 已清空舞台或已有更早的唤醒时，旧回调不能覆盖当前任务。
+        if (!stage) return;
+        if (stage.pumpGeneration != generation) { stage.stalePumpsIgnored++; return; }
+        stage.scheduledPumpTime = 0;
+        [stage pumpAt:CACurrentMediaTime()];
+    });
+}
+
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration {
+    return [self flyIcon:icon round:round title:title message:message titleColor:titleColor messageColor:messageColor
+                duration:duration awaitingPortrait:NO];
+}
+
+- (void)updateIcon:(UIImage *)image round:(BOOL)round forItem:(IKFlyByItem *)item {
+    [item setIcon:image round:round];
+    if (round && item.pending && item.portraitDeadline > 0) {
+        item.portraitDeadline = 0;
+        [self pumpAt:CACurrentMediaTime()];
+    }
+}
+
+- (IKFlyByItem *)flyIcon:(UIImage *)icon round:(BOOL)round title:(NSString *)title message:(NSString *)message
+              titleColor:(UIColor *)titleColor messageColor:(UIColor *)messageColor duration:(NSTimeInterval)duration
+        awaitingPortrait:(BOOL)awaitingPortrait {
+    CGFloat W = self.bounds.size.width;
+    if (W <= 0) return nil;
+    IKFlyByItem *item = [IKFlyByItem new];
+    item.titleLabel.text = title ?: @"";
+    item.titleLabel.textColor = titleColor ?: [UIColor whiteColor];
+    // 正文只取第一行，换行压成空格
+    NSString *line = [[message ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+    item.messageLabel.text = line;
+    item.messageLabel.textColor = messageColor ?: [UIColor colorWithWhite:1 alpha:0.8];
+    [item setIcon:icon round:round];
+    CGFloat widest = MIN(W * 0.62, 460);
+    item.bounds = (CGRect){CGPointZero, [item layoutForMaxWidth:widest]};
+    item.lane = -1;
+    item.style = [self nextItemStyle];
+    [item buildDecorations];
+    // 舞台上没有别的横幅时才换速度：正在飞的和排队的始终同速
+    if (!self.items.count && !self.waiting.count) self.speed = (W + widest) / MAX(2, duration);
+    CFTimeInterval now = CACurrentMediaTime();
+    // 先让已经在排队的占掉现在空着的行，再决定新来的这条是直接飞还是排队：
+    // 否则有空行时新消息还得跟着排，队满时甚至会丢掉本来可以起飞的那条（审查 #289）。
+    // 它们的回调留到这个方法最后：新来的这条和它们用的是同一个 now，中间不插别的事（审查 #300）
+    NSArray<IKFlyByItem *> *launched = [self launchWaitingAt:now];
+    item.portraitDeadline = awaitingPortrait ? now + 0.45 : 0;
+    NSInteger lane = awaitingPortrait ? -1 : [self freeLaneAt:now];
+    if (lane >= 0) {
+        [self launch:item lane:lane at:now];
+    } else {
+        item.pending = YES;
+        [self.waiting addObject:item];
+        if (self.waiting.count > IKFlyQueueLimit) {
+            IKFlyByItem *oldest = self.waiting.firstObject;
+            [self.waiting removeObjectAtIndex:0];
+            NSInteger spareLane = [self freeLaneAt:now];
+            if (spareLane >= 0) {
+                // 等头像的消息已占满队列。用现有图标起飞，保留迟到补图的机会。
+                [self launch:oldest lane:spareLane at:now];
+                launched = [(launched ?: @[]) arrayByAddingObject:oldest];
+            } else {
+                oldest.pending = NO;
+                self.droppedCount++;
+                if (self.itemEnded) self.itemEnded(oldest);
+            }
+        }
+        [self schedulePump];
+    }
+    [self reportLaunched:launched];
+    return item;
+}
+
+- (void)removeAllItems {
+    NSArray<IKFlyByItem *> *ended = [self.items arrayByAddingObjectsFromArray:self.waiting];
+    for (IKFlyByItem *item in self.items) {
+        [item.layer removeAllAnimations];
+        [item removeFromSuperview];
+    }
+    [self.items removeAllObjects];
+    for (IKFlyByItem *item in self.waiting) item.pending = NO;
+    [self.waiting removeAllObjects];
+    // 之前排好的“等空行”定时任务是按被清掉的那一批算的：作废，免得新一批的排队被它挡住
+    self.pumpGeneration++;
+    self.scheduledPumpTime = 0;
+    if (self.itemEnded) for (IKFlyByItem *item in ended) self.itemEnded(item);
 }
 
 @end
