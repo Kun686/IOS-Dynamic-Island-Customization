@@ -1153,7 +1153,7 @@ private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
     let style: CapsuleStyle
     @Environment(\.scenePhase) private var scenePhase
-    @State private var livePreview = true
+    @State private var livePreview = false
     @State private var hudRunning = false
     @State private var previewWriteFailed = false
     private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
@@ -1163,7 +1163,7 @@ private struct CapsuleLayoutEditor: View {
         let file = URL(fileURLWithPath: Store.path).deletingLastPathComponent()
             .appendingPathComponent("com.islandkit.notification-preview.plist")
         if active {
-            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + 8]
+            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + IKNotificationPreviewLeaseSeconds]
             previewWriteFailed = !lease.write(to: file, atomically: true)
         } else {
             try? FileManager.default.removeItem(at: file)
@@ -1186,12 +1186,12 @@ private struct CapsuleLayoutEditor: View {
         Form {
             if style == .notification {
                 Section {
-                    Toggle("在屏幕顶部保留真实通知", isOn: $livePreview)
+                    Toggle("在屏幕顶部重现最近来信", isOn: $livePreview)
                 } footer: {
                     if !hudRunning { Text("请先在首页启动灵动岛。") }
                     else if !store.s.notif || store.s.notifApps.isEmpty { Text("请在应用通知页开启通知，并选择要展示的应用。") }
                     else if previewWriteFailed { Text("设置未能写入，悬浮窗无法进入实景编辑。") }
-                    else { Text("显示最近五分钟收到的应用通知；没有近期来信时，收到下一条就会显示。拖动滑杆可直接调整顶部的消息和头像。") }
+                    else { Text("开启后，顶部会显示最近五分钟内可重现的真实消息、正文和头像。没有近期消息时等待下一条。录屏或投屏期间暂停重现。新来信仍可点按打开或长按关闭。") }
                 }
             }
             Section {
@@ -1265,6 +1265,14 @@ struct AppearanceView: View {
         store.setCalibrating(on)
     }
 
+    private func opticalSlider(_ title: String, _ field: WritableKeyPath<IKGlassOptics, CGFloat>,
+                               step: Double, format: String, unit: String) -> some View {
+        let value = Binding(get: { Double(store.s.glassOptics[keyPath: field]) },
+                            set: { store.s.glassOptics[keyPath: field] = CGFloat($0) })
+        let range = Double(IKMinimumGlassOptics()[keyPath: field])...Double(IKMaximumGlassOptics()[keyPath: field])
+        return SliderRow(title: title, value: value, range: range, step: step, format: format, unit: unit)
+    }
+
     var body: some View {
         Form {
             Section("灵动岛主题") {
@@ -1276,12 +1284,13 @@ struct AppearanceView: View {
                 if store.s.liquidGlass {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
                     SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
-                    SliderRow(title: "玻璃厚度", value: $store.s.glassThickness, range: 0...24, step: 0.5, format: "%.1f", unit: " pt")
-                    SliderRow(title: "折射率", value: $store.s.glassRefractiveIndex, range: 1...1.7, step: 0.001, format: "%.3f", unit: "")
-                    SliderRow(title: "折射强度", value: $store.s.glassStrength, range: 0...2, step: 0.05, format: "%.2f", unit: "×")
-                    SliderRow(title: "折射边缘宽度", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
-                    SliderRow(title: "色散强度", value: $store.s.glassDispersion, range: 0...1, step: 0.05, format: "%.2f", unit: "")
-                    Text("折射率 1 表示光线直行。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
+                    opticalSlider("玻璃厚度", \.thickness, step: 0.5, format: "%.1f", unit: " pt")
+                    opticalSlider("折射率", \.refractiveIndex, step: 0.001, format: "%.3f", unit: "")
+                    opticalSlider("折射强度", \.strength, step: 0.05, format: "%.2f", unit: "×")
+                    opticalSlider("折射边缘宽度", \.edgeWidth, step: 0.5, format: "%.1f", unit: " pt")
+                    opticalSlider("色散强度", \.dispersion, step: 0.05, format: "%.2f", unit: "")
+                    Button("恢复默认玻璃参数") { store.s.glassOptics = IKDefaultGlassOptics() }
+                    Text("支持原生玻璃的系统使用默认参数时优先显示原生材质，调参后使用可调材质。厚度或强度为零、折射率为 1 时光线直行。边缘宽度最多为胶囊短边的一半。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -1606,10 +1615,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "玻璃厚度、折射率、折射强度、边缘宽度与色散可独立调整",
-        "通知位置编辑直接展示悬浮窗收到的应用消息与头像",
+        "修正宽胶囊上下沿的折射幅度，可一键恢复默认玻璃材质",
+        "可手动开启最近来信重现，录屏时暂停，编辑期间的新来信可点按或长按",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.37", "五项玻璃参数可调，通知位置编辑支持真实来信"),
         ("0.7.36", "玻璃兼容材质单层取样，微信支持企业微信联系人图片"),
         ("0.7.35", "拉高歌词胶囊显示前后句，增加通知尺寸预览与水滴大小调节"),
         ("0.7.34", "四种样式独立调节四边，本机歌词优先"),

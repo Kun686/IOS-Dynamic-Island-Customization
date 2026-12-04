@@ -300,9 +300,12 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
             return;
         }
     }
-    CGFloat offset = IKRayOffset(0, footprint, self.optics);
-    CGFloat diameter = MAX(rect.size.width, rect.size.height);
-    CGFloat magnification = diameter / (diameter - 2 * offset);
+    CGFloat w = rect.size.width, h = rect.size.height;
+    // Calibrate both edge midpoints in points. Only the feathered rim uses
+    // this affine approximation. Leave a finite source even for tiny shells.
+    CGFloat offset = MIN(IKRayOffset(0, footprint, self.optics), 0.49 * MIN(w, h));
+    CGFloat scaleY = h / (h - 2 * offset);
+    CGFloat aspect = (w / (w - 2 * offset)) / scaleY;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     BOOL accepted = NO;
@@ -319,7 +322,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                 _fadeWidth = footprint;
             } else {
                 _edgeFade.contents = nil;
-                _edgeFade.backgroundColor = UIColor.whiteColor.CGColor;
+                _edgeFade.backgroundColor = nil;
             }
         }
         _resample.transform = CGAffineTransformIdentity;
@@ -328,19 +331,19 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         mask.frame = _resample.bounds;
         mask.boundary = [UIBezierPath bezierPathWithRoundedRect:_resample.bounds cornerRadius:radius];
         CAFilter *filter = _resample.layer.filters.firstObject;
-        [filter setValue:@(magnification) forKey:@"inputScale"];
-        [filter setValue:@1 forKey:@"inputAspectRatio"];
+        [filter setValue:@(scaleY) forKey:@"inputScale"];
+        [filter setValue:@(aspect) forKey:@"inputAspectRatio"];
         _resample.layer.filters = @[filter];
         CAFilter *installed = _resample.layer.filters.firstObject;
-        accepted = fabs([[installed valueForKey:@"inputScale"] doubleValue] - magnification) < 0.00001 &&
-                   fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - 1) < 0.00001;
+        accepted = _edgeFade.contents && fabs([[installed valueForKey:@"inputScale"] doubleValue] - scaleY) < 0.00001 &&
+                   fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - aspect) < 0.00001;
     } @catch (__unused NSException *exception) {
         accepted = NO;
     } @finally {
         [CATransaction commit];
     }
     if (accepted) {
-        [self applyDispersionTo:_resample];
+        [self applyDispersionTo:_resample footprint:footprint];
         _mapSize = rect.size;
         _opticalRadius = radius;
         [self reportMaterial:_thermalState == NSProcessInfoThermalStateSerious ? @"thermalSurface" : @"surfaceResample"];
@@ -362,11 +365,11 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 
 // Install the color separation on the same live input. Missing or ignored
 // channel offsets leave the base filter intact and use the single rim below.
-- (void)applyDispersionTo:(HUDBackdropView *)view {
+- (void)applyDispersionTo:(HUDBackdropView *)view footprint:(CGFloat)footprint {
     _chromaticActive = NO;
     CAFilter *base = view.layer.filters.firstObject;
     if (!base || self.optics.dispersion <= 0) return;
-    CGFloat distance = MIN(1.5, IKRayOffset(0, self.refractionWidth, self.optics)) *
+    CGFloat distance = MIN(1.5, IKRayOffset(0, footprint, self.optics)) *
         self.optics.dispersion * MAX(1, self.traitCollection.displayScale);
     if (distance <= 0) return;
     if (view == _lens) {
@@ -411,7 +414,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _reduced = reduced;
     BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateCritical;
     IKGlassOptics defaults = IKDefaultGlassOptics();
-    BOOL nativeAllowed = !memcmp(&_optics, &defaults, sizeof(defaults));
+    BOOL nativeAllowed = IKEqualGlassOptics(_optics, defaults);
     UIVisualEffect *effect = live && nativeAllowed && !_native ? [self nativeEffect] : nil;
     BOOL limited = live && !(nativeAllowed && _native) && !effect && thermal == NSProcessInfoThermalStateSerious;
     if (!live || (_native && !nativeAllowed) || (effect && (_lens || _resample)) || limited != [_fallbackReason isEqual:@"thermalSerious"]) {
@@ -481,10 +484,6 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:tint / 100];
 }
 
-static CGFloat IKBoundOptic(CGFloat value, CGFloat low, CGFloat high, CGFloat fallback) {
-    return isfinite(value) ? MIN(high, MAX(low, value)) : fallback;
-}
-
 - (CGFloat)refractionWidth { return _optics.edgeWidth; }
 
 - (void)setRefractionWidth:(CGFloat)width {
@@ -494,12 +493,8 @@ static CGFloat IKBoundOptic(CGFloat value, CGFloat low, CGFloat high, CGFloat fa
 }
 
 - (void)setOptics:(IKGlassOptics)value {
-    value.thickness = IKBoundOptic(value.thickness, 0, 24, 6);
-    value.refractiveIndex = IKBoundOptic(value.refractiveIndex, 1, 1.7, 1.333);
-    value.strength = IKBoundOptic(value.strength, 0, 2, 1);
-    value.edgeWidth = IKBoundOptic(value.edgeWidth, 2, 20, 6);
-    value.dispersion = IKBoundOptic(value.dispersion, 0, 1, 0);
-    if (!memcmp(&_optics, &value, sizeof(value))) return;
+    value = IKValidatedGlassOptics(value);
+    if (IKEqualGlassOptics(_optics, value)) return;
     _optics = value;
     _mapSize = CGSizeZero;
     [self updateLensForReducedTransparency:_reduced thermalState:_thermalState];
@@ -639,7 +634,7 @@ static CGFloat IKBoundOptic(CGFloat value, CGFloat low, CGFloat high, CGFloat fa
                 if ([installed valueForKey:@"inputMaskImage"] == (__bridge id)map &&
                     [[installed valueForKey:@"inputOffset"] isEqual:offset] &&
                     [[installed valueForKey:@"inputAmount"] isEqual:@1]) {
-                    [self applyDispersionTo:_lens];
+                    [self applyDispersionTo:_lens footprint:band];
                     _mapSize = rect.size;
                     _opticalRadius = radius;
                     _mapScale = scale;

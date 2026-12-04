@@ -71,15 +71,7 @@ struct Settings {
     var liquidGlass = false
     var glassTintPercent = 3.0
     var landscapeGlassTintPercent = 55.0
-    var glassRefractionWidth = 6.0
-    var glassThickness = 6.0
-    var glassRefractiveIndex = 1.333
-    var glassStrength = 1.0
-    var glassDispersion = 0.0
-    var glassOptics: IKGlassOptics {
-        IKGlassOptics(thickness: glassThickness, refractiveIndex: glassRefractiveIndex, strength: glassStrength,
-                      edgeWidth: glassRefractionWidth, dispersion: glassDispersion)
-    }
+    var glassOptics = IKDefaultGlassOptics()
     var capsuleLayouts: [String: CapsuleAdjustment] = [:]
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
@@ -130,11 +122,12 @@ struct Settings {
         let legacyTint = bounded("glassTintPercent", 12, 0...60)
         glassTintPercent = bounded("glassTintPercent", 3, 0...60)
         landscapeGlassTintPercent = bounded("landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0...60)
-        glassThickness = bounded("glassThickness", 6, 0...24)
-        glassRefractiveIndex = bounded("glassRefractiveIndex", 1.333, 1...1.7)
-        glassStrength = bounded("glassStrength", 1, 0...2)
-        glassDispersion = bounded("glassDispersion", 0, 0...1)
-        glassRefractionWidth = bounded("glassRefractionWidth", 6, 2...20)
+        if let value = d["glassRefractionWidth"] as? Double { glassOptics.edgeWidth = CGFloat(value) }
+        if let value = d["glassThickness"] as? Double { glassOptics.thickness = CGFloat(value) }
+        if let value = d["glassRefractiveIndex"] as? Double { glassOptics.refractiveIndex = CGFloat(value) }
+        if let value = d["glassStrength"] as? Double { glassOptics.strength = CGFloat(value) }
+        if let value = d["glassDispersion"] as? Double { glassOptics.dispersion = CGFloat(value) }
+        glassOptics = IKValidatedGlassOptics(glassOptics)
         if let layouts = d["capsuleLayouts"] as? [String: Any] {
             for style in CapsuleStyle.allCases {
                 if let values = layouts[style.rawValue] as? [String: Any] {
@@ -201,8 +194,8 @@ struct Settings {
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,
             "landscapeFlyOpacity": landscapeFlyOpacity, "liquidGlass": liquidGlass,
             "glassTintPercent": glassTintPercent, "landscapeGlassTintPercent": landscapeGlassTintPercent,
-            "glassRefractionWidth": glassRefractionWidth, "glassThickness": glassThickness,
-            "glassRefractiveIndex": glassRefractiveIndex, "glassStrength": glassStrength, "glassDispersion": glassDispersion,
+            "glassRefractionWidth": Double(glassOptics.edgeWidth), "glassThickness": Double(glassOptics.thickness),
+            "glassRefractiveIndex": Double(glassOptics.refractiveIndex), "glassStrength": Double(glassOptics.strength), "glassDispersion": Double(glassOptics.dispersion),
             "capsuleLayouts": capsuleLayouts.mapValues { $0.dict },
             "glowPreset": glowPreset, "glowSeconds": glowSeconds,
             "hostLyrics": hostLyrics, "hostLyricsEpoch": hostLyricsEpoch,

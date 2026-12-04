@@ -45,7 +45,6 @@ typedef struct {
 @property (nonatomic) BOOL liquidGlass;
 @property (nonatomic) CGFloat glassTintPercent;
 @property (nonatomic) CGFloat landscapeGlassTintPercent;
-@property (nonatomic) CGFloat glassRefractionWidth;
 @property (nonatomic) IKGlassOptics glassOptics;
 // Values contain IKCapsuleAdjustment in points, relative to automatic layout.
 @property (nonatomic, copy) NSDictionary<NSString *, NSValue *> *capsuleLayouts;

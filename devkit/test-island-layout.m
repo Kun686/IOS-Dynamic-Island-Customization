@@ -104,6 +104,68 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 
 #import "IKGlassDisplacementProof.h"
 
+static NSUInteger backdropCount(UIView *view) {
+    NSUInteger count = [view isKindOfClass:HUDBackdropView.class];
+    for (UIView *child in view.subviews) count += backdropCount(child);
+    return count;
+}
+
+static CGPoint rimOffset(UIView *sample, CGPoint fromCenter) {
+    id filter = sample.layer.filters.firstObject;
+    CGFloat sy = [[filter valueForKey:@"inputScale"] doubleValue];
+    CGFloat sx = sy * [[filter valueForKey:@"inputAspectRatio"] doubleValue];
+    return CGPointMake(fromCenter.x * (1 / sx - 1), fromCenter.y * (1 / sy - 1));
+}
+
+static void verifyCalibratedEdges(IKGlassSurface *surface, CGSize size) {
+    surface.bounds = (CGRect){CGPointZero, size};
+    surface.optics = IKDefaultGlassOptics();
+    [surface layoutIfNeeded];
+    UIView *sample = [surface valueForKey:@"resample"];
+    CGFloat w = size.width / 2, h = size.height / 2;
+    CGPoint left = rimOffset(sample, CGPointMake(-w, 0)), right = rimOffset(sample, CGPointMake(w, 0));
+    CGPoint top = rimOffset(sample, CGPointMake(0, -h)), bottom = rimOffset(sample, CGPointMake(0, h));
+    check(near(top.y, 2.32, 0.03) && near(left.x, top.y, 0.005) && near(-right.x, top.y, 0.005) &&
+          near(-bottom.y, top.y, 0.005), "all four edge midpoints sample inward by the calibrated point distance");
+    for (int side = -1; side <= 1; side += 2) {
+        CGPoint off = rimOffset(sample, CGPointMake(w / 2, side * h));
+        check(near(-side * off.y, left.x, 0.005) && fabs(off.x) < fabs(off.y),
+              "upper and lower straight sides retain their normal component away from the midpoint");
+    }
+    printf("Compatibility %.0fx%.0f: horizontal %.3f pt, vertical %.3f pt\n", size.width, size.height, left.x, top.y);
+    CALayer *fade = [surface valueForKey:@"edgeFade"];
+    CGImageRef mask = (__bridge CGImageRef)fade.contents;
+    check(mask && backdropCount(surface) == 1, "exactly one sampled backdrop throughout the surface tree");
+    NSData *alpha = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(mask)));
+    const uint8_t *bytes = alpha.bytes;
+    size_t mid = CGImageGetWidth(mask) / 2;
+    check(bytes[mid * CGImageGetBytesPerRow(mask) + mid] == 0 && bytes[mid] > 220,
+          "the edge mask protects the centre while admitting the outer sample");
+}
+
+static CGFloat topDisplacement(IKGlassSurface *glass) {
+    CGImageRef map = (__bridge CGImageRef)installedMap(glass);
+    if (!map) return rimOffset([glass valueForKey:@"resample"], CGPointMake(0, -glass.bounds.size.height / 2)).y;
+    NSData *rgba = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(map)));
+    return (((const uint8_t *)rgba.bytes)[4 * (CGImageGetWidth(map) / 2) + 1] - 128) * glass.refractionWidth / 127;
+}
+
+static void verifyOpticalResponse(IKGlassSurface *glass) {
+    IKGlassOptics base = glass.optics;
+    CGFloat baseline = topDisplacement(glass);
+    for (int i = 0; i < 3; ++i) {
+        IKGlassOptics value = base;
+        if (i == 0) value.thickness *= 2;
+        if (i == 1) value.refractiveIndex = 1.6;
+        if (i == 2) value.strength *= 2;
+        glass.optics = value;
+        [glass layoutIfNeeded];
+        check(topDisplacement(glass) > baseline + 0.1, "increasing each individual optical input strengthens the rim");
+    }
+    glass.optics = base;
+    [glass layoutIfNeeded];
+}
+
 static void verifyContinuousBackdrop(void) {
     IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -149,7 +211,11 @@ static void verifyContinuousBackdrop(void) {
     surface.surfaceStrain = 0;
     [surface layoutIfNeeded];
     check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflection to rest");
-    CGFloat previousWidthScale = 0;
+    verifyCalibratedEdges(surface, CGSizeMake(320, 90));
+    verifyCalibratedEdges(surface, CGSizeMake(120, 37));
+    verifyOpticalResponse(surface);
+    surface.bounds = CGRectMake(0, 0, 240, 60);
+    CGFloat previousWidthScale = 1;
     for (NSNumber *width in @[@2, @10]) {
         surface.refractionWidth = width.doubleValue;
         [surface layoutIfNeeded];
@@ -162,8 +228,6 @@ static void verifyContinuousBackdrop(void) {
         check(top > previousWidthScale, "widening the rim increases its outer displacement");
         previousWidthScale = top;
     }
-    CGFloat aspect = [[sample.layer.filters.firstObject valueForKey:@"inputAspectRatio"] doubleValue];
-    check(near(aspect, 1, 0.00001), "a round background feature keeps its aspect ratio on a wide shell");
     IKGlassOptics originalOptics = surface.optics;
     for (int parameter = 0; parameter < 3; parameter++) {
         IKGlassOptics optics = originalOptics;
@@ -212,12 +276,12 @@ static void verifyContinuousBackdrop(void) {
     check(CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 14), true),
           "a serious-thermal single layer covers the interior as well as the edge");
     surface.bounds = CGRectMake(0, 0, 160, 34);
-    surface.refractionWidth = 14;
+    surface.refractionWidth = 17;
     [surface layoutIfNeeded];
     CGFloat shallow = [[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
     surface.refractionWidth = 20;
     [surface layoutIfNeeded];
-    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] >= shallow,
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] == shallow && [[surface valueForKey:@"fadeWidth"] doubleValue] == 17,
           "edge width stops at the middle of a narrow shell");
     surface.bounds = CGRectMake(0, 0, 320, 90);
     surface.refractionWidth = 10;
@@ -1408,6 +1472,17 @@ int main(void) { @autoreleasepool {
         check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class] &&
               ![glass valueForKey:@"resample"], "recover directly into native glass while still serious");
         [glass updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+        IKGlassOptics adjusted = glass.optics;
+        adjusted.thickness = 10;
+        glass.optics = adjusted;
+        [glass layoutIfNeeded];
+        check(![glass valueForKey:@"native"], "a custom thickness selects the adjustable material");
+        IKGlassOptics reset = IKDefaultGlassOptics();
+        reset.dispersion = -0.0;
+        glass.optics = reset;
+        [glass layoutIfNeeded];
+        check([[glass valueForKey:@"native"] isKindOfClass:UIVisualEffectView.class],
+              "restoring numeric defaults returns to the native material including signed zero");
     }
     verifyContinuousBackdrop();
     verifyNativeSamplingExclusion();
@@ -1423,6 +1498,7 @@ int main(void) { @autoreleasepool {
           "channel separation uses the edge displacement map with a neutral centre");
     legacy.optics = IKDefaultGlassOptics();
     [legacy layoutIfNeeded];
+    verifyOpticalResponse(legacy);
     verifyStripeRefraction(legacy, YES);
     id map = installedMap(legacy);
     [legacy setNeedsLayout]; [legacy layoutIfNeeded];

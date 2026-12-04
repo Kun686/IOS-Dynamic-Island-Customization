@@ -12,16 +12,25 @@ struct AppearanceSettingsTest {
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")
         check(old.backlightRadius == 32, "default to a wider backlight for an old plist")
-        check(old.glassTintPercent == 3 && old.glassRefractionWidth == 6, "supply default optics for existing themes")
+        check(old.glassTintPercent == 3 && old.glassOptics.edgeWidth == 6, "supply default optics for existing themes")
         check(old.landscapeGlassTintPercent == 55 && Settings(dict: ["glassTintPercent": 28.0]).landscapeGlassTintPercent == 28,
               "darken default banners and preserve an older customized tint")
         check(Settings(dict: ["glassTintPercent": 95.0, "glassRefractionWidth": 1.0]).glassTintPercent == 60 &&
-              Settings(dict: ["glassRefractionWidth": 1.0]).glassRefractionWidth == 2 &&
-              Settings(dict: ["glassRefractionWidth": Double.nan]).glassRefractionWidth == 6, "validate optics limits and nonfinite values")
+              Settings(dict: ["glassRefractionWidth": 1.0]).glassOptics.edgeWidth == 2 &&
+              Settings(dict: ["glassRefractionWidth": Double.nan]).glassOptics.edgeWidth == 6, "validate optics limits and nonfinite values")
         check(Settings(dict: ["backlightRadius": Double.nan]).backlightRadius == 32 &&
               Settings(dict: ["backlightRadius": 75.0]).backlightRadius == 48 &&
               Settings(dict: ["backlightRadius": 4.0]).backlightRadius == 16, "clamp malformed and out-of-range radii")
         check(!old.wechatWorkLinkedAvatar && !old.wechatLinkedAvatar && old.douyinAvatarHost.isEmpty, "existing settings grant no avatar network access")
+        var legacyWidth = IKDefaultGlassOptics()
+        legacyWidth.edgeWidth = 13
+        check(IKEqualGlassOptics(Settings(dict: ["glassRefractionWidth": 13.0]).glassOptics, legacyWidth),
+              "a width-only legacy preference preserves the other four defaults")
+        let keys = ["glassThickness", "glassRefractiveIndex", "glassStrength", "glassRefractionWidth", "glassDispersion"]
+        for (input, expected) in [(Double.nan, IKDefaultGlassOptics()), (-100.0, IKMinimumGlassOptics()), (100.0, IKMaximumGlassOptics())] {
+            let values = Dictionary(uniqueKeysWithValues: keys.map { ($0, input) })
+            check(IKEqualGlassOptics(Settings(dict: values).glassOptics, expected), "validate all persisted optical fields")
+        }
         let optics = Settings(dict: ["glassThickness": 15.0, "glassStrength": 1.4, "glassRefractiveIndex": 1.52,
                                       "glassDispersion": 0.75, "glassRefractionWidth": 12.0])
         let savedOptics = Settings(dict: optics.dict).glassOptics
@@ -34,12 +43,12 @@ struct AppearanceSettingsTest {
         edited.liquidGlass = true
         edited.glassTintPercent = 38
         edited.landscapeGlassTintPercent = 8
-        edited.glassRefractionWidth = 9.5
+        edited.glassOptics.edgeWidth = 9.5
         edited.backlightRadius = 45
         edited.capsuleLayouts["hang"] = CapsuleAdjustment(["x": 14.0, "height": 12.0])
         check(old.capsuleLayouts.isEmpty && CapsuleAdjustment(["x": Double.nan, "height": 200]).x == 0 &&
               CapsuleAdjustment(["width": -200]).left == -80, "validate per-style layout bounds and legacy defaults")
-        check(Settings(dict: ["glassRefractionWidth": 21.0]).glassRefractionWidth == 20, "allow wider refraction")
+        check(Settings(dict: ["glassRefractionWidth": 21.0]).glassOptics.edgeWidth == 20, "allow wider refraction")
         check(!Settings(dict: ["netLyrics": true]).netLyrics && Settings(dict: ["networkFallbackWhenMissing": true]).netLyrics,
               "only the new optional fallback enables network matching after upgrading")
         for style in CapsuleStyle.allCases {
@@ -62,7 +71,7 @@ struct AppearanceSettingsTest {
                   saved.capsuleLayouts["compact"] == nil, "persist an independent hang adjustment")
             check(saved.wechatWorkLinkedAvatar && saved.wechatLinkedAvatar && saved.douyinAvatarHost == "images.example.test", "persist explicit image origins")
             check(saved.backlightRadius == 45, "round-trip the backlight radius")
-            check(saved.glassTintPercent == 38 && saved.glassRefractionWidth == 9.5 && saved.landscapeGlassTintPercent == 8,
+            check(saved.glassTintPercent == 38 && saved.glassOptics.edgeWidth == 9.5 && saved.landscapeGlassTintPercent == 8,
                   "round-trip island and banner optics independently")
             check(saved.liquidGlass && saved.landscapeFlyStyle == 5 && saved.landscapeFlyOpacity == opacity,
                   "round-trip theme, concrete style and opacity through a binary plist")

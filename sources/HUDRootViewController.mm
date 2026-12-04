@@ -93,6 +93,7 @@ static void SpringBoardLockStatusChanged
         BOOL isPasscodeSet;
         SBGetScreenLockStatus(sbsPort, &isLocked, &isPasscodeSet);
 
+        [IKController.shared setPreviewScreenLocked:isLocked];
         if (!isLocked)
         {
             needsBaselineReset = YES;

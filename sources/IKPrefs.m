@@ -166,13 +166,12 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.glassTintPercent = bounded(@"glassTintPercent", 3, 0, 60);
     self.landscapeGlassTintPercent = bounded(@"landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0, 60);
     IKGlassOptics optics = IKDefaultGlassOptics();
-    optics.edgeWidth = bounded(@"glassRefractionWidth", optics.edgeWidth, 2, 20);
-    optics.thickness = bounded(@"glassThickness", optics.thickness, 0, 24);
-    optics.refractiveIndex = bounded(@"glassRefractiveIndex", optics.refractiveIndex, 1, 1.7);
-    optics.strength = bounded(@"glassStrength", optics.strength, 0, 2);
-    optics.dispersion = bounded(@"glassDispersion", optics.dispersion, 0, 1);
-    self.glassOptics = optics;
-    self.glassRefractionWidth = optics.edgeWidth;
+    if ([d[@"glassRefractionWidth"] isKindOfClass:NSNumber.class]) optics.edgeWidth = [d[@"glassRefractionWidth"] doubleValue];
+    if ([d[@"glassThickness"] isKindOfClass:NSNumber.class]) optics.thickness = [d[@"glassThickness"] doubleValue];
+    if ([d[@"glassRefractiveIndex"] isKindOfClass:NSNumber.class]) optics.refractiveIndex = [d[@"glassRefractiveIndex"] doubleValue];
+    if ([d[@"glassStrength"] isKindOfClass:NSNumber.class]) optics.strength = [d[@"glassStrength"] doubleValue];
+    if ([d[@"glassDispersion"] isKindOfClass:NSNumber.class]) optics.dispersion = [d[@"glassDispersion"] doubleValue];
+    self.glassOptics = IKValidatedGlassOptics(optics);
     NSDictionary *layouts = [d[@"capsuleLayouts"] isKindOfClass:NSDictionary.class] ? d[@"capsuleLayouts"] : nil;
     NSMutableDictionary *adjustments = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"lyric", @"hang", @"compact", @"notification"]) {

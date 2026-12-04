@@ -1431,7 +1431,18 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
         update(senderImage, intentImage, attachments, [self linkedCandidate:bulletin app:app]);
     }
 }
-- (void)observer:(id)observer removeBulletin:(id)bulletin {}
+- (void)handleRemovedBulletin:(id)bulletin fromSingleFeed:(BOOL)singleFeed {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [IKController.shared removeNotificationForBundle:IKString(bulletin, @"sectionID")
+                                             bulletinID:IKString(bulletin, @"bulletinID") fromSingleFeed:singleFeed];
+    });
+}
+- (void)observer:(id)observer removeBulletin:(id)bulletin {
+    [self handleRemovedBulletin:bulletin fromSingleFeed:NO];
+}
+- (void)observer:(id)observer removeBulletin:(id)bulletin forFeed:(unsigned long long)feed {
+    [self handleRemovedBulletin:bulletin fromSingleFeed:YES];
+}
 - (void)observer:(id)observer noteServerConnectionStateChanged:(BOOL)connected {
     IKNotifLog(@"与通知服务的连接：%@", connected ? @"已连接" : @"已断开");
 }
@@ -1605,7 +1616,7 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
                                                                 message:message
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender
-                                                     awaitingPortrait:autoAvatar && (appIcon || imageIsAttachment) && linkAllowed];
+                                                     awaitingPortrait:autoAvatar && (appIcon || imageIsAttachment) && linkAllowed bulletinID:bulletinID];
         NSString *target = notificationToken >= IKFlyTokenBase ? @"landscape" : @"portrait";
         if (![ctl isCurrentNotificationToken:notificationToken]) target = @"skipped";
         IKNotifLog(@"头像展示 target=%@ token=%lu initial=%@ linkAllowed=%d", target,

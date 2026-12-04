@@ -5,6 +5,7 @@ extern NSString *const IKSystemIslandDidChangeNotification;
 #define IKNotificationPresentationDidEndNotification @"IKNotificationPresentationDidEnd"
 
 // 飞行横幅和岛上的通知使用独立的令牌范围。补图和展示日志沿用创建时的路由。
+static const NSTimeInterval IKNotificationPreviewLeaseSeconds = 8;
 static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 
 // 系统岛此刻的实际位置，来自 SpringBoard 的 SBSSystemApertureLayoutMonitor。
@@ -53,6 +54,11 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait;
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID;
+- (void)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed;
+- (void)setPreviewScreenLocked:(BOOL)locked;
 // 更新当前通知的图片，保持原有停留时间和入场动画。
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token;
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token;

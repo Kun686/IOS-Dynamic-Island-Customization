@@ -37,6 +37,9 @@ static BOOL presentedAsSender, requestedPortraitWait, fixtureIslandRoute;
 }
 @end
 
+static NSString *presentedBulletinID, *removedSection, *removedBulletinID;
+static BOOL removedSingleFeed;
+
 @implementation IKController
 @synthesize orientation = _orientation;
 + (instancetype)shared {
@@ -50,13 +53,19 @@ static BOOL presentedAsSender, requestedPortraitWait, fixtureIslandRoute;
 }
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
-                         avatarIsSender:(BOOL)isSender awaitingPortrait:(BOOL)awaitingPortrait {
+                         avatarIsSender:(BOOL)isSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
+    presentedBulletinID = [bulletinID copy];
     presentedImage = avatar;
     presentedAsSender = isSender;
     requestedPortraitWait = awaitingPortrait;
     activeNotificationToken = ++presentations;
     if (!fixtureIslandRoute && UIInterfaceOrientationIsLandscape(self.orientation)) activeNotificationToken += IKFlyTokenBase;
     return activeNotificationToken;
+}
+- (void)removeNotificationForBundle:(NSString *)section bulletinID:(NSString *)identifier fromSingleFeed:(BOOL)singleFeed {
+    removedSection = [section copy];
+    removedBulletinID = [identifier copy];
+    removedSingleFeed = singleFeed;
 }
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
     if (token != activeNotificationToken && [flyingTokens containsObject:@(token)]) {
@@ -911,6 +920,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     [linked handleBulletin:revoked feed:1 fresh:YES];
     waitFor(^BOOL{ return presentations > shown; }, "accept the same sender after consent changes");
     check(!presentedAsSender && linked.requests == seen + 1, "revoking the host grant also stops sender cache reuse");
+    check([revoked.bulletinID isEqual:presentedBulletinID], "the delivery carries the system bulletin identifier into the HUD");
+    [linked observer:nil removeBulletin:revoked forFeed:1];
+    waitFor(^BOOL{ return removedSingleFeed && [removedSection isEqual:wx] && [removedBulletinID isEqual:presentedBulletinID]; },
+            "pass single-feed withdrawal and identity to the HUD");
+    [linked observer:nil removeBulletin:revoked];
+    waitFor(^BOOL{ return !removedSingleFeed && [removedSection isEqual:wx] && [removedBulletinID isEqual:presentedBulletinID]; },
+            "pass global withdrawal to the HUD");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

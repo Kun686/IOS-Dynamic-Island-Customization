@@ -88,25 +88,38 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 #pragma mark - 控制器
 
+// A portrait delivery can outlive its normal on-screen duration only in
+// memory. Keep its original identity and image when a HUD banner interrupts.
+@interface IKPortraitDelivery : NSObject
+@property (nonatomic, copy) NSString *bundle, *bulletinID, *appName, *title, *message;
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) BOOL sender;
+@property (nonatomic) NSUInteger token;
+@property (nonatomic) NSTimeInterval receivedAt;
+@end
+@implementation IKPortraitDelivery
+@end
+
+static const NSTimeInterval IKNotificationHistorySeconds = 300;
+
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
-@property (nonatomic) CFTimeInterval lastAppNotificationTime;
+@property (nonatomic, strong) NSTimer *historyExpiry;
+@property (nonatomic, strong) IKPortraitDelivery *liveNotification, *recentNotification;
+@property (nonatomic, weak) IKPortraitDelivery *displayedNotification;
+@property (nonatomic) BOOL previewScreenLocked;
 @property (nonatomic) BOOL previewHasNotification;
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
 @property (nonatomic, strong) UIView *miniHolder;
 @property (nonatomic, strong) IKGlassSurface *miniGlass;
 
-@property (nonatomic) BOOL notifActive;
+@property (nonatomic, readonly) BOOL notifActive;
 @property (nonatomic) NSUInteger notifToken;
 @property (nonatomic, strong) IKFlyByStage *flyStage;                             // 横屏时飞过屏幕的消息
 @property (nonatomic, strong) NSMapTable<NSNumber *, IKFlyByItem *> *flyItems;    // 编号 → 还在飞的那一条（弱引用）
 @property (nonatomic) NSUInteger flyCount;
-@property (nonatomic, copy) NSString *notifBundle;
-@property (nonatomic, copy) NSString *notifAppName;
-@property (nonatomic, copy) NSString *notifTitle;
-@property (nonatomic, copy) NSString *notifMessage;
 
 // 放歌时此刻用哪种样式（和 IKPrefs.musicStyle 同一套取值：0 歌词态、2 悬挂歌词、1 紧凑态）。
 // 点按按 歌词态 → 悬挂歌词 → 紧凑态 循环，长按反向；默认样式改了就重置成默认样式
@@ -182,20 +195,38 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining {
-    BOOL active = remaining > 0 && remaining <= 8;
-    BOOL wasActive = self.notificationPreviewLease != nil;
     [self.notificationPreviewLease invalidate];
     self.notificationPreviewLease = nil;
-    if (active) {
-        if (!wasActive) self.previewHasNotification = self.lastAppNotificationTime > 0 &&
-            CACurrentMediaTime() - self.lastAppNotificationTime <= 300 && [self shouldTakeBundle:self.notifBundle];
-        self.notificationPreviewLease = [NSTimer scheduledTimerWithTimeInterval:remaining repeats:NO block:^(NSTimer *timer) {
-            if (self.notificationPreviewLease == timer) [self setNotificationPreviewForDuration:0];
+    if (!self.previewScreenLocked && remaining > 0 && remaining <= IKNotificationPreviewLeaseSeconds) {
+        NSTimer *lease = [NSTimer timerWithTimeInterval:remaining repeats:NO block:^(NSTimer *timer) {
+            if (timer == self.notificationPreviewLease) [self setNotificationPreviewForDuration:0];
         }];
-    } else {
-        self.previewHasNotification = NO;
+        self.notificationPreviewLease = lease;
+        [NSRunLoop.mainRunLoop addTimer:lease forMode:NSRunLoopCommonModes];
     }
-    if (wasActive != active) [self update];
+    [self update];
+}
+
+- (void)setPreviewScreenLocked:(BOOL)locked {
+    _previewScreenLocked = locked;
+    if (locked) [self setNotificationPreviewForDuration:0];
+    else [self update];
+}
+
+- (BOOL)notifActive { return self.liveNotification != nil; }
+
+- (void)rememberDelivery:(IKPortraitDelivery *)delivery {
+    [self.historyExpiry invalidate];
+    self.historyExpiry = nil;
+    self.recentNotification = delivery;
+    if (!delivery) return;
+    NSTimer *expiry = [NSTimer timerWithTimeInterval:IKNotificationHistorySeconds repeats:NO block:^(NSTimer *timer) {
+        if (timer != self.historyExpiry) return;
+        [self rememberDelivery:nil];
+        [self update];
+    }];
+    self.historyExpiry = expiry;
+    [NSRunLoop.mainRunLoop addTimer:expiry forMode:NSRunLoopCommonModes];
 }
 
 - (void)attachToContainerView:(UIView *)container {
@@ -463,6 +494,13 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait {
+    return [self showNotificationWithBundle:bundleID appName:appName title:title message:message avatar:avatar
+                              avatarIsSender:avatarIsSender awaitingPortrait:awaitingPortrait bulletinID:nil];
+}
+
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
     UIImage *icon = avatar;
     if (!icon && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
         icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
@@ -470,17 +508,20 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     // 横屏：岛不显示，消息从屏幕上方飞过
     if ([self fliesInLandscape])
         return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
-    self.lastAppNotificationTime = [bundleID hasPrefix:@"ik."] ? 0 : CACurrentMediaTime();
-    self.previewHasNotification = self.notificationPreviewLease && self.lastAppNotificationTime > 0 && [self shouldTakeBundle:bundleID];
-    self.notifBundle = bundleID;
-    self.notifAppName = appName;
-    self.notifTitle = title.length ? title : appName;
-    self.notifMessage = message ?: @"";
-    [self.island setNotifIcon:icon appName:appName round:avatarIsSender];
-
     BOOL replay = (self.notifActive || self.shownState == IKStateNotif) && self.island.contentAlpha > 0;
-    self.notifActive = YES;
+    IKPortraitDelivery *delivery = [IKPortraitDelivery new];
+    delivery.bundle = bundleID;
+    delivery.bulletinID = bulletinID;
+    delivery.appName = appName;
+    delivery.title = title.length ? title : appName;
+    delivery.message = message ?: @"";
+    delivery.image = icon;
+    delivery.sender = avatarIsSender;
+    delivery.receivedAt = NSDate.date.timeIntervalSince1970;
     NSUInteger token = ++self.notifToken;
+    delivery.token = token;
+    self.liveNotification = delivery;
+    if (![bundleID hasPrefix:@"ik."]) [self rememberDelivery:bulletinID.length ? delivery : nil];
     [self update];
     if (replay) [self.island playNotifEntrance];
     double stay = [IKPrefs shared].notifDuration;
@@ -491,14 +532,15 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)expireNotification:(NSUInteger)token {
-    if (token != self.notifToken) return;
-    self.notifActive = NO;
+    if (token != self.liveNotification.token) return;
+    self.liveNotification = nil;
     [self update];
 }
 
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self flyItemForToken:token] != nil;
-    return (self.notifActive || self.previewHasNotification) && token == self.notifToken;
+    return token != 0 && (token == self.liveNotification.token ||
+        (self.previewHasNotification && token == self.recentNotification.token));
 }
 
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
@@ -511,7 +553,10 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         return YES;
     }
     if (!image || ![self isCurrentNotificationToken:token]) return NO;
-    [self.island setNotifIcon:image appName:self.notifAppName round:isSender];
+    IKPortraitDelivery *delivery = self.liveNotification ?: self.recentNotification;
+    delivery.image = image;
+    delivery.sender = isSender;
+    if (self.displayedNotification == delivery) [self.island setNotifIcon:image appName:delivery.appName round:isSender];
     return YES;
 }
 
@@ -521,11 +566,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                           message:(NSString *)message
                             token:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self updateNotificationImage:avatar isSender:YES token:token];
-    if (token != 0 && token != self.notifToken) return NO;
-    if (![self.notifBundle isEqualToString:bundleID]
-        || ![self.notifTitle isEqualToString:(title.length ? title : self.notifAppName)]
-        || ![(self.notifMessage ?: @"") isEqualToString:(message ?: @"")]) return NO;
-    return [self updateNotificationImage:avatar isSender:YES token:self.notifToken];
+    IKPortraitDelivery *delivery = self.liveNotification ?: self.recentNotification;
+    if (token && token != delivery.token) return NO;
+    if (![delivery.bundle isEqualToString:bundleID] || ![delivery.title isEqualToString:(title.length ? title : delivery.appName)]
+        || ![delivery.message isEqualToString:(message ?: @"")]) return NO;
+    return [self updateNotificationImage:avatar isSender:YES token:delivery.token];
 }
 
 - (void)updateNotificationAvatar:(UIImage *)avatar
@@ -535,11 +580,19 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [self updateNotificationAvatar:avatar forBundle:bundleID title:title message:message token:0];
 }
 
+- (void)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed {
+    if (!bundleID.length || !bulletinID.length) return;
+    IKPortraitDelivery *recent = self.recentNotification, *live = self.liveNotification;
+    BOOL forget = [recent.bundle isEqual:bundleID] && [recent.bulletinID isEqual:bulletinID];
+    BOOL retract = !singleFeed && [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID];
+    if (forget) [self rememberDelivery:nil];
+    if (retract) self.liveNotification = nil;
+    if (forget || retract) [self update];
+}
+
 - (void)dismissNotification {
-    self.lastAppNotificationTime = 0;
-    self.previewHasNotification = NO;
-    self.notifActive = NO;
-    self.notifToken++;
+    if (self.liveNotification == self.recentNotification || self.previewHasNotification) [self rememberDelivery:nil];
+    self.liveNotification = nil;
     [self update];
 }
 
@@ -548,7 +601,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [IKPrefs log:[NSString stringWithFormat:@"interaction tap state=%ld notif=%d",
                   (long)self.shownState, self.notifActive]];
     if (self.notifActive) {
-        NSString *bid = [self.notifBundle hasPrefix:@"ik."] ? nil : self.notifBundle; // 录屏提示等内部横幅不打开应用
+        NSString *bid = [self.liveNotification.bundle hasPrefix:@"ik."] ? nil : self.liveNotification.bundle; // 录屏提示等内部横幅不打开应用
         [self dismissNotification];
         // 独立进程里没有 SpringBoard 的启动方法，改用 LSApplicationWorkspace 打开应用
         Class cls = NSClassFromString(@"LSApplicationWorkspace");
@@ -1274,8 +1327,20 @@ static NSInteger IKStateKind(IKState state) {
         && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
-    if (self.previewHasNotification && ![self shouldTakeBundle:self.notifBundle]) self.previewHasNotification = NO;
-    BOOL preview = usable && self.previewHasNotification;
+    IKPortraitDelivery *recent = self.recentNotification;
+    NSTimeInterval age = NSDate.date.timeIntervalSince1970 - recent.receivedAt;
+    if (recent && (age < 0 || age >= IKNotificationHistorySeconds || !p.enabled || !p.notifEnabled ||
+                   ![p.notifApps containsObject:recent.bundle])) {
+        [self rememberDelivery:nil];
+        recent = nil;
+    }
+    BOOL preview = usable && !self.notifActive && recent && self.notificationPreviewLease.fireDate.timeIntervalSinceNow > 0 &&
+                   !self.previewScreenLocked && !self.screenRecording && !UIScreen.mainScreen.isCaptured;
+    if (self.previewHasNotification && !preview && !self.notifActive) {
+        [self snapHidden];
+        self.shownState = IKStateHidden;
+    }
+    self.previewHasNotification = preview;
     BOOL demo = !preview && usable && self.demoActive && !self.notifActive;
     BOOL recordOn = usable && self.screenRecording && p.recordIndicator;
 
@@ -1354,7 +1419,12 @@ static NSInteger IKStateKind(IKState state) {
     [self.island setBarsAnimating:playing];
 
     if (target == IKStateNotif) {
-        [self.island setNotifTitle:self.notifTitle message:self.notifMessage];
+        IKPortraitDelivery *delivery = self.liveNotification ?: recent;
+        if (self.displayedNotification != delivery) {
+            [self.island setNotifIcon:delivery.image appName:delivery.appName round:delivery.sender];
+            self.displayedNotification = delivery;
+        }
+        [self.island setNotifTitle:delivery.title message:delivery.message];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
         [self.island setLyricContextBefore:nil after:nil];
