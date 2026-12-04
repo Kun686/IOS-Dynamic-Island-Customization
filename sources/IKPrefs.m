@@ -165,7 +165,14 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     double legacyTint = bounded(@"glassTintPercent", 12, 0, 60);
     self.glassTintPercent = bounded(@"glassTintPercent", 3, 0, 60);
     self.landscapeGlassTintPercent = bounded(@"landscapeGlassTintPercent", legacyTint == 12 ? 55 : legacyTint, 0, 60);
-    self.glassRefractionWidth = bounded(@"glassRefractionWidth", 6, 2, 20);
+    IKGlassOptics optics = IKDefaultGlassOptics();
+    optics.edgeWidth = bounded(@"glassRefractionWidth", optics.edgeWidth, 2, 20);
+    optics.thickness = bounded(@"glassThickness", optics.thickness, 0, 24);
+    optics.refractiveIndex = bounded(@"glassRefractiveIndex", optics.refractiveIndex, 1, 1.7);
+    optics.strength = bounded(@"glassStrength", optics.strength, 0, 2);
+    optics.dispersion = bounded(@"glassDispersion", optics.dispersion, 0, 1);
+    self.glassOptics = optics;
+    self.glassRefractionWidth = optics.edgeWidth;
     NSDictionary *layouts = [d[@"capsuleLayouts"] isKindOfClass:NSDictionary.class] ? d[@"capsuleLayouts"] : nil;
     NSMutableDictionary *adjustments = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"lyric", @"hang", @"compact", @"notification"]) {

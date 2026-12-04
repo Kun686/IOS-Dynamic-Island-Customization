@@ -91,7 +91,8 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
-@property (nonatomic, strong) UIImage *notificationPreviewIcon;
+@property (nonatomic) CFTimeInterval lastAppNotificationTime;
+@property (nonatomic) BOOL previewHasNotification;
 @property (nonatomic, strong) IKIslandView *island;
 @property (nonatomic, strong) IKCoverView *miniCover;   // 听歌时来通知：封面缩成旁边的小圆
 @property (nonatomic, strong) UIView *miniHolder;
@@ -142,7 +143,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 - (void)update;
 - (void)updateIsland;
 - (void)playTransitionDemo;
-- (void)setPreviewingNotification:(BOOL)active;
+- (void)refreshNotificationPreviewLease;
 @end
 
 static void IKPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef i) {
@@ -161,8 +162,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 
 static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void *observer, CFStringRef name,
                                            const void *object, CFDictionaryRef info) {
-    BOOL active = CFEqual(name, CFSTR("com.islandkit.preview/notification"));
-    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared setPreviewingNotification:active]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared refreshNotificationPreviewLease]; });
 }
 
 @implementation IKController
@@ -174,14 +174,26 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     return s;
 }
 
-- (void)setPreviewingNotification:(BOOL)active {
+- (void)refreshNotificationPreviewLease {
+    NSString *file = [IKPrefsPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.islandkit.notification-preview.plist"];
+    NSNumber *expiry = [NSDictionary dictionaryWithContentsOfFile:file][@"expires"];
+    double remaining = [expiry isKindOfClass:NSNumber.class] ? expiry.doubleValue - NSDate.date.timeIntervalSince1970 : 0;
+    [self setNotificationPreviewForDuration:remaining];
+}
+
+- (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining {
+    BOOL active = remaining > 0 && remaining <= 8;
     BOOL wasActive = self.notificationPreviewLease != nil;
     [self.notificationPreviewLease invalidate];
     self.notificationPreviewLease = nil;
     if (active) {
-        self.notificationPreviewLease = [NSTimer scheduledTimerWithTimeInterval:8 repeats:NO block:^(NSTimer *timer) {
-            if (self.notificationPreviewLease == timer) [self setPreviewingNotification:NO];
+        if (!wasActive) self.previewHasNotification = self.lastAppNotificationTime > 0 &&
+            CACurrentMediaTime() - self.lastAppNotificationTime <= 300 && [self shouldTakeBundle:self.notifBundle];
+        self.notificationPreviewLease = [NSTimer scheduledTimerWithTimeInterval:remaining repeats:NO block:^(NSTimer *timer) {
+            if (self.notificationPreviewLease == timer) [self setNotificationPreviewForDuration:0];
         }];
+    } else {
+        self.previewHasNotification = NO;
     }
     if (wasActive != active) [self update];
 }
@@ -458,6 +470,8 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     // 横屏：岛不显示，消息从屏幕上方飞过
     if ([self fliesInLandscape])
         return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
+    self.lastAppNotificationTime = [bundleID hasPrefix:@"ik."] ? 0 : CACurrentMediaTime();
+    self.previewHasNotification = self.notificationPreviewLease && self.lastAppNotificationTime > 0 && [self shouldTakeBundle:bundleID];
     self.notifBundle = bundleID;
     self.notifAppName = appName;
     self.notifTitle = title.length ? title : appName;
@@ -471,14 +485,20 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (replay) [self.island playNotifEntrance];
     double stay = [IKPrefs shared].notifDuration;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (token == self.notifToken) [self dismissNotification];
+        [self expireNotification:token];
     });
     return token;
 }
 
+- (void)expireNotification:(NSUInteger)token {
+    if (token != self.notifToken) return;
+    self.notifActive = NO;
+    [self update];
+}
+
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self flyItemForToken:token] != nil;
-    return self.notifActive && token == self.notifToken;
+    return (self.notifActive || self.previewHasNotification) && token == self.notifToken;
 }
 
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
@@ -516,13 +536,15 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)dismissNotification {
+    self.lastAppNotificationTime = 0;
+    self.previewHasNotification = NO;
     self.notifActive = NO;
     self.notifToken++;
     [self update];
 }
 
 - (void)tapped:(UITapGestureRecognizer *)gesture {
-    if (self.notificationPreviewLease && !self.notifActive && self.shownState == IKStateNotif) return;
+    if (self.previewHasNotification && self.shownState == IKStateNotif) return;
     [IKPrefs log:[NSString stringWithFormat:@"interaction tap state=%ld notif=%d",
                   (long)self.shownState, self.notifActive]];
     if (self.notifActive) {
@@ -689,7 +711,7 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
 
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
     IKIslandView *island = self.island;
-    if (self.notificationPreviewLease && !self.notifActive && self.shownState == IKStateNotif) return nil;
+    if (self.previewHasNotification && self.shownState == IKStateNotif) return nil;
     if (!source || (source != island.window && source.window != island.window) || self.suspended || !island.superview ||
         self.shownState == IKStateHidden || island.hidden || !island.userInteractionEnabled) return nil;
     CALayer *visible = island.layer.presentationLayer ?: island.layer;
@@ -1205,7 +1227,7 @@ static NSInteger IKStateKind(IKState state) {
 }
 
 - (void)recordPlaybackView {
-    if (self.demoActive || self.demoRetracting || (self.notificationPreviewLease && !self.notifActive)) return;
+    if (self.demoActive || self.demoRetracting || (self.previewHasNotification && !self.notifActive)) return;
     IKIslandView *island = self.island;
     IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
     NSUInteger lyricRow = state == IKStateLyric ? (island.lyricLines >= 2 ? 2 : 1) : state == IKStateLyricHang ? 1 : 0;
@@ -1252,7 +1274,8 @@ static NSInteger IKStateKind(IKState state) {
         && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
-    BOOL preview = usable && self.notificationPreviewLease && !self.notifActive;
+    if (self.previewHasNotification && ![self shouldTakeBundle:self.notifBundle]) self.previewHasNotification = NO;
+    BOOL preview = usable && self.previewHasNotification;
     BOOL demo = !preview && usable && self.demoActive && !self.notifActive;
     BOOL recordOn = usable && self.screenRecording && p.recordIndicator;
 
@@ -1299,7 +1322,7 @@ static NSInteger IKStateKind(IKState state) {
     if (self.island.liquidGlass && !p.liquidGlass) [IKPrefs log:@"glass material=classic"];
     self.island.liquidGlass = p.liquidGlass;
     self.island.glassSurface.tintPercent = p.glassTintPercent;
-    self.island.glassSurface.refractionWidth = p.glassRefractionWidth;
+    self.island.glassSurface.optics = p.glassOptics;
     if (p.liquidGlass) {
         IKSystemIslandState system = [self systemIslandState];
         id<UICoordinateSpace> screen = self.container.window.screen.coordinateSpace;
@@ -1330,17 +1353,7 @@ static NSInteger IKStateKind(IKState state) {
     [self.miniCover setSpinning:spin period:p.spinSeconds];
     [self.island setBarsAnimating:playing];
 
-    if (preview) {
-        if (!self.notificationPreviewIcon) {
-            if ([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
-                self.notificationPreviewIcon = [UIImage _applicationIconImageForBundleIdentifier:@"com.apple.MobileSMS"
-                    format:2 scale:UIScreen.mainScreen.scale];
-            }
-            if (!self.notificationPreviewIcon) self.notificationPreviewIcon = [UIImage systemImageNamed:@"message.fill"];
-        }
-        [self.island setNotifIcon:self.notificationPreviewIcon appName:@"信息" round:NO];
-        [self.island setNotifTitle:@"示例联系人" message:@"收到一条新消息"];
-    } else if (target == IKStateNotif) {
+    if (target == IKStateNotif) {
         [self.island setNotifTitle:self.notifTitle message:self.notifMessage];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
@@ -1379,7 +1392,7 @@ static NSInteger IKStateKind(IKState state) {
         self.miniHolder.backgroundColor = UIColor.blackColor;
     }
     self.miniGlass.tintPercent = p.glassTintPercent;
-    self.miniGlass.refractionWidth = p.glassRefractionWidth;
+    self.miniGlass.optics = p.glassOptics;
     self.miniCover.frame = CGRectInset(CGRectMake(0, 0, cutout.size.height, cutout.size.height), 5, 5);
     if (self.miniHolder.alpha == 0) self.miniHolder.frame = mini;
     void (^settleMini)(void) = ^{

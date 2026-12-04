@@ -6,6 +6,7 @@
 //
 
 #import <UIKit/UIKit.h>
+#import "IKGlassOptics.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -19,6 +20,7 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 - (instancetype)initWithFrame:(CGRect)frame staticMaterial:(BOOL)staticMaterial;
 @property (nonatomic) CGFloat cornerLimit;
 @property (nonatomic) CGFloat tintPercent;
+@property (nonatomic) IKGlassOptics optics;
 @property (nonatomic) CGFloat refractionWidth;
 // System capsule in the surface's coordinates. CGRectZero for isolated previews.
 @property (nonatomic) CGRect nativeCapsule;

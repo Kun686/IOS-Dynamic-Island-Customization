@@ -63,6 +63,11 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (id)displacementFilter { return nil; }
 @end
 
+@interface IKNoChromaticGlass : IKMissingMapGlass @end
+@implementation IKNoChromaticGlass
+- (id)chromaticFilter:(NSString *)type { return nil; }
+@end
+
 @interface IKSamplingMask : CAShapeLayer
 @property (nonatomic, strong) UIBezierPath *boundary;
 - (CGPathRef)newVisiblePathOutside:(CGPathRef)capsule CF_RETURNS_RETAINED;
@@ -132,19 +137,18 @@ static void verifyContinuousBackdrop(void) {
     [surface layoutIfNeeded];
     UIView *sample = [surface valueForKey:@"resample"];
     check([surface.materialStatus isEqual:@"surfaceResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
-          sample.superview == surface && sample.layer.filters.count == 1, "one backdrop and one live filter");
-    NSUInteger backdrops = 0;
-    for (UIView *view in surface.subviews) if ([view isKindOfClass:HUDBackdropView.class]) backdrops++;
-    check(backdrops == 1, "only one copy of background text can be sampled");
-    CAGradientLayer *glint = [surface valueForKey:@"rimGlint"], *lower = [surface valueForKey:@"lowerReflection"];
+          [sample isDescendantOfView:surface] && sample.layer.filters.count == 1, "one backdrop and one live filter");
+    UIView *envelope = [surface valueForKey:@"sampleEnvelope"];
+    check(envelope.subviews.count == 1 && envelope.subviews.firstObject == sample, "one color source inside the continuous edge fade");
+    CAGradientLayer *glint = (id)[[surface valueForKey:@"highlight"] layer];
     CGPoint resting = glint.startPoint;
     surface.surfaceStrain = 0.8;
     [surface layoutIfNeeded];
-    check(glint.startPoint.x > resting.x && lower.startPoint.x < 0.77 && lower.opacity > 0.64f &&
-          !lower.hidden && lower.mask != nil, "localized reflections move in opposite directions on the device's single backdrop");
+    check(glint.startPoint.x > resting.x && !glint.hidden && ![(UIView *)[surface valueForKey:@"edge"] layer].sublayers.count,
+          "motion moves a single rim highlight with no inset strokes");
     surface.surfaceStrain = 0;
     [surface layoutIfNeeded];
-    check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflections to rest");
+    check(CGPointEqualToPoint(glint.startPoint, resting), "return the reflection to rest");
     CGFloat previousWidthScale = 0;
     for (NSNumber *width in @[@2, @10]) {
         surface.refractionWidth = width.doubleValue;
@@ -158,13 +162,37 @@ static void verifyContinuousBackdrop(void) {
         check(top > previousWidthScale, "widening the rim increases its outer displacement");
         previousWidthScale = top;
     }
-    CALayer *shade = [[surface valueForKey:@"rimShade"] mask];
-    CGFloat stroke = shade.borderWidth;
-    surface.refractionWidth = 20;
+    CGFloat aspect = [[sample.layer.filters.firstObject valueForKey:@"inputAspectRatio"] doubleValue];
+    check(near(aspect, 1, 0.00001), "a round background feature keeps its aspect ratio on a wide shell");
+    IKGlassOptics originalOptics = surface.optics;
+    for (int parameter = 0; parameter < 3; parameter++) {
+        IKGlassOptics optics = originalOptics;
+        if (parameter == 0) optics.thickness = 0;
+        if (parameter == 1) optics.refractiveIndex = 1;
+        if (parameter == 2) optics.strength = 0;
+        surface.optics = optics;
+        [surface layoutIfNeeded];
+        check(near([[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue], 1, 1e-6), "each neutral optical value restores an identity sample");
+    }
+    IKGlassOptics dispersed = originalOptics;
+    dispersed.dispersion = 1;
+    surface.optics = dispersed;
     [surface layoutIfNeeded];
-    check(near(stroke, shade.borderWidth, 0.001) && stroke <= 1, "a growing drop does not thicken the shadow");
-    check([[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > previousWidthScale,
-          "a fuller water cap bends the single backdrop more strongly");
+    check(sample.layer.filters.count == 2 &&
+          ![[sample.layer.filters.lastObject valueForKey:@"inputRedOffset"] isEqual:[sample.layer.filters.lastObject valueForKey:@"inputBlueOffset"]],
+          "separate color channels on the same backdrop");
+    IKNoChromaticGlass *limited = [[IKNoChromaticGlass alloc] initWithFrame:surface.bounds];
+    [limited updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [limited layoutIfNeeded];
+    CAGradientLayer *limitedRim = (id)[[limited valueForKey:@"highlight"] layer];
+    NSArray *neutralColors = limitedRim.colors;
+    limited.optics = dispersed;
+    [limited layoutIfNeeded];
+    check(![neutralColors isEqual:limitedRim.colors] && [[limited valueForKey:@"resample"] layer].filters.count == 1,
+          "older compositors vary only the existing rim colors when chromatic sampling is unavailable");
+    surface.optics = originalOptics;
+    [surface layoutIfNeeded];
+    check(sample.layer.filters.count == 1, "zero dispersion removes channel separation");
     surface.refractionWidth = 10;
     [surface layoutIfNeeded];
     surface.bounds = CGRectMake(0, 0, 320, 90);
@@ -189,8 +217,8 @@ static void verifyContinuousBackdrop(void) {
     CGFloat shallow = [[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
     surface.refractionWidth = 20;
     [surface layoutIfNeeded];
-    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > shallow,
-          "curvature keeps increasing after a narrow shell limits the footprint");
+    check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] >= shallow,
+          "edge width stops at the middle of a narrow shell");
     surface.bounds = CGRectMake(0, 0, 320, 90);
     surface.refractionWidth = 10;
     [surface layoutIfNeeded];
@@ -235,10 +263,11 @@ static void verifyContinuousBackdrop(void) {
               "rim width stays bounded on the full 84 to 360 pt round trip");
     }
     check(recalibrations > 0 && recalibrations < 24, "most changing frames reuse the rim masks");
-    CALayer *caustic = [surface valueForKey:@"caustic"];
-    check(![caustic isKindOfClass:CAShapeLayer.class] && caustic.borderWidth > 0 && !caustic.hidden &&
-          ![lower.mask isKindOfClass:CAShapeLayer.class] && lower.mask.borderWidth > 0 &&
-          CGRectContainsRect(lower.bounds, lower.mask.frame), "reusable rounded borders draw the moving reflections");
+    CGImageRef edge = (__bridge CGImageRef)sample.superview.layer.mask.contents;
+    check(edge != NULL, "a stretchable alpha mask limits resampling to the rim");
+    NSData *alpha = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(edge)));
+    const uint8_t *row = (const uint8_t *)alpha.bytes + CGImageGetBytesPerRow(edge) * (CGImageGetHeight(edge) / 2);
+    check(row[0] > row[2] && row[2] > row[5] && row[CGImageGetWidth(edge)/2] == 0, "the edge fades continuously to an untouched centre");
     printf("Rim recalibrations on 96 moving frames: %lu\n", (unsigned long)recalibrations);
     CGPathRelease(previousPath);
     surface.geometryTransition = NO;
@@ -1384,6 +1413,15 @@ int main(void) { @autoreleasepool {
     verifyNativeSamplingExclusion();
     IKLegacyGlass *legacy = [[IKLegacyGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [legacy updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    [legacy layoutIfNeeded];
+    IKGlassOptics dispersedMap = legacy.optics;
+    dispersedMap.dispersion = 1;
+    legacy.optics = dispersedMap;
+    [legacy layoutIfNeeded];
+    NSArray *mapFilters = [[legacy valueForKey:@"lens"] layer].filters;
+    check(mapFilters.count == 2 && [mapFilters[1] valueForKey:@"inputMaskImage"] == installedMap(legacy),
+          "channel separation uses the edge displacement map with a neutral centre");
+    legacy.optics = IKDefaultGlassOptics();
     [legacy layoutIfNeeded];
     verifyStripeRefraction(legacy, YES);
     id map = installedMap(legacy);

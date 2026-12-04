@@ -15,27 +15,36 @@
 + (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: CALayer.class; }
 @end
 
-// Cross-section of a spherical water cap, locally cylindrical along straight edges.
-// Back-trace an orthographic ray through the curved air/water interface and the
-// flat water/air base to the backdrop plane. Lengths below are in footprint radii.
-static CGFloat IKDropContact(CGFloat size) {
-    // A small, shallow bead grows into a fuller cap. Continue changing its
-    // curvature even when the capsule limits its horizontal footprint.
-    return (57 + (size - 2)) * M_PI / 180;
+// Trace a ray through a rounded bevel. The edge has the largest surface
+// normal angle; it becomes flat at the inner boundary. Distances are in pt.
+static CGFloat IKRayOffset(CGFloat depth, CGFloat band, IKGlassOptics optics) {
+    if (band <= 0) return 0;
+    CGFloat normal = asin((1 - depth) * sin(65 * M_PI / 180));
+    CGFloat bent = normal - asin(sin(normal) / optics.refractiveIndex);
+    CGFloat travel = optics.thickness * tan(bent) * optics.strength;
+    return band * tanh(travel / band);
 }
 
-static CGFloat IKDropOffset(CGFloat depth, CGFloat contact) {
-    const double n = 1.333, gap = 0.62;
-    double sinNormal = (1 - depth) * sin(contact);
-    double normal = asin(sinNormal);
-    double thickness = (cos(normal) - cos(contact)) / sin(contact);
-    double inWater = normal - asin(sinNormal / n);
-    double inAir = asin(n * sin(inWater));
-    return thickness * tan(inWater) + gap * tan(inAir);
-}
-
-static CGFloat IKDropFootprint(CGFloat size, CGFloat shortSide) {
-    return MIN(1.6 * size, shortSide / 2);
+// Stretch the middle texel along each straight side. The corners and the
+// fade keep their calibrated width without rasterizing a screen-sized mask.
+static CGImageRef IKCreateEdgeFade(CGFloat radius, CGFloat band) {
+    size_t half = (size_t)ceil(MAX(radius, band));
+    if (half > 2048 || !half) return NULL;
+    size_t side = 2 * half + 1;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, side, side, 8, 0, NULL, kCGImageAlphaOnly);
+    if (!ctx) return NULL;
+    uint8_t *bytes = (uint8_t *)CGBitmapContextGetData(ctx);
+    size_t stride = CGBitmapContextGetBytesPerRow(ctx);
+    for (size_t y = 0; y < side; ++y) for (size_t x = 0; x < side; ++x) {
+        CGFloat qx = fabs((double)x - half) - (side / 2.0 - radius);
+        CGFloat qy = fabs((double)y - half) - (side / 2.0 - radius);
+        CGFloat depth = radius - hypot(MAX(qx, 0), MAX(qy, 0)) - MIN(MAX(qx, qy), 0);
+        CGFloat t = MIN(1, MAX(0, depth / band));
+        bytes[y * stride + x] = (uint8_t)lround(255 * (1 - t * t * (3 - 2 * t)));
+    }
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return image;
 }
 
 static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band, const CGFloat *offsets) {
@@ -58,7 +67,7 @@ static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat
 
 // The backdrop compositor owns the live input. The image we supply contains
 // only an RG displacement field; it can be rebuilt without reading the screen.
-static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat radius, CGFloat band, CGFloat contact) {
+static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat radius, CGFloat band, IKGlassOptics optics) {
     size_t width = (size_t)ceil(size.width * scale), height = (size_t)ceil(size.height * scale);
     if (!width || !height || width > 4096 || height > 4096 || width * height > 1500000) return NULL;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -67,7 +76,7 @@ static CGImageRef IKCreateDisplacementMap(CGSize size, CGFloat scale, CGFloat ra
     CGColorSpaceRelease(space);
     if (!ctx) return NULL;
     CGFloat offsets[65];
-    for (int i = 0; i <= 64; ++i) offsets[i] = IKDropOffset(i / 64.0, contact);
+    for (int i = 0; i <= 64; ++i) offsets[i] = IKRayOffset(i / 64.0, band, optics) / band;
     uint8_t *pixels = (uint8_t *)CGBitmapContextGetData(ctx);
     for (size_t y = 0; y < height; y++) {
         CGFloat py = (y + 0.5) * size.height / height;
@@ -144,9 +153,10 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     HUDBackdropView *_lens;
     CAFilter *_displacement;
     HUDBackdropView *_resample;
-    CAGradientLayer *_rimGlint;
-    CAGradientLayer *_rimShade;
-    CAGradientLayer *_lowerReflection;
+    UIView *_sampleEnvelope;
+    CALayer *_edgeFade;
+    CGFloat _fadeRadius, _fadeWidth, _lastFringe;
+    BOOL _chromaticActive, _reduced;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
     IKGlassEffectMask *_nativeMask;
@@ -156,7 +166,6 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     UIView *_tint;
     IKGlassHighlight *_highlight;
     UIView *_edge;
-    CALayer *_caustic;
     CGSize _mapSize;
     CGFloat _opticalRadius;
     BOOL _staticMaterial;
@@ -166,29 +175,6 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 
 - (NSString *)fallbackReason {
     return _maskFailed ? @"maskSubtract" : _fallbackReason;
-}
-
-// A directional reflection and a separate dark grazing edge. Both are
-// masked to the shell; changing their width never tints the centre.
-static CAGradientLayer *IKRimLight(UIColor *color, CGPoint direction) {
-    CAGradientLayer *light = [CAGradientLayer layer];
-    light.startPoint = direction;
-    light.endPoint = CGPointMake(1 - direction.x, 1 - direction.y);
-    light.colors = @[(id)color.CGColor, (id)[color colorWithAlphaComponent:0].CGColor];
-    light.locations = @[@0, @0.62];
-    CALayer *stroke = [CALayer layer];
-    stroke.borderColor = UIColor.blackColor.CGColor;
-    light.mask = stroke;
-    return light;
-}
-
-// CALayer draws the border inside its bounds. Align its centre with the
-// original stroke, including the inner highlight which moves with the shell.
-static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CGFloat width, CGFloat depth) {
-    CGFloat inset = MAX(0, depth - width / 2);
-    stroke.frame = CGRectInset(bounds, inset, inset);
-    stroke.borderWidth = width;
-    stroke.cornerRadius = MAX(0, radius - inset);
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -204,9 +190,10 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _cornerLimit = CGFLOAT_MAX;
         _opticalRadius = -1;
+        _lastFringe = -1;
         _staticMaterial = staticMaterial;
         _tintPercent = staticMaterial ? 55 : 3;
-        _refractionWidth = 6;
+        _optics = IKDefaultGlassOptics();
         _tint = [UIView new];
         [self addSubview:_tint];
         _highlight = [IKGlassHighlight new];
@@ -219,19 +206,8 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
         _edge.layer.cornerCurve = kCACornerCurveContinuous;
         _edge.layer.borderColor = UIColor.blackColor.CGColor;
         _edge.layer.borderWidth = 0.75;
-        _caustic = [CALayer layer];
-        _caustic.borderColor = [UIColor colorWithWhite:1 alpha:0.42].CGColor;
-        if (!staticMaterial) [_edge.layer addSublayer:_caustic];
         _highlight.maskView = _edge;
         [self addSubview:_highlight];
-        if (!staticMaterial) {
-            _rimGlint = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.18, 0));
-            _rimShade = IKRimLight([UIColor colorWithWhite:0 alpha:0.06], CGPointMake(0.82, 1));
-            _lowerReflection = IKRimLight([UIColor colorWithWhite:1 alpha:0.20], CGPointMake(0.77, 1));
-            [self.layer addSublayer:_rimShade];
-            [self.layer addSublayer:_lowerReflection];
-            [self.layer addSublayer:_rimGlint];
-        }
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(environmentChanged:) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(environmentChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
@@ -291,11 +267,21 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             _resample.opaque = NO;
             _resample.layer.filters = @[filter];
             _resample.layer.mask = [IKSamplingMask layer];
-            [self insertSubview:_resample belowSubview:_tint];
+            _sampleEnvelope = [UIView new];
+            _edgeFade = [CALayer layer];
+            _edgeFade.contentsScale = 1;
+            _edgeFade.contentsGravity = kCAGravityResize;
+            _fadeWidth = 0;
+            _sampleEnvelope.layer.mask = _edgeFade;
+            [_sampleEnvelope addSubview:_resample];
+            [self insertSubview:_sampleEnvelope belowSubview:_tint];
             return;
         }
     } @catch (__unused NSException *exception) {
         [_resample removeFromSuperview];
+        [_sampleEnvelope removeFromSuperview];
+        _sampleEnvelope = nil;
+        _edgeFade = nil;
         _resample = nil;
     }
     [self reportMaterial:@"unavailable"];
@@ -303,6 +289,8 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
 
 - (void)layoutResample:(CGRect)rect radius:(CGFloat)radius footprint:(CGFloat)footprint {
     if (!_resample) return;
+    _sampleEnvelope.frame = rect;
+    _edgeFade.frame = _sampleEnvelope.bounds;
     if (_mapSize.width > 0 && _mapSize.height > 0) {
         CGFloat sx = rect.size.width / _mapSize.width, sy = rect.size.height / _mapSize.height;
         if ((self.geometryTransition && sx >= 0.8 && sx <= 1.25 && sy >= 0.8 && sy <= 1.25) ||
@@ -312,36 +300,55 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
             return;
         }
     }
-    CGFloat offset = footprint * IKDropOffset(0, IKDropContact(self.refractionWidth));
-    CGFloat sx = rect.size.width / (rect.size.width - 2 * offset);
-    CGFloat sy = rect.size.height / (rect.size.height - 2 * offset);
+    CGFloat offset = IKRayOffset(0, footprint, self.optics);
+    CGFloat diameter = MAX(rect.size.width, rect.size.height);
+    CGFloat magnification = diameter / (diameter - 2 * offset);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     BOOL accepted = NO;
     @try {
+        if (_fadeRadius != radius || _fadeWidth != footprint) {
+            CGImageRef fade = IKCreateEdgeFade(radius, footprint);
+            if (fade) {
+                size_t side = CGImageGetWidth(fade);
+                _edgeFade.contentsCenter = CGRectMake((side - 1.0) / (2 * side), (side - 1.0) / (2 * side), 1.0 / side, 1.0 / side);
+                _edgeFade.backgroundColor = nil;
+                _edgeFade.contents = (__bridge id)fade;
+                CGImageRelease(fade);
+                _fadeRadius = radius;
+                _fadeWidth = footprint;
+            } else {
+                _edgeFade.contents = nil;
+                _edgeFade.backgroundColor = UIColor.whiteColor.CGColor;
+            }
+        }
         _resample.transform = CGAffineTransformIdentity;
         _resample.frame = rect;
         IKSamplingMask *mask = (IKSamplingMask *)_resample.layer.mask;
         mask.frame = _resample.bounds;
         mask.boundary = [UIBezierPath bezierPathWithRoundedRect:_resample.bounds cornerRadius:radius];
         CAFilter *filter = _resample.layer.filters.firstObject;
-        [filter setValue:@(sy) forKey:@"inputScale"];
-        [filter setValue:@(sx / sy) forKey:@"inputAspectRatio"];
+        [filter setValue:@(magnification) forKey:@"inputScale"];
+        [filter setValue:@1 forKey:@"inputAspectRatio"];
         _resample.layer.filters = @[filter];
         CAFilter *installed = _resample.layer.filters.firstObject;
-        accepted = fabs([[installed valueForKey:@"inputScale"] doubleValue] - sy) < 0.00001 &&
-                   fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - sx / sy) < 0.00001;
+        accepted = fabs([[installed valueForKey:@"inputScale"] doubleValue] - magnification) < 0.00001 &&
+                   fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - 1) < 0.00001;
     } @catch (__unused NSException *exception) {
         accepted = NO;
     } @finally {
         [CATransaction commit];
     }
     if (accepted) {
+        [self applyDispersionTo:_resample];
         _mapSize = rect.size;
         _opticalRadius = radius;
         [self reportMaterial:_thermalState == NSProcessInfoThermalStateSerious ? @"thermalSurface" : @"surfaceResample"];
     } else {
         [_resample removeFromSuperview];
+        [_sampleEnvelope removeFromSuperview];
+        _sampleEnvelope = nil;
+        _edgeFade = nil;
         _resample = nil;
         _fallbackReason = @"rimParameters";
         _maskFailed = NO;
@@ -349,13 +356,69 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     }
 }
 
+- (CAFilter *)chromaticFilter:(NSString *)type {
+    return [CAFilter filterWithType:type];
+}
+
+// Install the color separation on the same live input. Missing or ignored
+// channel offsets leave the base filter intact and use the single rim below.
+- (void)applyDispersionTo:(HUDBackdropView *)view {
+    _chromaticActive = NO;
+    CAFilter *base = view.layer.filters.firstObject;
+    if (!base || self.optics.dispersion <= 0) return;
+    CGFloat distance = MIN(1.5, IKRayOffset(0, self.refractionWidth, self.optics)) *
+        self.optics.dispersion * MAX(1, self.traitCollection.displayScale);
+    if (distance <= 0) return;
+    if (view == _lens) {
+        // The displacement field is neutral in the centre. Reuse it to
+        // restrict color separation to the same curved portion of the lens.
+        @try {
+            CAFilter *colorMap = [self chromaticFilter:@"chromaticAberrationMap"];
+            if ([colorMap.inputKeys containsObject:@"inputMaskImage"] && [colorMap.inputKeys containsObject:@"inputOffset"] &&
+                [colorMap.inputKeys containsObject:@"inputAmount"]) {
+                id map = [base valueForKey:@"inputMaskImage"];
+                NSValue *offset = [NSValue valueWithCGPoint:CGPointMake(distance, distance)];
+                [colorMap setValue:map forKey:@"inputMaskImage"];
+                [colorMap setValue:offset forKey:@"inputOffset"];
+                [colorMap setValue:@1 forKey:@"inputAmount"];
+                view.layer.filters = @[base, colorMap];
+                CAFilter *installed = view.layer.filters.lastObject;
+                _chromaticActive = [installed valueForKey:@"inputMaskImage"] == map &&
+                    [[installed valueForKey:@"inputOffset"] isEqual:offset] && [[installed valueForKey:@"inputAmount"] isEqual:@1];
+            }
+        } @catch (__unused NSException *error) {}
+        if (!_chromaticActive) view.layer.filters = @[base];
+        return;
+    }
+    @try {
+        CAFilter *color = [self chromaticFilter:@"chromaticAberration"];
+        if (![color.inputKeys containsObject:@"inputRedOffset"] || ![color.inputKeys containsObject:@"inputBlueOffset"]) return;
+        NSValue *red = [NSValue valueWithCGPoint:CGPointMake(distance, 0)];
+        NSValue *blue = [NSValue valueWithCGPoint:CGPointMake(-distance, 0)];
+        [color setValue:red forKey:@"inputRedOffset"];
+        [color setValue:blue forKey:@"inputBlueOffset"];
+        [color setValue:[NSValue valueWithCGPoint:CGPointZero] forKey:@"inputGreenOffset"];
+        view.layer.filters = @[base, color];
+        CAFilter *installed = view.layer.filters.lastObject;
+        _chromaticActive = [[installed valueForKey:@"inputRedOffset"] isEqual:red] &&
+                           [[installed valueForKey:@"inputBlueOffset"] isEqual:blue];
+    } @catch (__unused NSException *error) {}
+    if (!_chromaticActive) view.layer.filters = @[base];
+}
+
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal {
     _thermalState = thermal;
+    _reduced = reduced;
     BOOL live = !_staticMaterial && !reduced && thermal < NSProcessInfoThermalStateCritical;
-    UIVisualEffect *effect = live && !_native ? [self nativeEffect] : nil;
-    BOOL limited = live && !_native && !effect && thermal == NSProcessInfoThermalStateSerious;
-    if (!live || limited != [_fallbackReason isEqual:@"thermalSerious"]) {
+    IKGlassOptics defaults = IKDefaultGlassOptics();
+    BOOL nativeAllowed = !memcmp(&_optics, &defaults, sizeof(defaults));
+    UIVisualEffect *effect = live && nativeAllowed && !_native ? [self nativeEffect] : nil;
+    BOOL limited = live && !(nativeAllowed && _native) && !effect && thermal == NSProcessInfoThermalStateSerious;
+    if (!live || (_native && !nativeAllowed) || (effect && (_lens || _resample)) || limited != [_fallbackReason isEqual:@"thermalSerious"]) {
         [_resample removeFromSuperview];
+        [_sampleEnvelope removeFromSuperview];
+        _sampleEnvelope = nil;
+        _edgeFade = nil;
         _resample = nil;
         _maskFailed = NO;
         _fallbackReason = nil;
@@ -407,7 +470,6 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:self.tintPercent / 100];
     _tint.hidden = reduced;
     _highlight.hidden = reduced || _native;
-    _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !live || _native != nil;
     if (!live) [self.layer removeAnimationForKey:@"ik.glass.ripple"];
     [self setNeedsLayout];
 }
@@ -419,12 +481,28 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     _tint.backgroundColor = [UIColor colorWithWhite:0.08 alpha:tint / 100];
 }
 
+static CGFloat IKBoundOptic(CGFloat value, CGFloat low, CGFloat high, CGFloat fallback) {
+    return isfinite(value) ? MIN(high, MAX(low, value)) : fallback;
+}
+
+- (CGFloat)refractionWidth { return _optics.edgeWidth; }
+
 - (void)setRefractionWidth:(CGFloat)width {
-    width = isfinite(width) ? MIN(20, MAX(2, width)) : 6;
-    if (_refractionWidth == width) return;
-    _refractionWidth = width;
+    IKGlassOptics value = _optics;
+    value.edgeWidth = width;
+    self.optics = value;
+}
+
+- (void)setOptics:(IKGlassOptics)value {
+    value.thickness = IKBoundOptic(value.thickness, 0, 24, 6);
+    value.refractiveIndex = IKBoundOptic(value.refractiveIndex, 1, 1.7, 1.333);
+    value.strength = IKBoundOptic(value.strength, 0, 2, 1);
+    value.edgeWidth = IKBoundOptic(value.edgeWidth, 2, 20, 6);
+    value.dispersion = IKBoundOptic(value.dispersion, 0, 1, 0);
+    if (!memcmp(&_optics, &value, sizeof(value))) return;
+    _optics = value;
     _mapSize = CGSizeZero;
-    [self setNeedsLayout];
+    [self updateLensForReducedTransparency:_reduced thermalState:_thermalState];
 }
 
 - (void)setNativeCapsule:(CGRect)capsule {
@@ -545,8 +623,8 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     CGFloat scale = MIN(3, MAX(1, self.traitCollection.displayScale));
     if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_mapSize, CGSizeZero)) &&
         (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
-        CGFloat band = IKDropFootprint(self.refractionWidth, shortSide);
-        CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band, IKDropContact(self.refractionWidth));
+        CGFloat band = MIN(self.refractionWidth, shortSide / 2);
+        CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band, self.optics);
         NSString *failure = map ? @"mapApply" : @"mapAllocation";
         @try {
             if (map) {
@@ -561,6 +639,7 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
                 if ([installed valueForKey:@"inputMaskImage"] == (__bridge id)map &&
                     [[installed valueForKey:@"inputOffset"] isEqual:offset] &&
                     [[installed valueForKey:@"inputAmount"] isEqual:@1]) {
+                    [self applyDispersionTo:_lens];
                     _mapSize = rect.size;
                     _opticalRadius = radius;
                     _mapScale = scale;
@@ -578,34 +657,20 @@ static void IKLayoutRimStroke(CALayer *stroke, CGRect bounds, CGFloat radius, CG
     _highlight.frame = rect;
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
-    CGFloat band = IKDropFootprint(self.refractionWidth, shortSide);
+    CGFloat band = MIN(self.refractionWidth, shortSide / 2);
     if (shortSide > 0) [self layoutResample:rect radius:radius footprint:band];
     [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
-    BOOL detailedRim = _lens || (_resample && _thermalState < NSProcessInfoThermalStateSerious);
-    _caustic.hidden = _lowerReflection.hidden = _rimGlint.hidden = _rimShade.hidden = !detailedRim || shortSide <= 0;
-    if (detailedRim && shortSide > 0) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        IKLayoutRimStroke(_caustic, _edge.bounds, radius, 0.65, 0.8);
-        // A narrow secondary reflection sits just inside the opposite edge.
-        // Move both reflections with the aspect-ratio strain, keeping the centre clear.
-        _rimGlint.startPoint = CGPointMake(0.18 + 0.14 * _surfaceStrain, 0);
-        _rimGlint.endPoint = CGPointMake(1 - _rimGlint.startPoint.x, 1);
-        _lowerReflection.startPoint = CGPointMake(0.77 - 0.17 * _surfaceStrain, 1);
-        _lowerReflection.endPoint = CGPointMake(1 - _lowerReflection.startPoint.x, 0);
-        _lowerReflection.opacity = 0.64 + 0.24 * fabs(_surfaceStrain);
-        for (CAGradientLayer *light in @[_rimGlint, _rimShade, _lowerReflection]) {
-            CGFloat width = light == _rimGlint ? 0.8 : 0.65;
-            light.frame = rect;
-            CGFloat inset = width / 2;
-            if (light == _lowerReflection) {
-                width = 0.6;
-                inset = 0.8 + 0.2 * _surfaceStrain;
-            }
-            IKLayoutRimStroke(light.mask, light.bounds, radius, width, inset);
-        }
-        [CATransaction commit];
-    }
+    CAGradientLayer *light = (CAGradientLayer *)_highlight.layer;
+    light.startPoint = CGPointMake(0.18 + 0.12 * self.surfaceStrain, 0);
+    light.endPoint = CGPointMake(1 - light.startPoint.x, 1);
+    // Drive color of the existing silhouette only when RGB resampling is unavailable.
+    CGFloat fringe = !_chromaticActive && (_resample || _lens) && shortSide > 0 ?
+        self.optics.dispersion * MIN(1, IKRayOffset(0, band, self.optics)) : 0;
+    if (_lastFringe == fringe) return;
+    _lastFringe = fringe;
+    UIColor *warm = [UIColor colorWithRed:1 green:1 - 0.42 * fringe blue:1 - 0.65 * fringe alpha:0.24 + 0.24 * fringe];
+    UIColor *cool = [UIColor colorWithRed:1 - 0.68 * fringe green:1 - 0.18 * fringe blue:1 alpha:0.1 + 0.32 * fringe];
+    light.colors = @[(id)warm.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)cool.CGColor];
 }
 
 - (void)ripple {

@@ -1155,10 +1155,19 @@ private struct CapsuleLayoutEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var livePreview = true
     @State private var hudRunning = false
+    @State private var previewWriteFailed = false
     private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     private func postPreview(_ active: Bool) {
         guard style == .notification else { return }
+        let file = URL(fileURLWithPath: Store.path).deletingLastPathComponent()
+            .appendingPathComponent("com.islandkit.notification-preview.plist")
+        if active {
+            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + 8]
+            previewWriteFailed = !lease.write(to: file, atomically: true)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
         let name = active ? "com.islandkit.preview/notification" : "com.islandkit.preview/end"
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(name as CFString), nil, nil, true)
@@ -1177,9 +1186,12 @@ private struct CapsuleLayoutEditor: View {
         Form {
             if style == .notification {
                 Section {
-                    Toggle("在屏幕顶部显示通知", isOn: $livePreview)
+                    Toggle("在屏幕顶部保留真实通知", isOn: $livePreview)
                 } footer: {
-                    Text(hudRunning ? "在竖屏顶部查看实际大小。真实消息到达时会优先展示。" : "请先在首页启动灵动岛，然后返回这里调整。")
+                    if !hudRunning { Text("请先在首页启动灵动岛。") }
+                    else if !store.s.notif || store.s.notifApps.isEmpty { Text("请在应用通知页开启通知，并选择要展示的应用。") }
+                    else if previewWriteFailed { Text("设置未能写入，悬浮窗无法进入实景编辑。") }
+                    else { Text("显示最近五分钟收到的应用通知；没有近期来信时，收到下一条就会显示。拖动滑杆可直接调整顶部的消息和头像。") }
                 }
             }
             Section {
@@ -1204,7 +1216,11 @@ private struct CapsuleLayoutEditor: View {
             postPreview(livePreview && scenePhase == .active)
         }
         .onChange(of: livePreview) { on in postPreview(on && scenePhase == .active) }
-        .onChange(of: scenePhase) { phase in postPreview(livePreview && phase == .active) }
+        .onChange(of: scenePhase) { phase in
+            guard style == .notification else { return }
+            if phase == .active { hudRunning = IsHUDEnabled() }
+            postPreview(livePreview && phase == .active)
+        }
         .onReceive(renewPreview) { _ in
             if livePreview && scenePhase == .active { postPreview(true) }
         }
@@ -1258,12 +1274,15 @@ struct AppearanceView: View {
                 }
                 .pickerStyle(.segmented)
                 if store.s.liquidGlass {
-                    GlassOpticsPreview(tint: store.s.glassTintPercent, band: store.s.glassRefractionWidth)
+                    GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
                     SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
-                    if #unavailable(iOS 26.0) {
-                        SliderRow(title: "水滴大小", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
-                        Text("增大水滴会增强背景纹理的位移。系统缺少位移滤镜时，整颗水滴使用连续放大。").font(.footnote).foregroundStyle(.secondary)
-                    }
+                    SliderRow(title: "玻璃厚度", value: $store.s.glassThickness, range: 0...24, step: 0.5, format: "%.1f", unit: " pt")
+                    SliderRow(title: "折射率", value: $store.s.glassRefractiveIndex, range: 1...1.7, step: 0.001, format: "%.3f", unit: "")
+                    SliderRow(title: "折射强度", value: $store.s.glassStrength, range: 0...2, step: 0.05, format: "%.2f", unit: "×")
+                    SliderRow(title: "折射边缘宽度", value: $store.s.glassRefractionWidth, range: 2...20, step: 0.5, format: "%.1f", unit: " pt")
+                    SliderRow(title: "色散强度", value: $store.s.glassDispersion, range: 0...1, step: 0.05, format: "%.2f", unit: "")
+                    Text("折射率 1 表示光线直行。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             glowSection
@@ -1334,7 +1353,7 @@ struct AppearanceView: View {
         Section {
             TransitionStage(style: store.s.transitionStyle, trigger: demoTick, accent: Color(hex: store.s.accent),
                             liquidGlass: store.s.liquidGlass, glassTintPercent: store.s.glassTintPercent,
-                            glassRefractionWidth: store.s.glassRefractionWidth)
+                            glassOptics: store.s.glassOptics)
                 .ikStageRow()
             ForEach(styles.indices, id: \.self) { i in
                 let item = styles[i]
@@ -1587,10 +1606,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "在屏幕顶部调整通知实景，兼容玻璃材质采用单层取样",
-        "微信通知支持企业微信联系人图片，播放诊断显示当前歌词的时间精度",
+        "玻璃厚度、折射率、折射强度、边缘宽度与色散可独立调整",
+        "通知位置编辑直接展示悬浮窗收到的应用消息与头像",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.36", "玻璃兼容材质单层取样，微信支持企业微信联系人图片"),
         ("0.7.35", "拉高歌词胶囊显示前后句，增加通知尺寸预览与水滴大小调节"),
         ("0.7.34", "四种样式独立调节四边，本机歌词优先"),
         ("0.7.33", "修正玻璃岛点按和播放截图，折射边带可调至 20 pt"),

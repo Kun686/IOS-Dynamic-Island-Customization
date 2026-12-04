@@ -409,19 +409,19 @@ enum PreviewMode: Hashable { case idle, music, notif }
 private struct GlassPreviewSurface: UIViewRepresentable {
     var radius: CGFloat
     var tint: Double
-    var band: Double
+    var optics: IKGlassOptics
     func makeUIView(context: Context) -> IKGlassSurface { IKGlassSurface() }
     func updateUIView(_ view: IKGlassSurface, context: Context) {
         view.cornerLimit = radius
         view.tintPercent = tint
-        view.refractionWidth = band
+        view.optics = optics
     }
 }
 
 private extension View {
-    @ViewBuilder func islandBackground(glass: Bool, tint: Double, band: Double, radius: CGFloat = 36) -> some View {
+    @ViewBuilder func islandBackground(glass: Bool, tint: Double, optics: IKGlassOptics, radius: CGFloat = 36) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius, tint: tint, band: band)) }
+        if glass { clipShape(shape).background(GlassPreviewSurface(radius: radius, tint: tint, optics: optics)) }
         else { background(Color.black).clipShape(shape) }
     }
 }
@@ -457,7 +457,7 @@ struct GlassPreviewPattern: View {
 private struct GlassPlaybackPreview: UIViewRepresentable {
     var state: IKState
     var tint: Double
-    var band: Double
+    var optics: IKGlassOptics
 
     final class Host: UIView {
         let island = IKIslandView()
@@ -498,7 +498,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
 
     func updateUIView(_ host: Host, context: Context) {
         host.island.glassSurface?.tintPercent = tint
-        host.island.glassSurface?.refractionWidth = band
+        host.island.glassSurface?.optics = optics
         if host.island.state != state {
             host.island.state = state
             host.setNeedsLayout()
@@ -509,7 +509,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
 @available(iOS 16.0, *)
 struct GlassOpticsPreview: View {
     var tint: Double
-    var band: Double
+    var optics: IKGlassOptics
     @State private var showGlass = true
     @State private var playbackStyle = 0
     private let styles: [IKState] = [.lyric, .lyricHang, .musicCompact]
@@ -522,7 +522,7 @@ struct GlassOpticsPreview: View {
                     Button {
                         playbackStyle = (playbackStyle + 1) % styles.count
                     } label: {
-                        GlassPlaybackPreview(state: styles[playbackStyle], tint: tint, band: band)
+                        GlassPlaybackPreview(state: styles[playbackStyle], tint: tint, optics: optics)
                             .padding(.horizontal, 16)
                             .contentShape(Rectangle())
                     }
@@ -565,7 +565,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 12)
                     .frame(maxWidth: s.placement == 1 ? 240 : 88)
                     .frame(height: 38)
-                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
+                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
                     .ikGlow(s, shape: pill)
                 } else if s.defaultMusicView == 2 {
                     HangCapsulePreview(s: s, accent: accent)
@@ -586,7 +586,7 @@ struct IslandPreview: View {
                     .padding(.horizontal, 14)
                     .frame(maxWidth: 320)
                     .frame(height: 76)
-                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
+                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
                     .ikGlow(s, shape: pill)
                 } else {
                     Capsule().fill(Color.black).frame(width: 126, height: 37)
@@ -663,7 +663,7 @@ struct LyricCapsulePreview: View {
         }
         .frame(maxWidth: 320)
         .frame(height: two ? 76 : 58)
-        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
+        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
         .ikGlow(s, shape: pill)
         .accessibilityHidden(true)
     }
@@ -711,7 +711,7 @@ struct HangCapsulePreview: View {
                 .frame(width: 230, height: 30)
             }
         }
-        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, band: s.glassRefractionWidth)
+        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
         .ikGlow(s, shape: Capsule())
         .accessibilityHidden(true)
     }
@@ -752,7 +752,7 @@ struct TransitionStage: View {
     var accent: Color
     var liquidGlass = false
     var glassTintPercent = 3.0
-    var glassRefractionWidth = 6.0
+    var glassOptics = IKDefaultGlassOptics()
 
     @State private var shown = true
     @State private var run = 0
@@ -804,7 +804,7 @@ struct TransitionStage: View {
             .padding(.horizontal, 10)
             .opacity(tucked ? 0 : 1)
             .frame(width: tucked ? 112 : 248, height: tucked ? 26 : 54)
-            .islandBackground(glass: liquidGlass, tint: glassTintPercent, band: glassRefractionWidth)
+            .islandBackground(glass: liquidGlass, tint: glassTintPercent, optics: glassOptics)
             .scaleEffect(!shown && style == 3 ? 0.6 : 1)
             .opacity(!shown && inPlace ? 0 : 1)
             .offset(y: tucked ? 5 : 48)

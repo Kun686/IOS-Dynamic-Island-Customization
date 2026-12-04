@@ -18,7 +18,7 @@ static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     NSData *data = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(map)));
     const uint8_t *pixels = data.bytes;
     CGRect rect = glass.bounds;
-    CGFloat band = MIN(1.6 * glass.refractionWidth, MIN(rect.size.width, rect.size.height) / 2);
+    CGFloat band = MIN(glass.refractionWidth, MIN(rect.size.width, rect.size.height) / 2);
     NSUInteger changed = 0, center = 0;
     CGFloat top = 0, left = 0;
     size_t width = w, height = h;
@@ -40,18 +40,16 @@ static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     }
     check(center && top > 0 && left > 0 && changed > 8,
           "flat centre and inward-facing displacement on the straight and rounded rim");
-    // At fixed output points, compare the encoded source offset to the two-interface ray.
-    double angle = (55 + glass.refractionWidth) * M_PI / 180;
-    for (NSNumber *fraction in @[@0.12, @0.43, @0.78]) {
-        size_t y = floor(band * fraction.doubleValue * h / rect.size.height);
-        double depth = (y + 0.5) * rect.size.height / h;
-        double normal = asin(MAX(0, 1 - depth / band) * sin(angle));
-        double bent = normal - asin(sin(normal) / 1.333);
-        double expected = band * ((cos(normal) - cos(angle)) / sin(angle) * tan(bent) +
-                                  0.62 * tan(asin(1.333 * sin(bent))));
-        CGFloat encoded = (pixels[y * CGImageGetBytesPerRow(map) + (w / 2) * 4 + 1] - 128) * band / 127;
-        check(fabs(encoded - expected) < band / 127 + 0.01, "map follows the spherical-cap ray at three depths");
+    // Sample the installed map independently of its generating formula.
+    size_t midX = w / 2, limit = MIN(h / 2, (size_t)ceil(band * h / rect.size.height));
+    int previous = pixels[midX * 4 + 1];
+    BOOL monotonic = YES;
+    for (size_t y = 1; y <= limit; ++y) {
+        int encoded = pixels[y * CGImageGetBytesPerRow(map) + midX * 4 + 1];
+        monotonic &= encoded >= 128 && encoded <= previous;
+        previous = encoded;
     }
+    check(monotonic && previous == 128, "every distinct pixel row decays to the neutral encoded centre");
     printf("CPU stripe sample %.0fx%.0f band %.1f: %lu changed pixels, top %.2f pt\n",
            rect.size.width, rect.size.height, band, (unsigned long)changed, top);
     NSString *path = NSProcessInfo.processInfo.environment[@"IK_GLASS_PROOF"];

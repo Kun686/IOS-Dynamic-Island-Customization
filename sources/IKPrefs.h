@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "IKGlassOptics.h"
 
 #define IKPrefsPath @"/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
 #define IKPrefsHUDChangedDarwin "com.islandkit.prefs/hud-changed"
@@ -45,6 +46,7 @@ typedef struct {
 @property (nonatomic) CGFloat glassTintPercent;
 @property (nonatomic) CGFloat landscapeGlassTintPercent;
 @property (nonatomic) CGFloat glassRefractionWidth;
+@property (nonatomic) IKGlassOptics glassOptics;
 // Values contain IKCapsuleAdjustment in points, relative to automatic layout.
 @property (nonatomic, copy) NSDictionary<NSString *, NSValue *> *capsuleLayouts;
 // 贴合原生岛：覆盖模式下系统岛显示自己的音乐活动时，紧凑态和悬挂歌词改成和它同心的外形（默认开）

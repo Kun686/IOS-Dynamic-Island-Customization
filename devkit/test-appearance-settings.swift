@@ -22,6 +22,11 @@ struct AppearanceSettingsTest {
               Settings(dict: ["backlightRadius": 75.0]).backlightRadius == 48 &&
               Settings(dict: ["backlightRadius": 4.0]).backlightRadius == 16, "clamp malformed and out-of-range radii")
         check(!old.wechatWorkLinkedAvatar && !old.wechatLinkedAvatar && old.douyinAvatarHost.isEmpty, "existing settings grant no avatar network access")
+        let optics = Settings(dict: ["glassThickness": 15.0, "glassStrength": 1.4, "glassRefractiveIndex": 1.52,
+                                      "glassDispersion": 0.75, "glassRefractionWidth": 12.0])
+        let savedOptics = Settings(dict: optics.dict).glassOptics
+        check(savedOptics.thickness == 15 && savedOptics.strength == 1.4 && savedOptics.refractiveIndex == 1.52 &&
+              savedOptics.dispersion == 0.75 && savedOptics.edgeWidth == 12, "round-trip all five optics independently")
         var edited = old
         edited.wechatLinkedAvatar = true
         edited.wechatWorkLinkedAvatar = true

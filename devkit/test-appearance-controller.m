@@ -15,7 +15,8 @@ static NSString *fixtureDirectory;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
-- (void)setPreviewingNotification:(BOOL)active;
+- (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining;
+- (void)expireNotification:(NSUInteger)token;
 @end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
@@ -47,7 +48,7 @@ int main(int argc, char **argv) { @autoreleasepool {
           "load classic defaults and preserve the saved random selection");
 
     NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
-                             @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
+                             @"glassThickness":@12, @"glassRefractiveIndex":@1.47, @"glassStrength":@1.5, @"glassDispersion":@0.4, @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
     check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
     [prefs reload];
     UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
@@ -57,6 +58,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[controller valueForKey:@"island"] backlightRadius] == 44, "apply the persisted halo size to the live island");
     IKGlassSurface *islandGlass = [[controller valueForKey:@"island"] glassSurface];
     check(islandGlass.tintPercent == 38 && islandGlass.refractionWidth == 9.5, "apply the stored tint and refraction width to the active material");
+    check(islandGlass.optics.thickness == 12 && islandGlass.optics.refractiveIndex == 1.47 &&
+          islandGlass.optics.strength == 1.5 && islandGlass.optics.dispersion == 0.4, "settings reach the active HUD surface");
     controller.orientation = UIInterfaceOrientationLandscapeRight;
     NSUInteger token = [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender"
                                                     message:@"Message" avatar:[UIImage new]];
@@ -219,16 +222,24 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
           "narrowing or shifting a fitted compact capsule preserves both native edges");
     [controller dismissNotification];
-    [controller setPreviewingNotification:YES];
+    [controller setNotificationPreviewForDuration:8];
+    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "a cold editor creates no sample notification");
+    [@{@"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    NSUInteger delivery = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"From delivery"
+                                                         message:@"Original body" avatar:appIcon avatarIsSender:NO];
+    [controller expireNotification:delivery];
+    check([controller updateNotificationImage:portrait isSender:YES token:delivery], "pinned real delivery accepts its late portrait");
     for (NSNumber *placement in @[@0, @1]) {
         for (NSNumber *side in @[@0, @12]) {
-            [@{@"placement":placement, @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
+            [@{@"placement":placement, @"notifApps":@[@"example.chat"], @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
                 writeToFile:IKPrefsPath atomically:YES];
             [prefs reload];
             [controller refresh];
             check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
                   CGRectEqualToRect([[controller valueForKey:@"targetFrame"] CGRectValue], [controller frameForState:IKStateNotif musicOn:YES]) &&
-                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"示例联系人"],
+                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"From delivery"] &&
+                  [[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:@"Original body"] && [island valueForKeyPath:@"iconView.image"] == portrait,
                   "slider changes resize the notification in the attached HUD");
         }
     }
@@ -241,15 +252,18 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(![controller touchTargetAtPoint:island.center fromView:root], "pass preview touches to the editor below");
     NSUInteger actual = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Actual"
                                                         message:@"Delivered" avatar:portrait];
-    [controller setPreviewingNotification:YES];
+    [controller setNotificationPreviewForDuration:8];
     check([controller isCurrentNotificationToken:actual] && [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"],
           "a real notification owns its content and token during preview");
-    [controller dismissNotification];
-    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"示例联系人"], "resume preview after a notification leaves");
+    [controller expireNotification:actual];
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"] && ![controller isCurrentNotificationToken:delivery],
+          "stay with the newest real notification and retire the previous token");
     [[controller valueForKey:@"notificationPreviewLease"] fire];
     check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "an expired editor lease restores playback");
-    [controller setPreviewingNotification:YES];
-    [controller setPreviewingNotification:NO];
+    [controller setNotificationPreviewForDuration:8];
+    check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
+          [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"], "reopen on the recently delivered notification");
+    [controller setNotificationPreviewForDuration:0];
     check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "closing the editor restores playback immediately");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
