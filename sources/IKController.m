@@ -88,25 +88,19 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 #pragma mark - 控制器
 
-// A portrait delivery can outlive its normal on-screen duration only in
-// memory. Keep its original identity and image when a HUD banner interrupts.
 @interface IKPortraitDelivery : NSObject
 @property (nonatomic, copy) NSString *bundle, *bulletinID, *appName, *title, *message;
 @property (nonatomic, strong) UIImage *image;
 @property (nonatomic) BOOL sender;
 @property (nonatomic) NSUInteger token;
-@property (nonatomic) NSTimeInterval receivedAt;
 @end
 @implementation IKPortraitDelivery
 @end
 
-static const NSTimeInterval IKNotificationHistorySeconds = 300;
-
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
-@property (nonatomic, strong) NSTimer *historyExpiry;
-@property (nonatomic, strong) IKPortraitDelivery *liveNotification, *recentNotification;
+@property (nonatomic, strong) IKPortraitDelivery *liveNotification, *testNotification;
 @property (nonatomic, weak) IKPortraitDelivery *displayedNotification;
 @property (nonatomic) BOOL previewScreenLocked;
 @property (nonatomic) BOOL previewHasNotification;
@@ -215,18 +209,17 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (BOOL)notifActive { return self.liveNotification != nil; }
 
-- (void)rememberDelivery:(IKPortraitDelivery *)delivery {
-    [self.historyExpiry invalidate];
-    self.historyExpiry = nil;
-    self.recentNotification = delivery;
-    if (!delivery) return;
-    NSTimer *expiry = [NSTimer timerWithTimeInterval:IKNotificationHistorySeconds repeats:NO block:^(NSTimer *timer) {
-        if (timer != self.historyExpiry) return;
-        [self rememberDelivery:nil];
-        [self update];
-    }];
-    self.historyExpiry = expiry;
-    [NSRunLoop.mainRunLoop addTimer:expiry forMode:NSRunLoopCommonModes];
+- (IKPortraitDelivery *)testNotification {
+    if (!_testNotification) {
+        _testNotification = [IKPortraitDelivery new];
+        _testNotification.appName = @"信息";
+        _testNotification.title = @"测试消息";
+        _testNotification.message = @"拖动滑杆，查看通知的位置和大小。";
+        _testNotification.image = [[UIImage systemImageNamed:@"person.crop.circle.fill"]
+                                   imageWithTintColor:UIColor.systemGreenColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+        _testNotification.sender = YES;
+    }
+    return _testNotification;
 }
 
 - (void)attachToContainerView:(UIView *)container {
@@ -288,7 +281,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [[IKMusicCenter shared] start];
     [[IKNotificationSource shared] start];
     [[IKSystemIslandMonitor shared] start];
-    [self update];
+    [self refreshNotificationPreviewLease];
 }
 
 #pragma mark 音乐
@@ -517,11 +510,9 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     delivery.message = message ?: @"";
     delivery.image = icon;
     delivery.sender = avatarIsSender;
-    delivery.receivedAt = NSDate.date.timeIntervalSince1970;
     NSUInteger token = ++self.notifToken;
     delivery.token = token;
     self.liveNotification = delivery;
-    if (![bundleID hasPrefix:@"ik."]) [self rememberDelivery:bulletinID.length ? delivery : nil];
     [self update];
     if (replay) [self.island playNotifEntrance];
     double stay = [IKPrefs shared].notifDuration;
@@ -539,8 +530,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self flyItemForToken:token] != nil;
-    return token != 0 && (token == self.liveNotification.token ||
-        (self.previewHasNotification && token == self.recentNotification.token));
+    return token != 0 && token == self.liveNotification.token;
 }
 
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
@@ -553,7 +543,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         return YES;
     }
     if (!image || ![self isCurrentNotificationToken:token]) return NO;
-    IKPortraitDelivery *delivery = self.liveNotification ?: self.recentNotification;
+    IKPortraitDelivery *delivery = self.liveNotification;
     delivery.image = image;
     delivery.sender = isSender;
     if (self.displayedNotification == delivery) [self.island setNotifIcon:image appName:delivery.appName round:isSender];
@@ -566,7 +556,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                           message:(NSString *)message
                             token:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self updateNotificationImage:avatar isSender:YES token:token];
-    IKPortraitDelivery *delivery = self.liveNotification ?: self.recentNotification;
+    IKPortraitDelivery *delivery = self.liveNotification;
     if (token && token != delivery.token) return NO;
     if (![delivery.bundle isEqualToString:bundleID] || ![delivery.title isEqualToString:(title.length ? title : delivery.appName)]
         || ![delivery.message isEqualToString:(message ?: @"")]) return NO;
@@ -582,16 +572,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (void)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed {
     if (!bundleID.length || !bulletinID.length) return;
-    IKPortraitDelivery *recent = self.recentNotification, *live = self.liveNotification;
-    BOOL forget = [recent.bundle isEqual:bundleID] && [recent.bulletinID isEqual:bulletinID];
-    BOOL retract = !singleFeed && [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID];
-    if (forget) [self rememberDelivery:nil];
-    if (retract) self.liveNotification = nil;
-    if (forget || retract) [self update];
+    IKPortraitDelivery *live = self.liveNotification;
+    if (!singleFeed && [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID]) [self dismissNotification];
 }
 
 - (void)dismissNotification {
-    if (self.liveNotification == self.recentNotification || self.previewHasNotification) [self rememberDelivery:nil];
     self.liveNotification = nil;
     [self update];
 }
@@ -1327,15 +1312,8 @@ static NSInteger IKStateKind(IKState state) {
         && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
-    IKPortraitDelivery *recent = self.recentNotification;
-    NSTimeInterval age = NSDate.date.timeIntervalSince1970 - recent.receivedAt;
-    if (recent && (age < 0 || age >= IKNotificationHistorySeconds || !p.enabled || !p.notifEnabled ||
-                   ![p.notifApps containsObject:recent.bundle])) {
-        [self rememberDelivery:nil];
-        recent = nil;
-    }
-    BOOL preview = usable && !self.notifActive && recent && self.notificationPreviewLease.fireDate.timeIntervalSinceNow > 0 &&
-                   !self.previewScreenLocked && !self.screenRecording && !UIScreen.mainScreen.isCaptured;
+    BOOL preview = usable && !self.notifActive && !self.previewScreenLocked &&
+                   self.notificationPreviewLease.fireDate.timeIntervalSinceNow > 0;
     if (self.previewHasNotification && !preview && !self.notifActive) {
         [self snapHidden];
         self.shownState = IKStateHidden;
@@ -1353,10 +1331,14 @@ static NSInteger IKStateKind(IKState state) {
     else if (musicOn) target = p.lyricEnabled ? styled : IKStateMusicCompact;
     else if (recordOn) target = IKStateRecord;
 
+    if (p.liquidGlass && musicOn && self.island.alpha > 0 && self.shownState != IKStateHidden &&
+        target != IKStateHidden && target != self.shownState && IKStateKind(self.shownState) == 0 && IKStateKind(target) == 0) {
+        [self.island prepareForGlassStyleChange];
+    }
     // 换一类内容（音乐 ↔ 通知 ↔ 录屏）：在换文字之前给旧内容拍一张快照淡出，新内容随胶囊变形淡入
     BOOL kindChanged = target != IKStateHidden && self.shownState != IKStateHidden &&
         IKStateKind(target) != IKStateKind(self.shownState);
-    if (kindChanged) [self.island crossfadeContent];
+    if (kindChanged && !preview) [self.island crossfadeContent];
     // 内容
     CGRect frame = [self frameForState:target musicOn:musicOn];
     self.island.accent = p.accent;
@@ -1419,7 +1401,7 @@ static NSInteger IKStateKind(IKState state) {
     [self.island setBarsAnimating:playing];
 
     if (target == IKStateNotif) {
-        IKPortraitDelivery *delivery = self.liveNotification ?: recent;
+        IKPortraitDelivery *delivery = self.liveNotification ?: self.testNotification;
         if (self.displayedNotification != delivery) {
             [self.island setNotifIcon:delivery.image appName:delivery.appName round:delivery.sender];
             self.displayedNotification = delivery;
@@ -1511,12 +1493,7 @@ static NSInteger IKStateKind(IKState state) {
     if (self.outlineShown) [self snapHidden];
     BOOL fromHidden = (previous == IKStateHidden || self.island.alpha == 0);
 
-    if (fromHidden) {
-        [self appearToState:target frame:frame alongside:settleMini];
-    } else if (IKStateKind(previous) != IKStateKind(target)) {
-        // 音乐和通知（或录屏提示）互相切换：收一下再按所选风格弹出来，见 switchToState:
-        [self switchToState:target frame:frame alongside:settleMini];
-    } else if (preview && previous == IKStateNotif) {
+    if (preview) {
         [self snapIsland:^(IKIslandView *island) {
             island.state = IKStateNotif;
             island.frame = frame;
@@ -1524,6 +1501,11 @@ static NSInteger IKStateKind(IKState state) {
             island.contentAlpha = 1;
             settleMini();
         }];
+    } else if (fromHidden) {
+        [self appearToState:target frame:frame alongside:settleMini];
+    } else if (IKStateKind(previous) != IKStateKind(target)) {
+        // 音乐和通知（或录屏提示）互相切换：收一下再按所选风格弹出来，见 switchToState:
+        [self switchToState:target frame:frame alongside:settleMini];
     } else if (p.liquidGlass && musicShown && IKStateKind(previous) == 0) {
         self.transitionToken++; // retire a pending completion from a prior UIKit resize
         self.island.state = target;

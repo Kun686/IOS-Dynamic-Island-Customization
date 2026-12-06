@@ -17,9 +17,16 @@
 
 // Trace a ray through a rounded bevel. The edge has the largest surface
 // normal angle; it becomes flat at the inner boundary. Distances are in pt.
+static CGFloat IKBevelSlope(IKGlassOptics optics) {
+    // Spherical-cap contact angle from its sagitta. Retain the calibrated
+    // 65-degree contact angle at the default thickness.
+    CGFloat sag = tan(32.5 * M_PI / 180) * optics.thickness / IKDefaultGlassOptics().thickness;
+    return sin(MIN(82 * M_PI / 180, 2 * atan(sag)));
+}
+
 static CGFloat IKRayOffset(CGFloat depth, CGFloat band, IKGlassOptics optics) {
     if (band <= 0) return 0;
-    CGFloat normal = asin((1 - depth) * sin(65 * M_PI / 180));
+    CGFloat normal = asin((1 - depth) * IKBevelSlope(optics));
     CGFloat bent = normal - asin(sin(normal) / optics.refractiveIndex);
     CGFloat travel = optics.thickness * tan(bent) * optics.strength;
     return band * tanh(travel / band);
@@ -27,7 +34,7 @@ static CGFloat IKRayOffset(CGFloat depth, CGFloat band, IKGlassOptics optics) {
 
 // Stretch the middle texel along each straight side. The corners and the
 // fade keep their calibrated width without rasterizing a screen-sized mask.
-static CGImageRef IKCreateEdgeFade(CGFloat radius, CGFloat band) {
+static CGImageRef IKCreateBevelMask(CGFloat radius, CGFloat band, IKGlassOptics optics, BOOL lighting) {
     size_t half = (size_t)ceil(MAX(radius, band));
     if (half > 2048 || !half) return NULL;
     size_t side = 2 * half + 1;
@@ -35,12 +42,29 @@ static CGImageRef IKCreateEdgeFade(CGFloat radius, CGFloat band) {
     if (!ctx) return NULL;
     uint8_t *bytes = (uint8_t *)CGBitmapContextGetData(ctx);
     size_t stride = CGBitmapContextGetBytesPerRow(ctx);
+    CGFloat slope = IKBevelSlope(optics);
+    CGFloat f0 = pow((optics.refractiveIndex - 1) / (optics.refractiveIndex + 1), 2);
     for (size_t y = 0; y < side; ++y) for (size_t x = 0; x < side; ++x) {
         CGFloat qx = fabs((double)x - half) - (side / 2.0 - radius);
         CGFloat qy = fabs((double)y - half) - (side / 2.0 - radius);
         CGFloat depth = radius - hypot(MAX(qx, 0), MAX(qy, 0)) - MIN(MAX(qx, qy), 0);
         CGFloat t = MIN(1, MAX(0, depth / band));
-        bytes[y * stride + x] = (uint8_t)lround(255 * (1 - t * t * (3 - 2 * t)));
+        CGFloat weight = 1 - t * t * (3 - 2 * t);
+        if (lighting && weight > 0) {
+            CGFloat nx = MAX(qx, 0), ny = MAX(qy, 0), length = hypot(nx, ny);
+            CGFloat sinTheta = (1 - t) * slope, cosTheta = sqrt(1 - sinTheta * sinTheta);
+            nx = copysign(length ? nx / length : qx > qy, (double)x - half) * sinTheta;
+            ny = copysign(length ? ny / length : qy >= qx, (double)y - half) * sinTheta;
+            // Fixed softbox above and to the left. Schlick reflectance and a
+            // specular lobe follow the same rounded normal as the refracted ray.
+            CGFloat fresnel = f0 + (1 - f0) * pow(1 - cosTheta, 5);
+            CGFloat specular = pow(MAX(0, -0.36 * nx - 0.48 * ny + 0.8 * cosTheta), 12);
+            CGFloat opposite = MAX(0, 0.6 * nx + 0.8 * ny);
+            weight *= MIN(1, (8 * fresnel * (0.3 + 2 * specular) +
+                              0.8 * (optics.refractiveIndex - 1) * opposite) * MIN(1, optics.thickness));
+            if (optics.refractiveIndex == 1) weight = 0;
+        }
+        bytes[y * stride + x] = (uint8_t)lround(255 * weight);
     }
     CGImageRef image = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
@@ -155,7 +179,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     HUDBackdropView *_resample;
     UIView *_sampleEnvelope;
     CALayer *_edgeFade;
-    CGFloat _fadeRadius, _fadeWidth, _lastFringe;
+    CGFloat _fadeRadius, _fadeWidth, _lastFringe, _lightRadius, _lightWidth;
     BOOL _chromaticActive, _reduced;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
@@ -311,7 +335,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     BOOL accepted = NO;
     @try {
         if (_fadeRadius != radius || _fadeWidth != footprint) {
-            CGImageRef fade = IKCreateEdgeFade(radius, footprint);
+            CGImageRef fade = IKCreateBevelMask(radius, footprint, self.optics, NO);
             if (fade) {
                 size_t side = CGImageGetWidth(fade);
                 _edgeFade.contentsCenter = CGRectMake((side - 1.0) / (2 * side), (side - 1.0) / (2 * side), 1.0 / side, 1.0 / side);
@@ -369,7 +393,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _chromaticActive = NO;
     CAFilter *base = view.layer.filters.firstObject;
     if (!base || self.optics.dispersion <= 0) return;
-    CGFloat distance = MIN(1.5, IKRayOffset(0, footprint, self.optics)) *
+    CGFloat distance = MIN(3, IKRayOffset(0, footprint, self.optics)) *
         self.optics.dispersion * MAX(1, self.traitCollection.displayScale);
     if (distance <= 0) return;
     if (view == _lens) {
@@ -496,6 +520,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     value = IKValidatedGlassOptics(value);
     if (IKEqualGlassOptics(_optics, value)) return;
     _optics = value;
+    _lightWidth = 0;
     _mapSize = CGSizeZero;
     [self updateLensForReducedTransparency:_reduced thermalState:_thermalState];
 }
@@ -655,17 +680,36 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CGFloat band = MIN(self.refractionWidth, shortSide / 2);
     if (shortSide > 0) [self layoutResample:rect radius:radius footprint:band];
     [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
+    BOOL bevelLight = (_lens || _resample) && band > 0;
+    if (bevelLight && (_lightWidth == 0 || !self.geometryTransition) &&
+        (_lightWidth != band || _lightRadius != radius)) {
+        CGImageRef mask = IKCreateBevelMask(radius, band, self.optics, YES);
+        if (mask) {
+            CGFloat side = CGImageGetWidth(mask);
+            _edge.layer.contentsCenter = CGRectMake((side - 1) / (2 * side), (side - 1) / (2 * side), 1 / side, 1 / side);
+            _edge.layer.contents = (__bridge id)mask;
+            CGImageRelease(mask);
+            _lightWidth = band;
+            _lightRadius = radius;
+        }
+    } else if (!bevelLight && _edge.layer.contents) {
+        _edge.layer.contents = nil;
+        _lightWidth = 0;
+    }
+    _edge.layer.borderWidth = _edge.layer.contents ? 0 : 0.75;
     CAGradientLayer *light = (CAGradientLayer *)_highlight.layer;
     light.startPoint = CGPointMake(0.18 + 0.12 * self.surfaceStrain, 0);
     light.endPoint = CGPointMake(1 - light.startPoint.x, 1);
     // Drive color of the existing silhouette only when RGB resampling is unavailable.
     CGFloat fringe = !_chromaticActive && (_resample || _lens) && shortSide > 0 ?
         self.optics.dispersion * MIN(1, IKRayOffset(0, band, self.optics)) : 0;
-    if (_lastFringe == fringe) return;
-    _lastFringe = fringe;
-    UIColor *warm = [UIColor colorWithRed:1 green:1 - 0.42 * fringe blue:1 - 0.65 * fringe alpha:0.24 + 0.24 * fringe];
-    UIColor *cool = [UIColor colorWithRed:1 - 0.68 * fringe green:1 - 0.18 * fringe blue:1 alpha:0.1 + 0.32 * fringe];
-    light.colors = @[(id)warm.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)cool.CGColor];
+    CGFloat colorKey = bevelLight ? 2 + fringe : fringe;
+    if (_lastFringe == colorKey) return;
+    _lastFringe = colorKey;
+    UIColor *warm = [UIColor colorWithRed:1 green:1 - 0.42 * fringe blue:1 - 0.65 * fringe alpha:bevelLight ? 0.95 : 0.24];
+    UIColor *cool = [UIColor colorWithRed:1 - 0.68 * fringe green:1 - 0.18 * fringe blue:1 alpha:bevelLight ? 0.85 : 0.1];
+    UIColor *shade = bevelLight ? [UIColor colorWithWhite:0.06 alpha:0.52] : UIColor.clearColor;
+    light.colors = @[(id)warm.CGColor, (id)(bevelLight ? warm : UIColor.clearColor).CGColor, (id)shade.CGColor, (id)cool.CGColor];
 }
 
 - (void)ripple {

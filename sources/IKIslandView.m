@@ -239,6 +239,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @property (nonatomic) BOOL fill;
 @property (nonatomic) BOOL applied;                 // 当前参数已经变成动画了
 @property (nonatomic) CGFloat appliedWidth;
+@property (nonatomic) BOOL followsStyleMorph;
 @property (nonatomic, weak) UILabel *ghost;         // 换句时正在滑出去的旧的一句
 @property (nonatomic) BOOL marqueeRunning;          // 正在跑“没有时间信息”的来回滚动
 @property (nonatomic, copy) NSArray<NSDictionary *> *words;
@@ -339,7 +340,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     // 这一行自己裁切（clipsToBounds），所以滑出去的字不会画到行外。
     // 以前用 CATransition 的 push：悬挂歌词那一行只有 16pt 高，真机截图里旧的一句滑到了行的上方（开孔那一条里），
     // 被行的上沿切出一道横线，看起来像多了一条边缘线
-    BOOL animate = change != IKLineChangeNone && self.window && !self.hidden;
+    BOOL animate = change != IKLineChangeNone && !self.followsStyleMorph && self.window && !self.hidden;
     BOOL push = (change == IKLineChangePush);
     NSTimeInterval duration = push ? 0.3 : 0.2;
     // 位移只走半行左右，主要靠淡入淡出：行很矮（悬挂歌词 16pt）时，字被行的上沿切掉的部分就很少
@@ -769,7 +770,10 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     IKDropAxis _dropWidth, _dropHeight, _dropMidX, _dropTop;
     CGRect _dropStart, _dropTarget;
     CFTimeInterval _dropLastTime;
-    BOOL _dropMoving;
+    BOOL _dropMoving, _changingGlassStyle;
+    CGRect _startCover, _startBars;
+    CGRect _startRows[2];
+    CGFloat _startRowAlpha[2];
     CFTimeInterval _firstTick, _previousTick, _largestTickGap;
     NSUInteger _tickIntervals;
     NSInteger _requestedHz;
@@ -955,6 +959,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 
 - (void)setState:(IKState)state {
     BOOL hangChanged = (state == IKStateLyricHang) != (_state == IKStateLyricHang);
+    if (state != IKStateLyric && state != IKStateLyricHang && state != IKStateMusicCompact) [self endStyleChange];
     _state = state;
     self.cover.squared = (state == IKStateLyricHang && self.hangSquareCover);
     [self updateRecordPulse];
@@ -1700,6 +1705,60 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     return UIAccessibilityIsReduceMotionEnabled() || self.glassSurface.thermalState >= NSProcessInfoThermalStateCritical;
 }
 
+- (void)prepareForGlassStyleChange {
+    _changingGlassStyle = YES;
+    _startCover = self.cover.frame;
+    _startBars = self.barsView.frame;
+    IKLineView *rows[] = {self.row1, self.row2};
+    for (NSInteger i = 0; i < 2; i++) {
+        IKLineView *row = rows[i];
+        _startRows[i] = row.frame;
+        _startRowAlpha[i] = row.hidden ? 0 : row.alpha;
+        row.followsStyleMorph = YES;
+        [row.ghost removeFromSuperview];
+        [row.track.layer removeAnimationForKey:@"ik.lineFade"];
+        [row.track.layer removeAnimationForKey:@"ik.lineRise"];
+    }
+}
+
+- (void)endStyleChange {
+    if (!_changingGlassStyle) return;
+    _changingGlassStyle = NO;
+    self.row1.followsStyleMorph = self.row2.followsStyleMorph = NO;
+    self.row1.alpha = self.row2.alpha = 1;
+}
+
+static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
+    return CGRectMake(a.origin.x + (b.origin.x - a.origin.x) * t, a.origin.y + (b.origin.y - a.origin.y) * t,
+                      a.size.width + (b.size.width - a.size.width) * t, a.size.height + (b.size.height - a.size.height) * t);
+}
+
+// Drive both the shell and its contents from the same displayed size. An
+// interrupted change starts again from the frames and opacities on screen.
+- (void)layoutChangingStyleForSize:(CGSize)size {
+    CGFloat dw = _dropTarget.size.width - _dropStart.size.width;
+    CGFloat dh = _dropTarget.size.height - _dropStart.size.height;
+    CGFloat length2 = dw * dw + dh * dh;
+    CGFloat progress = length2 < 0.01 ? 1 : MIN(1, MAX(0, ((size.width - _dropStart.size.width) * dw +
+                                              (size.height - _dropStart.size.height) * dh) / length2));
+    self.cover.frame = IKBlendRect(_startCover, self.cover.frame, progress);
+    CGRect bars = CGRectOffset(_startBars, size.width - _dropStart.size.width, 0);
+    self.barsView.frame = IKBlendRect(bars, self.barsView.frame, progress);
+    IKLineView *rows[] = {self.row1, self.row2};
+    for (NSInteger i = 0; i < 2; i++) {
+        IKLineView *row = rows[i];
+        if (!row.hidden && _startRowAlpha[i] > 0) row.frame = IKBlendRect(_startRows[i], row.frame, progress);
+        BOOL outgoing = row.hidden && self.state == IKStateMusicCompact && _startRowAlpha[i] > 0 &&
+            CGRectContainsRect((CGRect){CGPointZero, size}, _startRows[i]) &&
+            (!self.coversCutout || CGRectGetMinY(_startRows[i]) >= self.cutoutBand);
+        if (outgoing) {
+            row.hidden = NO;
+            row.frame = _startRows[i];
+        }
+        row.alpha = (1 - progress) * _startRowAlpha[i] + (outgoing ? 0 : progress);
+    }
+}
+
 - (void)morphGlassToFrame:(CGRect)target {
     if (!_dropMoving) {
         CALayer *visible = self.layer.presentationLayer;
@@ -1722,7 +1781,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     }
     _dropStart = self.frame;
     _dropTarget = target;
-    if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart)) [self finishGlassMorph];
+    if (!self.sizeLink || [self reduceGlassMotion] || CGRectIsEmpty(_dropStart) || CGRectEqualToRect(_dropStart, target)) [self finishGlassMorph];
 }
 
 - (void)cancelGlassMorph {
@@ -1836,6 +1895,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)endFollowingShell {
+    [self endStyleChange];
     [NSNotificationCenter.defaultCenter removeObserver:self name:NSProcessInfoThermalStateDidChangeNotification object:nil];
     if (self.sizeLink && _tickIntervals >= 2 && _previousTick > _firstTick)
         _lastMotionSample = @{@"preferred":@(_requestedHz), @"intervals":@(_tickIntervals),
@@ -2026,6 +2086,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     self.recordDot.layer.cornerRadius = self.recordDot.bounds.size.width / 2;
     [self placeTextForSize:size lyric:(lyric || hang) two:two band:(hang ? bandHeight - 2 : bandHeight)];
     [self layoutLyricContextForSize:size fit:fit two:two band:bandHeight];
+    if (_changingGlassStyle && _dropMoving) [self layoutChangingStyleForSize:size];
     self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
     [self.content layoutIfNeeded];
 }

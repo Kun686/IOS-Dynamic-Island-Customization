@@ -166,6 +166,43 @@ static void verifyOpticalResponse(IKGlassSurface *glass) {
     [glass layoutIfNeeded];
 }
 
+static NSData *lightPixels(IKGlassSurface *surface, size_t *stride, size_t *side) {
+    CALayer *edge = [[surface valueForKey:@"edge"] layer];
+    CGImageRef image = (__bridge CGImageRef)edge.contents;
+    check(image && edge.borderWidth == 0, "a sampled material has one curved light mask");
+    *stride = CGImageGetBytesPerRow(image);
+    *side = CGImageGetWidth(image);
+    return CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image)));
+}
+
+static void verifyBevelLight(IKGlassSurface *glass) {
+    IKGlassOptics base = IKDefaultGlassOptics();
+    glass.optics = base;
+    [glass layoutIfNeeded];
+    size_t stride, side;
+    NSData *original = lightPixels(glass, &stride, &side);
+    const uint8_t *bytes = original.bytes;
+    size_t mid = side / 2;
+    check(bytes[mid + mid * stride] == 0 && bytes[mid] != bytes[mid + (side - 1) * stride] && bytes[mid + stride] > 0,
+          "directional upper and lower light extends into the bevel with a clear centre");
+    IKGlassOptics v = base;
+    v.thickness *= 2;
+    glass.optics = v; [glass layoutIfNeeded];
+    NSData *thick = lightPixels(glass, &stride, &side);
+    CGFloat thickOffset = topDisplacement(glass);
+    v = base; v.strength *= 2;
+    glass.optics = v; [glass layoutIfNeeded];
+    check(![thick isEqual:original] && [lightPixels(glass, &stride, &side) isEqual:original] &&
+          fabs(topDisplacement(glass) - thickOffset) > 0.1,
+          "thickness changes curvature and reflected light independently of the displacement gain");
+    v = base; v.refractiveIndex = 1;
+    glass.optics = v; [glass layoutIfNeeded];
+    NSData *neutral = lightPixels(glass, &stride, &side);
+    const uint8_t *flat = neutral.bytes;
+    check(!flat[mid] && !flat[mid + stride] && !flat[mid + (side - 1) * stride], "index one extinguishes the interface highlight");
+    glass.optics = base; [glass layoutIfNeeded];
+}
+
 static void verifyContinuousBackdrop(void) {
     IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -214,6 +251,7 @@ static void verifyContinuousBackdrop(void) {
     verifyCalibratedEdges(surface, CGSizeMake(320, 90));
     verifyCalibratedEdges(surface, CGSizeMake(120, 37));
     verifyOpticalResponse(surface);
+    verifyBevelLight(surface);
     surface.bounds = CGRectMake(0, 0, 240, 60);
     CGFloat previousWidthScale = 1;
     for (NSNumber *width in @[@2, @10]) {
@@ -449,6 +487,34 @@ static void verifyDroplet(void) {
     CGRect compact = CGRectMake(138, 10, 84, 34);
     CGRect lyric = CGRectMake(20, 10, 320, 58);
     CGRect hang = CGRectMake(55, 10, 250, 40);
+    IKMotionFixture *contentDrop = [[IKMotionFixture alloc] initWithFrame:compact];
+    contentDrop.liquidGlass = YES;
+    contentDrop.state = IKStateMusicCompact;
+    [contentDrop setTitle:@"Song" subtitle:@"Artist" playing:YES];
+    [contentDrop layoutIfNeeded];
+    CGRect oldCover = contentDrop.cover.frame;
+    [contentDrop prepareForGlassStyleChange];
+    contentDrop.state = IKStateLyric;
+    [contentDrop morphGlassToFrame:lyric];
+    CFTimeInterval start = [[contentDrop valueForKey:@"dropLastTime"] doubleValue];
+    [contentDrop advanceGlassMorphToTime:start + 1.0 / 60];
+    UIView *row = [contentDrop valueForKey:@"row1"];
+    check(fabs(contentDrop.cover.frame.size.width - oldCover.size.width) < 1 && row.alpha < 0.2,
+          "cover and incoming text start from the displayed compact layout");
+    [contentDrop advanceGlassMorphToTime:start + 0.1];
+    check(!row.hidden && row.alpha > 0.4 && row.alpha < 1 && contentDrop.cover.frame.size.width > oldCover.size.width,
+          "cover and lyric progress on the shell clock before the geometry settles");
+    [contentDrop prepareForGlassStyleChange];
+    CGRect intermediate = contentDrop.cover.frame;
+    contentDrop.state = IKStateLyricHang;
+    [contentDrop morphGlassToFrame:hang];
+    [contentDrop advanceGlassMorphToTime:start + 0.101];
+    check(fabs(contentDrop.cover.frame.size.width - intermediate.size.width) < 1,
+          "retarget from the current artwork geometry");
+    contentDrop.reduced = YES;
+    [contentDrop advanceGlassMorphToTime:start + 0.13];
+    check(row.alpha == 1 && ![[row valueForKey:@"followsStyleMorph"] boolValue] && CGRectEqualToRect(contentDrop.frame, hang),
+          "settling releases the rows immediately for regular lyric animations");
     CGFloat widths[3];
     NSUInteger run = 0;
     for (NSNumber *rate in @[@30, @60, @120]) {
@@ -1499,6 +1565,7 @@ int main(void) { @autoreleasepool {
     legacy.optics = IKDefaultGlassOptics();
     [legacy layoutIfNeeded];
     verifyOpticalResponse(legacy);
+    verifyBevelLight(legacy);
     verifyStripeRefraction(legacy, YES);
     id map = installedMap(legacy);
     [legacy setNeedsLayout]; [legacy layoutIfNeeded];

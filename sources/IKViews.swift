@@ -25,7 +25,7 @@ struct IKSettingsRoot: View {
             .tint(Color(hex: store.s.accent))
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
-                if phase == .active { store.reloadHUDKeys() }
+                if phase == .active { store.reloadHUDKeys() } else { store.setSliderEditing(false) }
             }
     }
 }
@@ -50,7 +50,7 @@ struct HomeView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var scenePhase
     @State private var mode: PreviewMode = .music
-    @State private var running = IsHUDEnabled()
+    @State private var running: Bool?
     @State private var busy = false
 
     // 启动或停止悬浮进程。启动需要一点时间，稍后再确认状态
@@ -58,8 +58,10 @@ struct HomeView: View {
         busy = true
         SetHUDEnabled(on)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            running = IsHUDEnabled()
-            busy = false
+            Task {
+                running = await Task.detached { IsHUDEnabled() }.value
+                busy = false
+            }
         }
     }
 
@@ -98,17 +100,17 @@ struct HomeView: View {
 
             Section {
                 // 开关这一行只放一行字：两行文字时图标按第一行对齐，和下面各行的图标对不齐（用户 #204）。状态写到这一组下面
-                Toggle(isOn: Binding(get: { running }, set: { setRunning($0) })) {
+                Toggle(isOn: Binding(get: { running == true }, set: { setRunning($0) })) {
                     Label {
                         Text("运行")
                     } icon: {
-                        IKSettingsIcon(systemName: "power", color: running ? .green : .gray)
+                        IKSettingsIcon(systemName: "power", color: running == true ? .green : .gray)
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || running == nil)
             } footer: {
                 Text(store.saveFailed ? "保存失败：没有写入配置文件的权限。"
-                     : busy ? "正在切换…" : running ? "运行中，更改即时生效。" : "未启动。打开后岛才会出现。")
+                     : busy ? "正在切换…" : running == nil ? "正在读取运行状态…" : running == true ? "运行中，更改即时生效。" : "未启动。打开后岛才会出现。")
                     .foregroundColor(store.saveFailed ? .red : nil)
             }
 
@@ -124,13 +126,8 @@ struct HomeView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("")
+        .navigationTitle("灵动岛")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Text("灵动岛").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            }
-        }
         .task {
             // 通知应用默认全部打开：只在第一次（配置里从来没有选过应用）做一次，之后完全听用户的
             guard !store.s.notifDefaultsApplied else { return }
@@ -139,8 +136,10 @@ struct HomeView: View {
             if fill && store.s.notifApps.isEmpty && !ids.isEmpty { store.s.notifApps = ids }
             store.s.notifDefaultsApplied = true
         }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active { running = IsHUDEnabled() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            let enabled = await Task.detached { IsHUDEnabled() }.value
+            if !Task.isCancelled && !busy { running = enabled }
         }
     }
 }
@@ -338,10 +337,6 @@ struct NotifyView: View {
         query.isEmpty ? apps : apps.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
-    private func refreshCustomized() {
-        customized = Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() })
-    }
-
     var body: some View {
         List {
             Section {
@@ -415,6 +410,16 @@ struct NotifyView: View {
             }
 
             Section {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索应用", text: $query)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).accessibilityLabel("清除搜索")
+                    }
+                }
                 if loading {
                     HStack { Spacer(); ProgressView(); Spacer() }
                 } else if shown.isEmpty {
@@ -440,15 +445,17 @@ struct NotifyView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索应用")
         .navigationTitle("应用通知")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            let list = await Task.detached { AppList.load() }.value
-            apps = list
+            let result = await Task.detached(priority: .utility) {
+                (AppList.load(), Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() }))
+            }.value
+            guard !Task.isCancelled else { return }
+            apps = result.0
+            customized = result.1
             loading = false
         }
-        .onAppear { refreshCustomized() }
     }
 }
 
@@ -1153,8 +1160,8 @@ private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
     let style: CapsuleStyle
     @Environment(\.scenePhase) private var scenePhase
-    @State private var livePreview = false
-    @State private var hudRunning = false
+    @State private var hudRunning: Bool?
+    @State private var startingHUD = false
     @State private var previewWriteFailed = false
     private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
@@ -1186,12 +1193,19 @@ private struct CapsuleLayoutEditor: View {
         Form {
             if style == .notification {
                 Section {
-                    Toggle("在屏幕顶部重现最近来信", isOn: $livePreview)
-                } footer: {
-                    if !hudRunning { Text("请先在首页启动灵动岛。") }
-                    else if !store.s.notif || store.s.notifApps.isEmpty { Text("请在应用通知页开启通知，并选择要展示的应用。") }
-                    else if previewWriteFailed { Text("设置未能写入，悬浮窗无法进入实景编辑。") }
-                    else { Text("开启后，顶部会显示最近五分钟内可重现的真实消息、正文和头像。没有近期消息时等待下一条。录屏或投屏期间暂停重现。新来信仍可点按打开或长按关闭。") }
+                    if previewWriteFailed { Text("预览请求写入失败。") }
+                    else if hudRunning == false {
+                        Button(startingHUD ? "正在启动…" : "启动灵动岛并显示测试消息") {
+                            startingHUD = true
+                            Task {
+                                await Task.detached { SetHUDEnabled(true) }.value
+                                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                                hudRunning = await Task.detached { IsHUDEnabled() }.value
+                                startingHUD = false
+                            }
+                        }.disabled(startingHUD)
+                    }
+                    else { Text("屏幕顶部的测试消息显示调整后的实际位置与大小。") }
                 }
             }
             Section {
@@ -1210,19 +1224,15 @@ private struct CapsuleLayoutEditor: View {
             }
             Button("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
         }
-        .onAppear {
+        .task(id: scenePhase) {
             guard style == .notification else { return }
-            hudRunning = IsHUDEnabled()
-            postPreview(livePreview && scenePhase == .active)
-        }
-        .onChange(of: livePreview) { on in postPreview(on && scenePhase == .active) }
-        .onChange(of: scenePhase) { phase in
-            guard style == .notification else { return }
-            if phase == .active { hudRunning = IsHUDEnabled() }
-            postPreview(livePreview && phase == .active)
+            postPreview(scenePhase == .active)
+            guard scenePhase == .active else { return }
+            let enabled = await Task.detached { IsHUDEnabled() }.value
+            if !Task.isCancelled { hudRunning = enabled }
         }
         .onReceive(renewPreview) { _ in
-            if livePreview && scenePhase == .active { postPreview(true) }
+            if scenePhase == .active { postPreview(true) }
         }
         .onDisappear { postPreview(false) }
         .navigationTitle(style.title)
@@ -1290,7 +1300,7 @@ struct AppearanceView: View {
                     opticalSlider("折射边缘宽度", \.edgeWidth, step: 0.5, format: "%.1f", unit: " pt")
                     opticalSlider("色散强度", \.dispersion, step: 0.05, format: "%.2f", unit: "")
                     Button("恢复默认玻璃参数") { store.s.glassOptics = IKDefaultGlassOptics() }
-                    Text("支持原生玻璃的系统使用默认参数时优先显示原生材质，调参后使用可调材质。厚度或强度为零、折射率为 1 时光线直行。边缘宽度最多为胶囊短边的一半。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
+                    Text("支持原生玻璃的系统使用默认参数时优先显示原生材质，调参后使用可调材质。厚度改变水滴表面的弧度和高光，折射率影响反光和弯折，强度调节背景位移。厚度或强度为零、折射率为 1 时光线直行。边缘宽度最多为胶囊短边的一半。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -1615,10 +1625,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修正宽胶囊上下沿的折射幅度，可一键恢复默认玻璃材质",
-        "可手动开启最近来信重现，录屏时暂停，编辑期间的新来信可点按或长按",
+        "调整通知位置时，顶部直接显示测试消息",
+        "玻璃反光随曲面与折射率变化，歌词、封面与胶囊同步变形",
+        "优化设置页滚动与进入应用通知时的导航布局",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.38", "校准宽胶囊上下沿的折射，增加玻璃参数复位"),
         ("0.7.37", "五项玻璃参数可调，通知位置编辑支持真实来信"),
         ("0.7.36", "玻璃兼容材质单层取样，微信支持企业微信联系人图片"),
         ("0.7.35", "拉高歌词胶囊显示前后句，增加通知尺寸预览与水滴大小调节"),

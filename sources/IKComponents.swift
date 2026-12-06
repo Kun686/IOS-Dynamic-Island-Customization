@@ -180,6 +180,8 @@ struct IKAppIcon: View {
 // 带标题和当前数值的滑块
 @available(iOS 16.0, *)
 struct SliderRow: View {
+    @EnvironmentObject private var store: Store
+    @State private var editing = false
     var title: String
     @Binding var value: Double
     var range: ClosedRange<Double>
@@ -191,8 +193,14 @@ struct SliderRow: View {
         let shown = String(format: format, value) + unit
         VStack(alignment: .leading, spacing: 2) {
             LabeledContent(title) { Text(shown).monospacedDigit() }
-            Slider(value: $value, in: range, step: step) { Text(title) }
+            Slider(value: $value, in: range, step: step, label: { Text(title) }, onEditingChanged: { active in
+                editing = active
+                store.setSliderEditing(active)
+            })
                 .accessibilityValue(shown)
+        }
+        .onDisappear {
+            if editing { editing = false; store.setSliderEditing(false) }
         }
         .padding(.vertical, 2)
     }
@@ -231,9 +239,10 @@ struct IKGlowBorder<S: InsettableShape>: View {
     var seconds: Double
     var shape: S
     var lineWidth: CGFloat = 2
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             let turn = (t / max(seconds, 0.5)).truncatingRemainder(dividingBy: 1)
             // 首尾接上同一个颜色，转起来没有接缝
@@ -255,33 +264,35 @@ struct IKGlowBacklight<S: InsettableShape>: View {
     var shape: S
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var bright = false
+
     var body: some View {
         GeometryReader { geo in
             let pad = ceil(3 * radius)
             let shell = CGRect(origin: CGPoint(x: pad, y: pad), size: geo.size)
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { time in
-                let phase = reduceMotion ? 0.5 : 0.5 - 0.5 * cos(time.date.timeIntervalSinceReferenceDate * 2 * .pi / 5.2)
-                Canvas { context, size in
-                    if glass {
-                        var outside = Path(CGRect(origin: .zero, size: size))
-                        outside.addPath(shape.path(in: shell))
-                        context.clip(to: outside, style: FillStyle(eoFill: true))
-                    }
-                    let inset = max(6, 24 - radius * 0.375)
-                    let span = max(0, shell.width - 2 * inset)
-                    let width = span / 3 * 1.3
-                    let height = max(4, min(shell.height * 0.4, 22))
-                    for i in 0..<3 {
-                        let x = min(span - width, max(0, span / 3 * CGFloat(i) - (width - span / 3) / 2))
-                        let rect = CGRect(x: pad + inset + x, y: shell.maxY - height - 4, width: width, height: height)
-                        var light = context
-                        light.opacity = 0.35 + 0.65 * phase
-                        light.addFilter(.shadow(color: colors[i * colors.count / 3], radius: radius * (0.5 + 0.5 * phase),
-                                                y: radius * 0.4, options: .shadowOnly))
-                        light.fill(Path(roundedRect: rect, cornerRadius: height / 2), with: .color(.white))
-                    }
+            Canvas { context, size in
+                if glass {
+                    var outside = Path(CGRect(origin: .zero, size: size))
+                    outside.addPath(shape.path(in: shell))
+                    context.clip(to: outside, style: FillStyle(eoFill: true))
+                }
+                let inset = max(6, 24 - radius * 0.375)
+                let span = max(0, shell.width - 2 * inset)
+                let width = span / 3 * 1.3
+                let height = max(4, min(shell.height * 0.4, 22))
+                for i in 0..<3 {
+                    let x = min(span - width, max(0, span / 3 * CGFloat(i) - (width - span / 3) / 2))
+                    let rect = CGRect(x: pad + inset + x, y: shell.maxY - height - 4, width: width, height: height)
+                    var light = context
+                    light.addFilter(.shadow(color: colors[i * colors.count / 3], radius: radius,
+                                            y: radius * 0.4, options: .shadowOnly))
+                    light.fill(Path(roundedRect: rect, cornerRadius: height / 2), with: .color(.white))
                 }
             }
+            .opacity(reduceMotion ? 0.75 : (bright ? 1 : 0.35))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true), value: bright)
+            .onAppear { bright = true }
+            .onDisappear { bright = false }
             .frame(width: shell.width + 2 * pad, height: shell.height + 2 * pad)
             .position(x: shell.width / 2, y: shell.height / 2)
         }
@@ -377,13 +388,14 @@ struct IKGlowPresetPicker: View {
 // 旋转的唱片占位。真机上岛里显示的是实际专辑封面
 @available(iOS 16.0, *)
 struct Disc: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var size: CGFloat
     var spinning: Bool
     var seconds: Double
     var accent: Color
 
     var body: some View {
-        TimelineView(.animation(paused: !spinning)) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !spinning || reduceMotion)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             let angle = (t / max(seconds, 1)).truncatingRemainder(dividingBy: 1) * 360
             ZStack {
@@ -500,6 +512,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
         host.island.glassSurface?.tintPercent = tint
         host.island.glassSurface?.optics = optics
         if host.island.state != state {
+            if !host.island.bounds.isEmpty { host.island.prepareForGlassStyleChange() }
             host.island.state = state
             host.setNeedsLayout()
         }

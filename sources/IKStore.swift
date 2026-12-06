@@ -250,7 +250,16 @@ final class Store: ObservableObject {
     static let hudDarwinName = "com.islandkit.prefs/hud-changed"
 
     @Published var s = Settings() {
-        didSet { save() }
+        didSet {
+            guard editingSlider else { save(); return }
+            guard pendingSave == nil else { return }
+            let write = DispatchWorkItem { [weak self] in
+                self?.pendingSave = nil
+                self?.save()
+            }
+            pendingSave = write
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: write)
+        }
     }
     @Published var saveFailed = false
     // 启动时配置文件里的通知应用列表是不是空的（文件不存在也算空）。在 init 里第一次写文件之前记下来
@@ -301,12 +310,25 @@ final class Store: ObservableObject {
         s.calibrateUntil = on ? Date().timeIntervalSince1970 + 90 : 0
     }
 
+    private var editingSlider = false
+    private var pendingSave: DispatchWorkItem?
+
+    func setSliderEditing(_ editing: Bool) {
+        editingSlider = editing
+        if !editing, let write = pendingSave {
+            write.cancel()
+            pendingSave = nil
+            save()
+        }
+    }
+
     private func save() {
         // 保留插件侧的几何微调等本界面不管的键
         var merged = (NSDictionary(contentsOfFile: Store.path) as? [String: Any]) ?? [:]
         for (k, v) in s.dict { merged[k] = v }
         let ok = (merged as NSDictionary).write(toFile: Store.path, atomically: true)
-        saveFailed = !ok
+        let failed = !ok
+        if saveFailed != failed { saveFailed = failed }
         // 通知插件热更新，不需要注销
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),

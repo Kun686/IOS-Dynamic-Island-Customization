@@ -26,10 +26,10 @@ extern "C" int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t* __res
 
 BOOL IsHUDEnabled(void)
 {
-    static char *executablePath = NULL;
     uint32_t executablePathSize = 0;
     _NSGetExecutablePath(NULL, &executablePathSize);
-    executablePath = (char *)calloc(1, executablePathSize);
+    char *executablePath = (char *)calloc(1, executablePathSize);
+    if (!executablePath) return NO;
     _NSGetExecutablePath(executablePath, &executablePathSize);
 
     posix_spawnattr_t attr;
@@ -45,6 +45,7 @@ BOOL IsHUDEnabled(void)
     pid_t task_pid;
     const char *args[] = { executablePath, "-check", NULL };
     rc = posix_spawn(&task_pid, executablePath, NULL, &attr, (char **)args, environ);
+    free(executablePath);
     if (rc != 0) {
         log_debug(OS_LOG_DEFAULT, "posix_spawn error %s", strerror(rc));
     }
@@ -58,14 +59,11 @@ BOOL IsHUDEnabled(void)
     log_debug(OS_LOG_DEFAULT, "spawned %{public}s -check pid = %{public}d", executablePath, task_pid);
     
     int status;
+    pid_t finished;
     do {
-        if (waitpid(task_pid, &status, 0) != -1)
-        {
-            log_debug(OS_LOG_DEFAULT, "child status %d", WEXITSTATUS(status));
-        }
-    } while (!WIFEXITED(status) && !WIFSIGNALED(status));
-
-    return WEXITSTATUS(status) != 0;
+        finished = waitpid(task_pid, &status, 0);
+    } while (finished < 0 && errno == EINTR);
+    return finished == task_pid && WIFEXITED(status) && WEXITSTATUS(status) != 0;
 }
 
 #define LAUNCH_DAEMON_PATH JBROOT_PATH_CSTRING("/Library/LaunchDaemons/ch.xxtou.hudservices.plist")

@@ -248,13 +248,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller dismissNotification];
     NSInteger originalState = [[controller valueForKey:@"shownState"] integerValue];
     [controller setNotificationPreviewForDuration:8];
-    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "a cold editor creates no sample notification");
-    [@{@"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES];
-    [prefs reload];
-    NSUInteger delivery = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"From delivery"
-                                                         message:@"Original body" avatar:appIcon avatarIsSender:NO awaitingPortrait:NO bulletinID:@"first"];
-    [controller expireNotification:delivery];
-    check([controller updateNotificationImage:portrait isSender:YES token:delivery], "pinned real delivery accepts its late portrait");
+    check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
+          [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
+          "opening the editor immediately presents a test notification on the HUD");
+    UIImage *sampleImage = [island valueForKeyPath:@"iconView.image"];
+    check(sampleImage != nil, "test sender has a visible image");
     for (NSNumber *placement in @[@0, @1]) {
         for (NSNumber *side in @[@0, @12]) {
             [@{@"placement":placement, @"notifApps":@[@"example.chat"], @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
@@ -263,8 +261,8 @@ int main(int argc, char **argv) { @autoreleasepool {
             [controller refresh];
             check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
                   CGRectEqualToRect([[controller valueForKey:@"targetFrame"] CGRectValue], [controller frameForState:IKStateNotif musicOn:YES]) &&
-                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"From delivery"] &&
-                  [[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:@"Original body"] && [island valueForKeyPath:@"iconView.image"] == portrait,
+                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] &&
+                  [[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:@"拖动滑杆，查看通知的位置和大小。"] && [island valueForKeyPath:@"iconView.image"] == sampleImage,
                   "slider changes resize the notification in the attached HUD");
         }
     }
@@ -283,67 +281,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([controller touchTargetAtPoint:island.center fromView:root] == island,
           "live delivery remains tappable and long-pressable in the editor");
     [controller expireNotification:actual];
-    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"] && ![controller isCurrentNotificationToken:delivery],
-          "stay with the newest real notification and retire the previous token");
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] &&
+          ![controller updateNotificationImage:portrait isSender:YES token:actual] &&
+          [island valueForKeyPath:@"iconView.image"] == sampleImage, "test sample resumes with its own icon, ignoring late delivery images");
     [[controller valueForKey:@"notificationPreviewLease"] fire];
-    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "an expired editor lease restores playback");
+    check([[controller valueForKey:@"shownState"] integerValue] == originalState, "an expired editor restores playback");
+    [@{@"notifApps":@[], @"notif":@NO} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
     [controller setNotificationPreviewForDuration:8];
-    check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
-          [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"], "reopen on the recently delivered notification");
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] && island.state == IKStateNotif,
+          "editing needs no authorized application or recent message");
+    [controller setPreviewScreenLocked:YES]; [controller setNotificationPreviewForDuration:8]; [controller setPreviewScreenLocked:NO];
+    check([[controller valueForKey:@"shownState"] integerValue] == originalState, "locking revokes the editor lease");
+    [controller setNotificationPreviewForDuration:8];
+    NSUInteger live = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Live" message:@"Actual message" avatar:portrait
+                                              avatarIsSender:YES awaitingPortrait:NO bulletinID:@"live"];
     [controller setNotificationPreviewForDuration:0];
-    check([[controller valueForKey:@"shownState"] integerValue] != IKStateNotif, "closing the editor restores playback immediately");
-    check([[controller valueForKey:@"shownState"] integerValue] == originalState, "restore the original playback state");
-    [controller setNotificationPreviewForDuration:8];
-    [controller setValue:@YES forKey:@"screenRecording"]; [controller refresh];
-    check(![[controller valueForKey:@"previewHasNotification"] boolValue], "do not replay while capturing");
-    NSUInteger banner = [controller showNotificationWithBundle:@"ik.screenrecord" appName:@"Recording" title:@"Stop" message:@"" avatar:appIcon];
-    [controller setValue:@NO forKey:@"screenRecording"]; [controller expireNotification:banner];
-    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"] &&
-          [island valueForKeyPath:@"iconView.image"] == portrait, "restore the real sender and message after an internal banner");
-    controller.suspended = YES; [controller refresh];
-    controller.suspended = NO; [controller refresh];
-    check([controller isCurrentNotificationToken:actual], "resume the replay after a transient suspension");
-    [controller setPreviewScreenLocked:YES]; [controller setNotificationPreviewForDuration:8];
-    [controller setPreviewScreenLocked:NO];
-    check(![controller isCurrentNotificationToken:actual], "locking revokes the lease, including renewals while locked");
-    [controller setNotificationPreviewForDuration:8];
-    [controller removeNotificationForBundle:@"other.chat" bulletinID:@"second" fromSingleFeed:NO];
-    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"first" fromSingleFeed:NO];
-    check([controller isCurrentNotificationToken:actual], "unrelated app or bulletin removals preserve the message");
-    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"second" fromSingleFeed:NO];
-    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"second" fromSingleFeed:NO];
-    [controller setNotificationPreviewForDuration:8];
-    check(![controller updateNotificationImage:appIcon isSender:NO token:actual] &&
-          [[controller valueForKey:@"shownState"] integerValue] == originalState, "withdrawal survives renewal and rejects late images");
-    NSUInteger expiring = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Expires" message:@"Body" avatar:portrait
-                                                  avatarIsSender:YES awaitingPortrait:NO bulletinID:@"expires"];
-    [controller expireNotification:expiring];
-    [controller setValue:@(NSDate.date.timeIntervalSince1970 - 301) forKeyPath:@"recentNotification.receivedAt"];
-    [controller setNotificationPreviewForDuration:8];
-    check(![controller isCurrentNotificationToken:expiring] && ![controller valueForKey:@"recentNotification"],
-          "renewal checks elapsed wall time even when the retention timer did not run");
-    NSUInteger held = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Held" message:@"Body" avatar:portrait
-                                               avatarIsSender:YES awaitingPortrait:NO bulletinID:@"held"];
-    [controller longPressed:[IKHeldPress new]];
-    check(![controller isCurrentNotificationToken:held] && ![controller valueForKey:@"recentNotification"],
-          "a long press dismisses a live delivery and its replay");
-    NSUInteger feed = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Feed" message:@"Body" avatar:portrait
-                                               avatarIsSender:YES awaitingPortrait:NO bulletinID:@"feed"];
-    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"feed" fromSingleFeed:YES];
-    check([controller isCurrentNotificationToken:feed], "a single feed removal preserves the active delivery");
-    [controller expireNotification:feed];
-    check(![controller isCurrentNotificationToken:feed], "a removed feed is ineligible for replay");
-    NSUInteger tapped = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Tap" message:@"Body" avatar:portrait
-                                                 avatarIsSender:YES awaitingPortrait:NO bulletinID:@"tap"];
-    [controller tapped:nil];
-    check(![controller isCurrentNotificationToken:tapped] && ![controller valueForKey:@"recentNotification"],
-          "a tap during editing reaches the normal delivery handler");
-    NSUInteger timed = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Timer" message:@"Body" avatar:portrait
-                                                avatarIsSender:YES awaitingPortrait:NO bulletinID:@"timer"];
-    [controller expireNotification:timed];
-    [[controller valueForKey:@"historyExpiry"] fire];
-    check(![controller isCurrentNotificationToken:timed] && [[controller valueForKey:@"shownState"] integerValue] == originalState,
-          "the retention deadline withdraws a replay without waiting for a renewal");
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"other" fromSingleFeed:NO];
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"live" fromSingleFeed:YES];
+    check([controller isCurrentNotificationToken:live], "leaving editor or a feed leaves the live delivery intact");
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"live" fromSingleFeed:NO];
+    check(![controller isCurrentNotificationToken:live] && [[controller valueForKey:@"shownState"] integerValue] == originalState,
+          "withdraw the matching live delivery");
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

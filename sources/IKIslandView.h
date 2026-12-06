@@ -116,6 +116,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // 只停胶囊外形（和跟着它的进度环）的形变动画，透明度渐变照常走完
 - (void)stopShellAnimations;
 // Retarget the live glass shell, retaining its current deformation and velocity.
+- (void)prepareForGlassStyleChange;
 - (void)morphGlassToFrame:(CGRect)frame NS_SWIFT_NAME(morphGlass(to:));
 - (void)cancelGlassMorph;
 - (void)beginFollowingShell;
