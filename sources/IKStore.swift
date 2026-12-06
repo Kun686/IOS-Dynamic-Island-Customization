@@ -1,5 +1,39 @@
 import SwiftUI
 
+@MainActor
+final class HUDRunStatus: ObservableObject {
+    @Published private(set) var state: IKHUDRunState?
+    @Published private(set) var switching = false
+    private var revision = 0
+    private let read: @Sendable () -> IKHUDRunState
+    private let setEnabled: @Sendable (Bool) -> Void
+
+    init(read: @escaping @Sendable () -> IKHUDRunState, setEnabled: @escaping @Sendable (Bool) -> Void) {
+        self.read = read
+        self.setEnabled = setEnabled
+    }
+
+    func refresh(for phase: ScenePhase = .active) async {
+        // The UIKit window can already be visible before didBecomeActive.
+        guard phase != .background, !switching else { return }
+        revision += 1
+        let requested = revision
+        let result = await Task.detached(priority: .userInitiated, operation: read).value
+        if !Task.isCancelled && revision == requested { state = result }
+    }
+
+    func setRunning(_ on: Bool) async {
+        guard !switching else { return }
+        switching = true
+        revision += 1
+        let action = setEnabled
+        await Task.detached(priority: .userInitiated) { action(on) }.value
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        switching = false
+        await refresh()
+    }
+}
+
 enum CapsuleStyle: String, CaseIterable {
     case lyric, hang, compact, notification
     var title: String {

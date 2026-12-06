@@ -10,6 +10,12 @@
 NS_ASSUME_NONNULL_BEGIN
 
 OBJC_EXTERN BOOL IsHUDEnabled(void);
+typedef NS_ENUM(NSInteger, IKHUDRunState) {
+    IKHUDRunStateUnavailable,
+    IKHUDRunStateStopped,
+    IKHUDRunStateRunning,
+};
+OBJC_EXTERN IKHUDRunState IKReadHUDRunState(void);
 OBJC_EXTERN void SetHUDEnabled(BOOL isEnabled);
 
 #if DEBUG

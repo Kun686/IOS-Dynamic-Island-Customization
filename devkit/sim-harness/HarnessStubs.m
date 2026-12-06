@@ -64,6 +64,9 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 @end
 
 BOOL IsHUDEnabled(void) { return YES; }
+#ifndef IK_OLD
+IKHUDRunState IKReadHUDRunState(void) { return IKHUDRunStateRunning; }
+#endif
 void SetHUDEnabled(BOOL isEnabled) {}
 // 模拟器里设置页和“悬浮进程”是同一个用户，数据目录本来就可写
 BOOL IKRepairDataDirectory(void) { return YES; }

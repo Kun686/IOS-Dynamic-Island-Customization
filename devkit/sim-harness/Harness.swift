@@ -50,7 +50,8 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             case "notify": root = AnyView(NavigationStack { NotifyView() })
             default: root = AnyView(NavigationStack { HomeView() })
             }
-            w.rootViewController = UIHostingController(rootView: root.environmentObject(store)
+            let hosted = root.modifier(IKSettingsLifecycle())
+            w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(.dark))
             w.makeKeyAndVisible()
             if scenario.hasSuffix("-bottom") {

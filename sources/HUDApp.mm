@@ -12,12 +12,25 @@
 
 #import "IOKit+SPI.h"
 #import "HUDHelper.h"
+#import "IKHUDRunState.h"
 #import "TSEventFetcher.h"
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"
 #import "UIApplication+Private.h"
 
 #define PID_PATH "/var/mobile/Library/Caches/ch.xxtou.hudapp.pid"
+
+static NSString *HUDPIDPath(void) {
+#if TARGET_OS_SIMULATOR
+    return [[[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject path] stringByAppendingPathComponent:@"ch.xxtou.hudapp.pid"];
+#else
+    return JBROOT_PATH_NSSTRING(@"" PID_PATH);
+#endif
+}
+
+IKHUDRunState IKReadHUDRunState(void) {
+    return IKHUDRunStateAtPath(HUDPIDPath().fileSystemRepresentation);
+}
 
 static __used
 NSString *mDeviceModel(void) {
@@ -109,12 +122,7 @@ int main(int argc, char *argv[])
             return UIApplicationMain(argc, argv, @"MainApplication", @"MainApplicationDelegate");
         }
 
-        NSString *pidPath;
-#if !TARGET_OS_SIMULATOR
-        pidPath = JBROOT_PATH_NSSTRING(@"" PID_PATH);
-#else
-        pidPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject path] stringByAppendingPathComponent:@"ch.xxtou.hudapp.pid"];
-#endif
+        NSString *pidPath = HUDPIDPath();
 
         if (strcmp(argv[1], "-hud") == 0)
         {
@@ -184,17 +192,7 @@ int main(int argc, char *argv[])
         }
         else if (strcmp(argv[1], "-check") == 0)
         {
-            NSString *pidString = [NSString stringWithContentsOfFile:pidPath
-                                                            encoding:NSUTF8StringEncoding
-                                                               error:nil];
-
-            if (pidString)
-            {
-                pid_t pid = (pid_t)[pidString intValue];
-                int killed = kill(pid, 0);
-                return (killed == 0 ? EXIT_FAILURE : EXIT_SUCCESS);
-            }
-            else return EXIT_SUCCESS;  // No PID file, so HUD is not running
+            return IKHUDRunStateAtPath(pidPath.fileSystemRepresentation) == IKHUDRunStateRunning ? EXIT_FAILURE : EXIT_SUCCESS;
         }
         else if (strcmp(argv[1], "-ik-data") == 0)
         {

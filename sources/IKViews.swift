@@ -18,11 +18,34 @@ public final class IKSettingsFactory: NSObject {
 @available(iOS 16.0, *)
 struct IKSettingsRoot: View {
     @StateObject private var store = Store()
-    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         NavigationStack { HomeView() }
+            .modifier(IKSettingsLifecycle())
             .environmentObject(store)
             .tint(Color(hex: store.s.accent))
+    }
+}
+
+// MainApplicationDelegate owns a UIWindow directly, including on iOS 16.
+@available(iOS 16.0, *)
+struct IKSettingsLifecycle: ViewModifier {
+    @EnvironmentObject private var store: Store
+    @StateObject private var hud = HUDRunStatus(read: { IKReadHUDRunState() }, setEnabled: { SetHUDEnabled($0) })
+    @State private var scenePhase = ScenePhase.inactive
+
+    func body(content: Content) -> some View {
+        content.environmentObject(hud)
+            .environment(\.scenePhase, scenePhase)
+            .onAppear {
+                switch UIApplication.shared.applicationState {
+                case .active: scenePhase = .active
+                case .background: scenePhase = .background
+                default: scenePhase = .inactive
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in scenePhase = .active }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in scenePhase = .inactive }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in scenePhase = .background }
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
                 if phase == .background { store.cachedNotificationApps = nil }
@@ -49,20 +72,18 @@ extension Store {
 @available(iOS 16.0, *)
 struct HomeView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject private var hud: HUDRunStatus
     @Environment(\.scenePhase) private var scenePhase
     @State private var mode: PreviewMode = .music
-    @State private var running: Bool?
-    @State private var busy = false
 
-    // 启动或停止悬浮进程。启动需要一点时间，稍后再确认状态
-    private func setRunning(_ on: Bool) {
-        busy = true
-        SetHUDEnabled(on)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            Task {
-                running = await Task.detached { IsHUDEnabled() }.value
-                busy = false
-            }
+    private var runningDescription: String {
+        if store.saveFailed { return "保存失败：没有写入配置文件的权限。" }
+        if hud.switching { return "正在切换…" }
+        guard let state = hud.state else { return "正在读取运行状态…" }
+        switch state {
+        case .stopped: return "未启动。打开后岛才会出现。"
+        case .running: return "运行中，更改即时生效。"
+        default: return "无法确认灵动岛的运行状态。"
         }
     }
 
@@ -101,17 +122,19 @@ struct HomeView: View {
 
             Section {
                 // 开关这一行只放一行字：两行文字时图标按第一行对齐，和下面各行的图标对不齐（用户 #204）。状态写到这一组下面
-                Toggle(isOn: Binding(get: { running == true }, set: { setRunning($0) })) {
+                Toggle(isOn: Binding(get: { hud.state == .running }, set: { on in Task { await hud.setRunning(on) } })) {
                     Label {
                         Text("运行")
                     } icon: {
-                        IKSettingsIcon(systemName: "power", color: running == true ? .green : .gray)
+                        IKSettingsIcon(systemName: "power", color: hud.state == .running ? .green : .gray)
                     }
                 }
-                .disabled(busy || running == nil)
+                .disabled(hud.switching || hud.state == nil || hud.state == .unavailable)
+                if hud.state == .unavailable {
+                    Button("重新读取运行状态") { Task { await hud.refresh() } }
+                }
             } footer: {
-                Text(store.saveFailed ? "保存失败：没有写入配置文件的权限。"
-                     : busy ? "正在切换…" : running == nil ? "正在读取运行状态…" : running == true ? "运行中，更改即时生效。" : "未启动。打开后岛才会出现。")
+                Text(runningDescription)
                     .foregroundColor(store.saveFailed ? .red : nil)
             }
 
@@ -138,9 +161,7 @@ struct HomeView: View {
             store.s.notifDefaultsApplied = true
         }
         .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            let enabled = await Task.detached { IsHUDEnabled() }.value
-            if !Task.isCancelled && !busy { running = enabled }
+            await hud.refresh(for: scenePhase)
         }
     }
 }
@@ -1171,10 +1192,9 @@ private struct CapsuleLayoutSection: View {
 @available(iOS 16.0, *)
 private struct CapsuleLayoutEditor: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject private var hud: HUDRunStatus
     let style: CapsuleStyle
     @Environment(\.scenePhase) private var scenePhase
-    @State private var hudRunning: Bool?
-    @State private var startingHUD = false
     @State private var previewWriteFailed = false
     private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
@@ -1207,17 +1227,14 @@ private struct CapsuleLayoutEditor: View {
             if style == .notification {
                 Section {
                     if previewWriteFailed { Text("预览请求写入失败。") }
-                    else if hudRunning == nil { Text("正在读取灵动岛运行状态…") }
-                    else if hudRunning == false {
-                        Button(startingHUD ? "正在启动…" : "启动灵动岛并显示测试消息") {
-                            startingHUD = true
-                            Task {
-                                await Task.detached { SetHUDEnabled(true) }.value
-                                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                                hudRunning = await Task.detached { IsHUDEnabled() }.value
-                                startingHUD = false
-                            }
-                        }.disabled(startingHUD)
+                    else if hud.state == nil { Text("正在读取灵动岛运行状态…") }
+                    else if hud.state == .unavailable {
+                        Button("无法确认运行状态，重新读取") { Task { await hud.refresh() } }
+                    }
+                    else if hud.state == .stopped {
+                        Button(hud.switching ? "正在启动…" : "启动灵动岛并显示测试消息") {
+                            Task { await hud.setRunning(true) }
+                        }.disabled(hud.switching)
                     }
                     else { Text("屏幕顶部的测试消息显示调整后的实际位置与大小。") }
                 }
@@ -1241,9 +1258,7 @@ private struct CapsuleLayoutEditor: View {
         .task(id: scenePhase) {
             guard style == .notification else { return }
             postPreview(scenePhase == .active)
-            guard scenePhase == .active else { return }
-            let enabled = await Task.detached { IsHUDEnabled() }.value
-            if !Task.isCancelled { hudRunning = enabled }
+            await hud.refresh(for: scenePhase)
         }
         .onReceive(renewPreview) { _ in
             if scenePhase == .active { postPreview(true) }
@@ -1639,11 +1654,10 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "水滴圆头高光逐帧跟随胶囊，高厚度区间可继续调节光影",
-        "切换歌词排版时原文字与新文字随胶囊交替淡出淡入",
-        "拖动滑杆期间后台写入设置，返回应用通知列表复用图标",
+        "修复冷启动停在「正在读取运行状态」，首页与通知预览会在显示时读取状态，回到前台后刷新。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.40", "圆头高光与歌词跟随胶囊形变，滑杆拖动期间后台保存设置"),
         ("0.7.39", "通知编辑直接显示测试消息，改善玻璃光影与歌词切换"),
         ("0.7.38", "校准宽胶囊上下沿的折射，增加玻璃参数复位"),
         ("0.7.37", "五项玻璃参数可调，通知位置编辑支持真实来信"),

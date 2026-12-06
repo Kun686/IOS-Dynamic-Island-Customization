@@ -44,7 +44,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.40.tipa`，包标识 `com.YiChen.LDDMH`。本次交付主包。QQ 音乐注入后闪退时，可在原安装工具中还原播放器，使用系统进度与手动绑定的歌词。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
+主包为 `packages/灵动岛美化_0.7.41.tipa`，包标识 `com.YiChen.LDDMH`。0.7.41 修复设置首页冷启动一直显示「正在读取运行状态」。首页与通知预览在显示时读取悬浮窗状态，回到前台后刷新。[启动状态验收](devkit/验收-0.7.41.md) QQ 音乐注入后闪退时，可在原安装工具中还原播放器，使用系统进度与手动绑定的歌词。构建机缺少可用模拟器服务时，可用 `IK_PNG_ICONS=1 sh build.sh` 生成 iPhone 和 iPad 所需的 PNG 图标。
 
 把 `packages/` 里生成的 `.tipa` 传到手机，用巨魔安装。
 0.6.7 起包标识改成了 `com.YiChen.LDDMH`，巨魔会把它当成一个新 App 安装，**不会覆盖** 旧的“灵动岛”（`ch.xxtou.hudapp`）。装新版之前，请先在旧版首页关掉运行开关，再在巨魔里卸载旧版；两个都开着会出现两个岛，而且会抢同一个进程记录文件。设置（`com.islandkit.prefs.plist`）和数据目录不变，会沿用。
