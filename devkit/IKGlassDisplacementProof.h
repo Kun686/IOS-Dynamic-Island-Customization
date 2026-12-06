@@ -40,6 +40,10 @@ static void verifyStripeRefraction(IKGlassSurface *glass, BOOL save) {
     }
     check(center && top > 0 && left > 0 && changed > 8,
           "flat centre and inward-facing displacement on the straight and rounded rim");
+    if (save) {
+        check(top >= 1.7 && top <= 2.35 && fabs(top - left) < 0.1,
+              "the default 240 by 60 reference produces about two points of displacement on both axes");
+    }
     // Sample the installed map independently of its generating formula.
     size_t midX = w / 2, limit = MIN(h / 2, (size_t)ceil(band * h / rect.size.height));
     int previous = pixels[midX * 4 + 1];

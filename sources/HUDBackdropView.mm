@@ -18,10 +18,14 @@
 // Trace a ray through a rounded bevel. The edge has the largest surface
 // normal angle; it becomes flat at the inner boundary. Distances are in pt.
 static CGFloat IKBevelSlope(IKGlassOptics optics) {
-    // Spherical-cap contact angle from its sagitta. Retain the calibrated
-    // 65-degree contact angle at the default thickness.
-    CGFloat sag = tan(32.5 * M_PI / 180) * optics.thickness / IKDefaultGlassOptics().thickness;
-    return sin(MIN(82 * M_PI / 180, 2 * atan(sag)));
+    // Smoothly cover the full thickness range, keeping the calibrated 65°
+    // contact angle at the default and reaching 82° at maximum thickness.
+    CGFloat maxThickness = IKMaximumGlassOptics().thickness;
+    CGFloat pivot = IKDefaultGlassOptics().thickness / maxThickness;
+    CGFloat shape = pivot * (82.0 - 65.0) / (65.0 * (1 - pivot));
+    CGFloat t = optics.thickness / maxThickness;
+    CGFloat angle = 82 * t / (shape + (1 - shape) * t);
+    return sin(angle * M_PI / 180);
 }
 
 static CGFloat IKRayOffset(CGFloat depth, CGFloat band, IKGlassOptics optics) {
@@ -60,8 +64,9 @@ static CGImageRef IKCreateBevelMask(CGFloat radius, CGFloat band, IKGlassOptics 
             CGFloat fresnel = f0 + (1 - f0) * pow(1 - cosTheta, 5);
             CGFloat specular = pow(MAX(0, -0.36 * nx - 0.48 * ny + 0.8 * cosTheta), 12);
             CGFloat opposite = MAX(0, 0.6 * nx + 0.8 * ny);
-            weight *= MIN(1, (8 * fresnel * (0.3 + 2 * specular) +
-                              0.8 * (optics.refractiveIndex - 1) * opposite) * MIN(1, optics.thickness));
+            CGFloat intensity = (8 * fresnel * (0.3 + 2 * specular) +
+                                 0.8 * (optics.refractiveIndex - 1) * opposite) * MIN(1, optics.thickness);
+            weight *= intensity / (1 + intensity);
             if (optics.refractiveIndex == 1) weight = 0;
         }
         bytes[y * stride + x] = (uint8_t)lround(255 * weight);
@@ -624,6 +629,39 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     [self setNeedsLayout];
 }
 
+- (void)updateBevelLightForSize:(CGSize)size cornerRadius:(CGFloat)radius {
+    CGFloat half = MAX(0, MIN(size.width, size.height) / 2);
+    CGFloat band = MIN(self.refractionWidth, half);
+    if (!(_lens || _resample) || band <= 0) {
+        if (_edge.layer.contents) {
+            _edge.layer.contents = nil;
+            _lightWidth = 0;
+            _edge.layer.borderWidth = 0.75;
+        }
+        return;
+    }
+    // Use the same half-point lattice at rest and in flight. This bounds the
+    // geometric error to 0.25 pt and avoids a different mask on the last tick.
+    radius = round(2 * MAX(0, MIN(half, radius))) / 2;
+    band = MAX(0.5, round(2 * band) / 2);
+    if (_lightRadius == radius && _lightWidth == band) return;
+    CGImageRef mask = IKCreateBevelMask(radius, band, self.optics, YES);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (mask) {
+        CGFloat side = CGImageGetWidth(mask);
+        _edge.layer.contentsCenter = CGRectMake((side - 1) / (2 * side), (side - 1) / (2 * side), 1 / side, 1 / side);
+        _lightRadius = radius;
+        _lightWidth = band;
+    } else {
+        _lightWidth = 0;
+    }
+    _edge.layer.contents = (__bridge id)mask;
+    _edge.layer.borderWidth = mask ? 0 : 0.75;
+    [CATransaction commit];
+    if (mask) CGImageRelease(mask);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect rect = self.bounds;
@@ -681,22 +719,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     if (shortSide > 0) [self layoutResample:rect radius:radius footprint:band];
     [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
     BOOL bevelLight = (_lens || _resample) && band > 0;
-    if (bevelLight && (_lightWidth == 0 || !self.geometryTransition) &&
-        (_lightWidth != band || _lightRadius != radius)) {
-        CGImageRef mask = IKCreateBevelMask(radius, band, self.optics, YES);
-        if (mask) {
-            CGFloat side = CGImageGetWidth(mask);
-            _edge.layer.contentsCenter = CGRectMake((side - 1) / (2 * side), (side - 1) / (2 * side), 1 / side, 1 / side);
-            _edge.layer.contents = (__bridge id)mask;
-            CGImageRelease(mask);
-            _lightWidth = band;
-            _lightRadius = radius;
-        }
-    } else if (!bevelLight && _edge.layer.contents) {
-        _edge.layer.contents = nil;
-        _lightWidth = 0;
-    }
-    _edge.layer.borderWidth = _edge.layer.contents ? 0 : 0.75;
+    CALayer *shown = self.geometryTransition && self.layer.animationKeys.count ? self.layer.presentationLayer : nil;
+    [self updateBevelLightForSize:shown ? shown.bounds.size : rect.size cornerRadius:shown ? shown.cornerRadius : radius];
     CAGradientLayer *light = (CAGradientLayer *)_highlight.layer;
     light.startPoint = CGPointMake(0.18 + 0.12 * self.surfaceStrain, 0);
     light.endPoint = CGPointMake(1 - light.startPoint.x, 1);

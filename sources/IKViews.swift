@@ -25,6 +25,7 @@ struct IKSettingsRoot: View {
             .tint(Color(hex: store.s.accent))
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
+                if phase == .background { store.cachedNotificationApps = nil }
                 if phase == .active { store.reloadHUDKeys() } else { store.setSliderEditing(false) }
             }
     }
@@ -326,6 +327,8 @@ struct IKPhotoPicker: UIViewControllerRepresentable {
 
 @available(iOS 16.0, *)
 struct NotifyView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var searching: Bool
     @EnvironmentObject var store: Store
     @State private var apps: [AppInfo] = []
     @State private var query = ""
@@ -413,11 +416,17 @@ struct NotifyView: View {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("搜索应用", text: $query)
+                        .focused($searching)
+                        .onSubmit { searching = false }
                         .autocorrectionDisabled()
                         .submitLabel(.search)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.borderless).accessibilityLabel("清除搜索")
+                    }
+                    if searching {
+                        Button("取消") { query = ""; searching = false }
+                            .buttonStyle(.borderless)
                     }
                 }
                 if loading {
@@ -445,13 +454,17 @@ struct NotifyView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("应用通知")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            let cached = store.cachedNotificationApps
             let result = await Task.detached(priority: .utility) {
-                (AppList.load(), Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() }))
+                (cached ?? AppList.load(), Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() }))
             }.value
             guard !Task.isCancelled else { return }
+            if !result.0.isEmpty { store.cachedNotificationApps = result.0 }
             apps = result.0
             customized = result.1
             loading = false
@@ -1194,6 +1207,7 @@ private struct CapsuleLayoutEditor: View {
             if style == .notification {
                 Section {
                     if previewWriteFailed { Text("预览请求写入失败。") }
+                    else if hudRunning == nil { Text("正在读取灵动岛运行状态…") }
                     else if hudRunning == false {
                         Button(startingHUD ? "正在启动…" : "启动灵动岛并显示测试消息") {
                             startingHUD = true
@@ -1625,11 +1639,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "调整通知位置时，顶部直接显示测试消息",
-        "玻璃反光随曲面与折射率变化，歌词、封面与胶囊同步变形",
-        "优化设置页滚动与进入应用通知时的导航布局",
+        "水滴圆头高光逐帧跟随胶囊，高厚度区间可继续调节光影",
+        "切换歌词排版时原文字与新文字随胶囊交替淡出淡入",
+        "拖动滑杆期间后台写入设置，返回应用通知列表复用图标",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.39", "通知编辑直接显示测试消息，改善玻璃光影与歌词切换"),
         ("0.7.38", "校准宽胶囊上下沿的折射，增加玻璃参数复位"),
         ("0.7.37", "五项玻璃参数可调，通知位置编辑支持真实来信"),
         ("0.7.36", "玻璃兼容材质单层取样，微信支持企业微信联系人图片"),

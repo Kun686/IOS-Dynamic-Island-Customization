@@ -147,7 +147,7 @@ static CGFloat topDisplacement(IKGlassSurface *glass) {
     CGImageRef map = (__bridge CGImageRef)installedMap(glass);
     if (!map) return rimOffset([glass valueForKey:@"resample"], CGPointMake(0, -glass.bounds.size.height / 2)).y;
     NSData *rgba = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(map)));
-    return (((const uint8_t *)rgba.bytes)[4 * (CGImageGetWidth(map) / 2) + 1] - 128) * glass.refractionWidth / 127;
+    return (((const uint8_t *)rgba.bytes)[4 * (CGImageGetWidth(map) / 2) + 1] - 128) * MIN(glass.refractionWidth, MIN(glass.bounds.size.width, glass.bounds.size.height) / 2) / 127;
 }
 
 static void verifyOpticalResponse(IKGlassSurface *glass) {
@@ -169,7 +169,7 @@ static void verifyOpticalResponse(IKGlassSurface *glass) {
 static NSData *lightPixels(IKGlassSurface *surface, size_t *stride, size_t *side) {
     CALayer *edge = [[surface valueForKey:@"edge"] layer];
     CGImageRef image = (__bridge CGImageRef)edge.contents;
-    check(image && edge.borderWidth == 0, "a sampled material has one curved light mask");
+    if (!image || edge.borderWidth != 0) return nil;
     *stride = CGImageGetBytesPerRow(image);
     *side = CGImageGetWidth(image);
     return CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image)));
@@ -181,6 +181,7 @@ static void verifyBevelLight(IKGlassSurface *glass) {
     [glass layoutIfNeeded];
     size_t stride, side;
     NSData *original = lightPixels(glass, &stride, &side);
+    check(original.length > 0, "a sampled material has one curved light mask");
     const uint8_t *bytes = original.bytes;
     size_t mid = side / 2;
     check(bytes[mid + mid * stride] == 0 && bytes[mid] != bytes[mid + (side - 1) * stride] && bytes[mid + stride] > 0,
@@ -195,12 +196,64 @@ static void verifyBevelLight(IKGlassSurface *glass) {
     check(![thick isEqual:original] && [lightPixels(glass, &stride, &side) isEqual:original] &&
           fabs(topDisplacement(glass) - thickOffset) > 0.1,
           "thickness changes curvature and reflected light independently of the displacement gain");
+    NSData *previousMask = thick;
+    for (NSNumber *thickness in @[@16, @20, @24]) {
+        v = base; v.thickness = thickness.doubleValue;
+        glass.optics = v; [glass layoutIfNeeded];
+        NSData *currentMask = lightPixels(glass, &stride, &side);
+        const uint8_t *values = currentMask.bytes;
+        check(currentMask && ![currentMask isEqual:previousMask] && values[mid] < 255 && values[mid] != values[mid + (side - 1) * stride],
+              "upper-range thickness changes the directional light without clipping both edges to white");
+        previousMask = currentMask;
+    }
     v = base; v.refractiveIndex = 1;
     glass.optics = v; [glass layoutIfNeeded];
     NSData *neutral = lightPixels(glass, &stride, &side);
     const uint8_t *flat = neutral.bytes;
-    check(!flat[mid] && !flat[mid + stride] && !flat[mid + (side - 1) * stride], "index one extinguishes the interface highlight");
+    check(flat && !flat[mid] && !flat[mid + stride] && !flat[mid + (side - 1) * stride], "index one extinguishes the interface highlight");
     glass.optics = base; [glass layoutIfNeeded];
+}
+
+static void verifyMovingLight(IKGlassSurface *glass) {
+    CGRect originalBounds = glass.bounds;
+    CGFloat originalLimit = glass.cornerLimit;
+    IKGlassOptics optics = IKDefaultGlassOptics();
+    optics.edgeWidth = 20;
+    optics.thickness = 16;
+    glass.optics = optics;
+    glass.cornerLimit = 36;
+    glass.bounds = CGRectMake(0, 0, 84, 34);
+    [glass layoutIfNeeded];
+    IKGlassSurface *reference = [[[glass class] alloc] initWithFrame:glass.bounds];
+    [reference updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
+    reference.cornerLimit = 36;
+    reference.optics = optics;
+    glass.geometryTransition = YES;
+    BOOL matches = YES;
+    CFTimeInterval movingTime = 0;
+    for (NSInteger i = 0; i < 97; i++) {
+        CGFloat fraction = (i <= 48 ? i : 96 - i) / 48.0;
+        CGRect frame = CGRectMake(0, 0, 84 + fraction * 276, 34 + fraction * 61);
+        glass.bounds = reference.bounds = frame;
+        CFTimeInterval started = CACurrentMediaTime();
+        [glass layoutIfNeeded];
+        movingTime += CACurrentMediaTime() - started;
+        [reference layoutIfNeeded];
+        size_t stride, side;
+        NSData *moving = lightPixels(glass, &stride, &side);
+        NSData *settled = lightPixels(reference, &stride, &side);
+        if (![moving isEqual:settled]) { matches = NO; break; }
+    }
+    check(matches, "in-flight corner lighting matches settled pixels throughout expansion and contraction");
+    printf("Moving light (%s): 97 pixel comparisons, %.2f ms total host layout time\n",
+           glass.materialStatus.UTF8String, movingTime * 1000);
+    id last = [[glass valueForKey:@"edge"] layer].contents;
+    glass.geometryTransition = NO; [glass layoutIfNeeded];
+    check(last == [[glass valueForKey:@"edge"] layer].contents, "settling does not replace the last light mask");
+    glass.cornerLimit = originalLimit;
+    glass.bounds = originalBounds;
+    glass.optics = IKDefaultGlassOptics();
+    [glass layoutIfNeeded];
 }
 
 static void verifyContinuousBackdrop(void) {
@@ -252,6 +305,7 @@ static void verifyContinuousBackdrop(void) {
     verifyCalibratedEdges(surface, CGSizeMake(120, 37));
     verifyOpticalResponse(surface);
     verifyBevelLight(surface);
+    verifyMovingLight(surface);
     surface.bounds = CGRectMake(0, 0, 240, 60);
     CGFloat previousWidthScale = 1;
     for (NSNumber *width in @[@2, @10]) {
@@ -515,6 +569,36 @@ static void verifyDroplet(void) {
     [contentDrop advanceGlassMorphToTime:start + 0.13];
     check(row.alpha == 1 && ![[row valueForKey:@"followsStyleMorph"] boolValue] && CGRectEqualToRect(contentDrop.frame, hang),
           "settling releases the rows immediately for regular lyric animations");
+    contentDrop.reduced = NO;
+    contentDrop.frame = lyric; contentDrop.state = IKStateLyric;
+    contentDrop.lyricLines = 2;
+    [contentDrop setLyric:@"Sung line" title:@"Track" lineDuration:3 elapsed:1 playing:YES];
+    [contentDrop layoutIfNeeded];
+    [contentDrop prepareForGlassStyleChange];
+    UIView *outgoing = [contentDrop valueForKey:@"outgoingClip"];
+    contentDrop.lyricLines = 1;
+    contentDrop.state = IKStateLyricHang;
+    [contentDrop setLyric:@"Sung line" title:@"Track" lineDuration:3 elapsed:1 playing:YES];
+    [contentDrop morphGlassToFrame:hang];
+    check(outgoing.superview && outgoing.alpha == 1 && row.alpha == 0, "the source text owns the first frame during row remapping");
+    CGImageRef glyphs = ((UIImageView *)[contentDrop valueForKey:@"outgoingText"]).image.CGImage;
+    size_t width = CGImageGetWidth(glyphs), height = CGImageGetHeight(glyphs);
+    NSMutableData *alpha = [NSMutableData dataWithLength:width * height];
+    CGContextRef bitmap = CGBitmapContextCreate(alpha.mutableBytes, width, height, 8, width, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, width, height), glyphs);
+    CGContextRelease(bitmap);
+    NSUInteger ink = 0;
+    for (NSUInteger i = 0; i < alpha.length; i++) ink += ((const uint8_t *)alpha.bytes)[i] != 0;
+    check(ink > 10 && ink < alpha.length / 2, "the outgoing plane captures visible glyphs on a transparent background");
+    start = [[contentDrop valueForKey:@"dropLastTime"] doubleValue];
+    [contentDrop advanceGlassMorphToTime:start + 0.06];
+    check(row.alpha > 0 && row.alpha < 1 && near(outgoing.alpha + row.alpha, 1, 0.001),
+          "old and new text share the intermediate geometric progress");
+    [contentDrop prepareForGlassStyleChange];
+    check(!outgoing.superview && [contentDrop valueForKey:@"outgoingClip"], "rapid retarget flattens the visible blend once");
+    contentDrop.reduced = YES;
+    [contentDrop morphGlassToFrame:compact];
+    check(row.alpha == 1 && ![contentDrop valueForKey:@"outgoingClip"], "release the outgoing pixels when motion is interrupted");
     CGFloat widths[3];
     NSUInteger run = 0;
     for (NSNumber *rate in @[@30, @60, @120]) {
@@ -1564,6 +1648,7 @@ int main(void) { @autoreleasepool {
           "channel separation uses the edge displacement map with a neutral centre");
     legacy.optics = IKDefaultGlassOptics();
     [legacy layoutIfNeeded];
+    verifyMovingLight(legacy);
     verifyOpticalResponse(legacy);
     verifyBevelLight(legacy);
     verifyStripeRefraction(legacy, YES);

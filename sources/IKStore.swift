@@ -249,24 +249,33 @@ final class Store: ObservableObject {
     // 悬浮进程自己改了配置（点按岛切换播放样式后写回“默认播放样式”）时发这个通知
     static let hudDarwinName = "com.islandkit.prefs/hud-changed"
 
+    private let preferencesPath: String
+    private let writer = DispatchQueue(label: "com.islandkit.settings-write", qos: .userInitiated)
+    private var editingSlider = false
+    private var sliderDirty = false
+    private var sliderWriting = false
+    private var pendingSave: DispatchWorkItem?
+    private var writeVersion: UInt = 0
+    var cachedNotificationApps: [AppInfo]?
+
     @Published var s = Settings() {
         didSet {
-            guard editingSlider else { save(); return }
-            guard pendingSave == nil else { return }
-            let write = DispatchWorkItem { [weak self] in
-                self?.pendingSave = nil
-                self?.save()
+            let styleChanged = oldValue.defaultMusicView != s.defaultMusicView
+            if editingSlider && !styleChanged {
+                sliderDirty = true
+                scheduleSliderSave()
+            } else {
+                save(writeStyle: styleChanged)
             }
-            pendingSave = write
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: write)
         }
     }
     @Published var saveFailed = false
     // 启动时配置文件里的通知应用列表是不是空的（文件不存在也算空）。在 init 里第一次写文件之前记下来
     let notifAppsEmptyAtLaunch: Bool
 
-    init() {
-        let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any]
+    init(preferencesPath: String = Store.path) {
+        self.preferencesPath = preferencesPath
+        let d = NSDictionary(contentsOfFile: preferencesPath) as? [String: Any]
         notifAppsEmptyAtLaunch = ((d?["notifApps"] as? [String]) ?? []).isEmpty
         if let d = d {
             s = Settings(dict: d)
@@ -276,7 +285,7 @@ final class Store: ObservableObject {
             s.calibrateUntil = 0
             save()
         }
-        // Store 和 App 同寿命，不需要注销
+        guard preferencesPath == Store.path else { return }
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
             { _, observer, _, _, _ in
@@ -287,10 +296,16 @@ final class Store: ObservableObject {
             Store.hudDarwinName as CFString, nil, .deliverImmediately)
     }
 
+    deinit {
+        if preferencesPath == Store.path {
+            CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        }
+    }
+
     // 把悬浮进程会改的键从配置文件读回来（现在只有“默认播放样式”：在岛上点按 / 长按切换后，设置里的选中项跟着变）。
     // 只读这几个键，不整份覆盖：其余的值以设置界面里正在编辑的为准。App 回到前台时也调一次，后台期间的通知可能收不到
     func reloadHUDKeys() {
-        guard let d = NSDictionary(contentsOfFile: Store.path) as? [String: Any] else { return }
+        guard let d = NSDictionary(contentsOfFile: preferencesPath) as? [String: Any] else { return }
         if let style = d["defaultMusicView"] as? Int, (0...2).contains(style), style != s.defaultMusicView {
             s.defaultMusicView = style
         }
@@ -310,29 +325,61 @@ final class Store: ObservableObject {
         s.calibrateUntil = on ? Date().timeIntervalSince1970 + 90 : 0
     }
 
-    private var editingSlider = false
-    private var pendingSave: DispatchWorkItem?
+    private func scheduleSliderSave() {
+        guard sliderDirty, !sliderWriting, pendingSave == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pendingSave = nil
+            self.sliderDirty = false
+            self.sliderWriting = true
+            self.writeVersion &+= 1
+            let version = self.writeVersion, snapshot = self.s
+            self.writer.async {
+                let ok = self.persist(snapshot, writeStyle: false)
+                DispatchQueue.main.async {
+                    self.sliderWriting = false
+                    if version == self.writeVersion { self.reportSave(ok) }
+                    self.scheduleSliderSave()
+                }
+            }
+        }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: work)
+    }
 
     func setSliderEditing(_ editing: Bool) {
         editingSlider = editing
-        if !editing, let write = pendingSave {
-            write.cancel()
-            pendingSave = nil
-            save()
-        }
+        if !editing && (sliderDirty || sliderWriting) { save() }
     }
 
-    private func save() {
-        // 保留插件侧的几何微调等本界面不管的键
-        var merged = (NSDictionary(contentsOfFile: Store.path) as? [String: Any]) ?? [:]
-        for (k, v) in s.dict { merged[k] = v }
-        let ok = (merged as NSDictionary).write(toFile: Store.path, atomically: true)
+    private func reportSave(_ ok: Bool) {
         let failed = !ok
         if saveFailed != failed { saveFailed = failed }
-        // 通知插件热更新，不需要注销
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(Store.darwinName as CFString), nil, nil, true)
+    }
+
+    // Releasing the slider, leaving the editor and ordinary switches promise
+    // a durable final value. Serialize those commits after any preview write.
+    private func save(writeStyle: Bool = false) {
+        pendingSave?.cancel()
+        pendingSave = nil
+        sliderDirty = false
+        writeVersion &+= 1
+        let snapshot = s
+        reportSave(writer.sync { persist(snapshot, writeStyle: writeStyle) })
+    }
+
+    private func persist(_ snapshot: Settings, writeStyle: Bool) -> Bool {
+        var merged = NSDictionary(contentsOfFile: preferencesPath) as? [String: Any] ?? [:]
+        for (key, value) in snapshot.dict {
+            if key == "defaultMusicView", !writeStyle, merged[key] != nil { continue }
+            merged[key] = value
+        }
+        guard (merged as NSDictionary).write(toFile: preferencesPath, atomically: true) else { return false }
+        if preferencesPath == Store.path {
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(Store.darwinName as CFString), nil, nil, true)
+        }
+        return true
     }
 }
 

@@ -772,6 +772,8 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CFTimeInterval _dropLastTime;
     BOOL _dropMoving, _changingGlassStyle;
     CGRect _startCover, _startBars;
+    UIView *_textPlane, *_outgoingClip;
+    UIImageView *_outgoingText;
     CGRect _startRows[2];
     CGFloat _startRowAlpha[2];
     CFTimeInterval _firstTick, _previousTick, _largestTickGap;
@@ -880,7 +882,11 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
         _recordLabel.minimumScaleFactor = 0.7;
         _recordLabel.text = @"00:00";
         _recordLabel.hidden = YES;
-        for (UIView *v in @[_cover, _barsView, _iconView, _appLabel, _row1, _row2, _recordDot, _recordLabel]) [_content addSubview:v];
+        _textPlane = [[UIView alloc] initWithFrame:_content.bounds];
+        _textPlane.clipsToBounds = YES;
+        [_textPlane addSubview:_row1];
+        [_textPlane addSubview:_row2];
+        for (UIView *v in @[_cover, _barsView, _iconView, _appLabel, _textPlane, _recordDot, _recordLabel]) [_content addSubview:v];
         [self applyFonts];
         self.accent = [UIColor whiteColor];
         [self applyWedgeAnimated:NO];
@@ -1706,6 +1712,27 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 }
 
 - (void)prepareForGlassStyleChange {
+    // Flatten only the text, including a partially faded previous style.
+    // Capture once per tap; the shell clock subsequently changes only opacity and clipping.
+    UIImage *outgoing = nil;
+    if (!CGRectIsEmpty(_textPlane.bounds) && ![self reduceGlassMotion] &&
+        (_outgoingText || !self.row1.hidden || !self.row2.hidden)) {
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:_textPlane.bounds.size];
+        outgoing = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CALayer *text = self->_textPlane.layer.presentationLayer ?: self->_textPlane.layer;
+            [text renderInContext:ctx.CGContext];
+        }];
+    }
+    [_outgoingClip removeFromSuperview];
+    _outgoingClip = nil;
+    _outgoingText = nil;
+    if (outgoing) {
+        _outgoingClip = [[UIView alloc] initWithFrame:_textPlane.bounds];
+        _outgoingClip.clipsToBounds = YES;
+        _outgoingText = [[UIImageView alloc] initWithImage:outgoing];
+        [_outgoingClip addSubview:_outgoingText];
+        [_textPlane addSubview:_outgoingClip];
+    }
     _changingGlassStyle = YES;
     _startCover = self.cover.frame;
     _startBars = self.barsView.frame;
@@ -1715,10 +1742,12 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         _startRows[i] = row.frame;
         _startRowAlpha[i] = row.hidden ? 0 : row.alpha;
         row.followsStyleMorph = YES;
+        row.alpha = 0;
         [row.ghost removeFromSuperview];
         [row.track.layer removeAnimationForKey:@"ik.lineFade"];
         [row.track.layer removeAnimationForKey:@"ik.lineRise"];
     }
+    for (UILabel *label in self.contextLabels) label.alpha = 0;
 }
 
 - (void)endStyleChange {
@@ -1726,6 +1755,10 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     _changingGlassStyle = NO;
     self.row1.followsStyleMorph = self.row2.followsStyleMorph = NO;
     self.row1.alpha = self.row2.alpha = 1;
+    for (UILabel *label in self.contextLabels) label.alpha = 1;
+    [_outgoingClip removeFromSuperview];
+    _outgoingClip = nil;
+    _outgoingText = nil;
 }
 
 static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
@@ -1748,14 +1781,17 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     for (NSInteger i = 0; i < 2; i++) {
         IKLineView *row = rows[i];
         if (!row.hidden && _startRowAlpha[i] > 0) row.frame = IKBlendRect(_startRows[i], row.frame, progress);
-        BOOL outgoing = row.hidden && self.state == IKStateMusicCompact && _startRowAlpha[i] > 0 &&
-            CGRectContainsRect((CGRect){CGPointZero, size}, _startRows[i]) &&
-            (!self.coversCutout || CGRectGetMinY(_startRows[i]) >= self.cutoutBand);
-        if (outgoing) {
-            row.hidden = NO;
-            row.frame = _startRows[i];
-        }
-        row.alpha = (1 - progress) * _startRowAlpha[i] + (outgoing ? 0 : progress);
+        row.alpha = progress;
+    }
+    for (UILabel *label in self.contextLabels) label.alpha = progress;
+    if (_outgoingClip) {
+        CGFloat top = self.coversCutout ? MAX(0, self.cutoutBand - 2) : 0;
+        CGFloat left = self.coversCutout || self.cover.hidden ? 0 : CGRectGetMaxX(self.cover.frame);
+        CGFloat right = self.coversCutout || self.barsView.hidden ? size.width : CGRectGetMinX(self.barsView.frame);
+        _outgoingClip.frame = CGRectMake(left, top, MAX(0, right - left), MAX(0, size.height - top));
+        CGSize original = _outgoingText.image.size;
+        _outgoingText.frame = CGRectMake((size.width - original.width) / 2 - left, -top, original.width, original.height);
+        _outgoingClip.alpha = 1 - progress;
     }
 }
 
@@ -1925,6 +1961,8 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         [self advanceGlassMorphToTime:link.targetTimestamp];
         return;
     }
+    CALayer *shownGlass = self.glassSurface.layer.presentationLayer;
+    if (shownGlass) [self.glassSurface updateBevelLightForSize:shownGlass.bounds.size cornerRadius:shownGlass.cornerRadius];
     CALayer *visible = self.layer.presentationLayer;
     if (!visible || CGSizeEqualToSize(visible.bounds.size,self.drawnSize)) return;
     CGSize now = visible.bounds.size, before = self.drawnSize;
@@ -1967,6 +2005,7 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     // 用 bounds 和 center 摆（不用 frame）：按压反馈会给 content 加缩放，带着缩放设 frame 会把尺寸算错
     self.content.bounds = (CGRect){CGPointZero,size};
     self.content.center = CGPointMake(W / 2, H / 2);
+    _textPlane.frame = self.content.bounds;
 
     BOOL compact = (self.state == IKStateMusicCompact);
     BOOL lyric   = (self.state == IKStateLyric);
@@ -2128,7 +2167,7 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         if (i == (NSInteger)self.contextLabels.count) {
             UILabel *label = [UILabel new];
             label.lineBreakMode = NSLineBreakByTruncatingTail;
-            [self.content addSubview:label];
+            [_textPlane addSubview:label];
             [self.contextLabels addObject:label];
         }
         UILabel *label = self.contextLabels[i];

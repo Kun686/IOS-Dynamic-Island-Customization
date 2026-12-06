@@ -570,10 +570,12 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [self updateNotificationAvatar:avatar forBundle:bundleID title:title message:message token:0];
 }
 
-- (void)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed {
-    if (!bundleID.length || !bulletinID.length) return;
+- (BOOL)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed {
+    if (!bundleID.length || !bulletinID.length) return NO;
     IKPortraitDelivery *live = self.liveNotification;
-    if (!singleFeed && [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID]) [self dismissNotification];
+    BOOL matched = [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID];
+    if (matched && !singleFeed) [self dismissNotification];
+    return matched;
 }
 
 - (void)dismissNotification {

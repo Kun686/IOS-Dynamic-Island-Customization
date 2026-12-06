@@ -45,10 +45,12 @@ BOOL IsHUDEnabled(void)
     pid_t task_pid;
     const char *args[] = { executablePath, "-check", NULL };
     rc = posix_spawn(&task_pid, executablePath, NULL, &attr, (char **)args, environ);
-    free(executablePath);
-    if (rc != 0) {
+    if (rc == 0) {
+        log_debug(OS_LOG_DEFAULT, "spawned %{public}s -check pid = %{public}d", executablePath, task_pid);
+    } else {
         log_debug(OS_LOG_DEFAULT, "posix_spawn error %s", strerror(rc));
     }
+    free(executablePath);
 
     posix_spawnattr_destroy(&attr);
 
@@ -56,8 +58,6 @@ BOOL IsHUDEnabled(void)
         return NO;
     }
 
-    log_debug(OS_LOG_DEFAULT, "spawned %{public}s -check pid = %{public}d", executablePath, task_pid);
-    
     int status;
     pid_t finished;
     do {

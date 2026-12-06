@@ -8,6 +8,37 @@ struct AppearanceSettingsTest {
             if !passed { fputs("FAIL \(name)\n", stderr); exit(1) }
             checks += 1
         }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("preferences.plist")
+        try (["fixtureKey": "preserved", "glassThickness": 7] as NSDictionary).write(to: url)
+        let store = Store(preferencesPath: url.path)
+        func saved() -> NSDictionary? { NSDictionary(contentsOf: url) }
+        func inode() throws -> NSNumber? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber
+        }
+        let initial = try inode()
+        store.setSliderEditing(true)
+        for i in 1...120 { store.s.glassOptics.thickness = CGFloat(i % 24) }
+        let afterDrag = try inode()
+        check(initial != nil && initial == afterDrag && saved()?["glassThickness"] as? Double == 7, "120 slider updates defer disk I/O")
+        let deadline = Date().addingTimeInterval(2)
+        while saved()?["glassThickness"] as? Double != 0 && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        check(saved()?["glassThickness"] as? Double == 0, "the live preview receives the current value during a drag")
+        var external = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any] ?? [:]
+        external["defaultMusicView"] = 2
+        try (external as NSDictionary).write(to: url)
+        store.s.glassOptics.thickness = 17
+        store.setSliderEditing(false)
+        check(saved()?["glassThickness"] as? Double == 17, "release flushes the latest snapshot before returning")
+        store.s.glassOptics.thickness = 12
+        RunLoop.main.run(until: Date().addingTimeInterval(0.07))
+        check(saved()?["glassThickness"] as? Double == 12 && saved()?["fixtureKey"] as? String == "preserved" &&
+              saved()?["defaultMusicView"] as? Int == 2, "old work cannot overwrite a later edit or unrelated HUD preference")
+        print("Slider persistence: 120 changes, intermediate save and final flush passed")
         let old = Settings(dict: ["landscapeFlyStyle": 4])
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")

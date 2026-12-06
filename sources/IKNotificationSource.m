@@ -1433,8 +1433,10 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
 }
 - (void)handleRemovedBulletin:(id)bulletin fromSingleFeed:(BOOL)singleFeed {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [IKController.shared removeNotificationForBundle:IKString(bulletin, @"sectionID")
-                                             bulletinID:IKString(bulletin, @"bulletinID") fromSingleFeed:singleFeed];
+        NSString *section = IKString(bulletin, @"sectionID");
+        BOOL matched = [IKController.shared removeNotificationForBundle:section bulletinID:IKString(bulletin, @"bulletinID")
+                                                         fromSingleFeed:singleFeed];
+        IKNotifLog(@"通知撤回 app=%@ singleFeed=%d matched=%d", section ?: @"-", singleFeed, matched);
     });
 }
 - (void)observer:(id)observer removeBulletin:(id)bulletin {

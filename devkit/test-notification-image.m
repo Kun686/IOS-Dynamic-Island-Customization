@@ -62,10 +62,11 @@ static BOOL removedSingleFeed;
     if (!fixtureIslandRoute && UIInterfaceOrientationIsLandscape(self.orientation)) activeNotificationToken += IKFlyTokenBase;
     return activeNotificationToken;
 }
-- (void)removeNotificationForBundle:(NSString *)section bulletinID:(NSString *)identifier fromSingleFeed:(BOOL)singleFeed {
+- (BOOL)removeNotificationForBundle:(NSString *)section bulletinID:(NSString *)identifier fromSingleFeed:(BOOL)singleFeed {
     removedSection = [section copy];
     removedBulletinID = [identifier copy];
     removedSingleFeed = singleFeed;
+    return [identifier isEqual:presentedBulletinID];
 }
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
     if (token != activeNotificationToken && [flyingTokens containsObject:@(token)]) {

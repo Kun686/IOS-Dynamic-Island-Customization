@@ -29,6 +29,8 @@ FOUNDATION_EXPORT NSNotificationName const IKGlassMaterialDidChange;
 @property (nonatomic) CGFloat surfaceStrain; // signed rate of stretch, normalized to -1...1
 @property (nonatomic, readonly, nullable) NSString *materialStatus;
 @property (nonatomic, readonly, nullable) NSString *fallbackReason;
+// UIKit spring transitions provide the presentation geometry on each display tick.
+- (void)updateBevelLightForSize:(CGSize)size cornerRadius:(CGFloat)radius;
 - (void)stopGeometryAnimations;
 - (void)ripple;
 @end
