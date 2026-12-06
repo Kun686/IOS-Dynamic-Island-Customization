@@ -54,6 +54,9 @@ static CGImageRef IKCreateBevelMask(CGFloat radius, CGFloat band, IKGlassOptics 
         CGFloat depth = radius - hypot(MAX(qx, 0), MAX(qy, 0)) - MIN(MAX(qx, qy), 0);
         CGFloat t = MIN(1, MAX(0, depth / band));
         CGFloat weight = 1 - t * t * (3 - 2 * t);
+        // The sample mask itself must be transparent outside the rounded rim.
+        // Its corner pixels are also consumed directly by the backdrop compositor.
+        if (!lighting) weight *= MIN(1, MAX(0, depth + 0.5));
         if (lighting && weight > 0) {
             CGFloat nx = MAX(qx, 0), ny = MAX(qy, 0), length = hypot(nx, ny);
             CGFloat sinTheta = (1 - t) * slope, cosTheta = sqrt(1 - sinTheta * sinTheta);
@@ -294,14 +297,17 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         if (filter && HUDBackdropView.layerClass != CALayer.class) {
             _resample = [HUDBackdropView new];
             _resample.opaque = NO;
+            _resample.clipsToBounds = YES;
+            _resample.layer.cornerCurve = self.layer.cornerCurve;
             _resample.layer.filters = @[filter];
-            _resample.layer.mask = [IKSamplingMask layer];
             _sampleEnvelope = [UIView new];
-            _edgeFade = [CALayer layer];
-            _edgeFade.contentsScale = 1;
+            _sampleEnvelope.layer.mask = [IKSamplingMask layer];
+            _resample.maskView = [UIView new];
+            _resample.maskView.opaque = NO;
+            _resample.maskView.contentScaleFactor = 1;
+            _edgeFade = _resample.maskView.layer;
             _edgeFade.contentsGravity = kCAGravityResize;
             _fadeWidth = 0;
-            _sampleEnvelope.layer.mask = _edgeFade;
             [_sampleEnvelope addSubview:_resample];
             [self insertSubview:_sampleEnvelope belowSubview:_tint];
             return;
@@ -319,16 +325,10 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 - (void)layoutResample:(CGRect)rect radius:(CGFloat)radius footprint:(CGFloat)footprint {
     if (!_resample) return;
     _sampleEnvelope.frame = rect;
-    _edgeFade.frame = _sampleEnvelope.bounds;
-    if (_mapSize.width > 0 && _mapSize.height > 0) {
-        CGFloat sx = rect.size.width / _mapSize.width, sy = rect.size.height / _mapSize.height;
-        if ((self.geometryTransition && sx >= 0.8 && sx <= 1.25 && sy >= 0.8 && sy <= 1.25) ||
-            (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius)) {
-            _resample.transform = CGAffineTransformMakeScale(sx, sy);
-            _resample.center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
-            return;
-        }
-    }
+    _resample.frame = _sampleEnvelope.bounds;
+    _resample.layer.cornerRadius = radius;
+    _resample.maskView.frame = _resample.bounds;
+    if (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius) return;
     CGFloat w = rect.size.width, h = rect.size.height;
     // Calibrate both edge midpoints in points. Only the feathered rim uses
     // this affine approximation. Leave a finite source even for tiny shells.
@@ -354,11 +354,6 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                 _edgeFade.backgroundColor = nil;
             }
         }
-        _resample.transform = CGAffineTransformIdentity;
-        _resample.frame = rect;
-        IKSamplingMask *mask = (IKSamplingMask *)_resample.layer.mask;
-        mask.frame = _resample.bounds;
-        mask.boundary = [UIBezierPath bezierPathWithRoundedRect:_resample.bounds cornerRadius:radius];
         CAFilter *filter = _resample.layer.filters.firstObject;
         [filter setValue:@(scaleY) forKey:@"inputScale"];
         [filter setValue:@(aspect) forKey:@"inputAspectRatio"];
@@ -486,6 +481,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
                     _displacement = filter;
                     _lens = [HUDBackdropView new];
                     _lens.opaque = NO;
+                    _lens.clipsToBounds = YES;
+                    _lens.layer.cornerCurve = self.layer.cornerCurve;
                     _lens.layer.actions = @{@"filters":NSNull.null};
                     [self insertSubview:_lens atIndex:0];
                 }
@@ -540,8 +537,8 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     CGRect guard = CGRectZero;
     CGFloat guardRadius = MIN(self.nativeCapsule.size.width, self.nativeCapsule.size.height) / 2;
     if (!CGRectIsEmpty(self.nativeCapsule)) {
-        // Both axes of a calibrated band can stretch to 1.25x. Also allow
-        // for the press ripple and a pixel of filtering at the silhouette.
+        // Keep the existing sampling clearance for the system capsule,
+        // including the press ripple and the filter footprint.
         CGFloat inset = 1.25 * band + 4;
         // Independent x/y travel sweeps a box around the native shape.
         // Its expanded rounded rect retains the original corner radius.
@@ -550,25 +547,36 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    // Use the calibrated backdrop coordinate system. Round outward only
-    // during motion: expanding the box and rounding the corner radii down
-    // keeps the entire moving capsule inside the cached exclusion.
+    // The envelope only excludes the native capsule. Its outer path can
+    // extend past the sample; the visible rim is masked on the backdrop itself.
     BOOL failed = NO;
     if (_resample) {
-        CGRect local = CGRectIsEmpty(guard) ? CGRectZero : [_resample convertRect:guard fromView:self];
+        IKSamplingMask *mask = (IKSamplingMask *)_sampleEnvelope.layer.mask;
+        CGRect coverage = _sampleEnvelope.bounds;
+        if (self.geometryTransition) {
+            // Grow the exclusion canvas in blocks. Shrinking it before a
+            // running spring has finished could clip the displayed sample.
+            coverage.size.width = MAX(mask.bounds.size.width, 64 * ceil(coverage.size.width / 64));
+            coverage.size.height = MAX(mask.bounds.size.height, 32 * ceil(coverage.size.height / 32));
+        }
+        mask.anchorPoint = CGPointZero;
+        mask.position = CGPointZero;
+        mask.bounds = coverage;
+        if (!mask.boundary || !CGRectEqualToRect(mask.boundary.bounds, coverage))
+            mask.boundary = [UIBezierPath bezierPathWithRect:coverage];
+        CGRect local = guard;
         CGSize radius = CGSizeZero;
         if (!CGRectIsEmpty(local)) {
-            radius = CGSizeMake(guardRadius * local.size.width / guard.size.width,
-                                guardRadius * local.size.height / guard.size.height);
+            radius = CGSizeMake(guardRadius, guardRadius);
             if (self.geometryTransition) {
                 const CGFloat step = 4;
                 CGFloat x = floor(CGRectGetMinX(local) / step) * step, y = floor(CGRectGetMinY(local) / step) * step;
-                local = CGRectMake(x, y, ceil(CGRectGetMaxX(local) / step) * step - x,
-                                   ceil(CGRectGetMaxY(local) / step) * step - y);
+                // Cover the full travel within this origin bucket. A
+                // translating capsule then keeps one path per bucket.
+                local = CGRectMake(x, y, local.size.width + step, local.size.height + step);
                 radius = CGSizeMake(floor(radius.width / step) * step, floor(radius.height / step) * step);
             }
         }
-        IKSamplingMask *mask = (IKSamplingMask *)_resample.layer.mask;
         [mask exclude:local radius:radius];
         failed = mask.subtractionFailed;
     }
@@ -678,9 +686,12 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     }
 #endif
     _lens.frame = rect;
-    CGFloat scale = MIN(3, MAX(1, self.traitCollection.displayScale));
-    if (_lens && shortSide > 0 && (!self.geometryTransition || CGSizeEqualToSize(_mapSize, CGSizeZero)) &&
-        (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
+    _lens.layer.cornerRadius = radius;
+    // A field from the compact view has its edge in the interior of the
+    // expanded sample. Generate the current footprint at point resolution
+    // during motion; restore device resolution once geometry settles.
+    CGFloat scale = self.geometryTransition ? 1 : MIN(3, MAX(1, self.traitCollection.displayScale));
+    if (_lens && shortSide > 0 && (!CGSizeEqualToSize(_mapSize, rect.size) || _opticalRadius != radius || _mapScale != scale)) {
         CGFloat band = MIN(self.refractionWidth, shortSide / 2);
         CGImageRef map = IKCreateDisplacementMap(rect.size, scale, radius, band, self.optics);
         NSString *failure = map ? @"mapApply" : @"mapAllocation";
@@ -761,6 +772,10 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
 - (void)stopGeometryAnimations {
     [self.layer removeAllAnimations];
     for (UIView *view in self.subviews) [view.layer removeAllAnimations];
+    // A style morph can interrupt a UIKit spring while the nested live
+    // sample and its mask still have their own presentation geometry.
+    [_resample.layer removeAllAnimations];
+    [_edgeFade removeAllAnimations];
     [_edge.layer removeAllAnimations];
 }
 @end

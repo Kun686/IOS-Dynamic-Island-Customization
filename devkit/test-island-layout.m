@@ -256,6 +256,31 @@ static void verifyMovingLight(IKGlassSurface *glass) {
     [glass layoutIfNeeded];
 }
 
+// Paint the installed mask at its displayed dimensions, including Core
+// Animation's contentsCenter stretching. A stale rectangular sample would
+// cover the interior status-bar pixels or leave the current rim unpainted.
+static BOOL rendersOnlyRoundedRim(UIView *sample) {
+    CALayer *mask = sample.layer.mask;
+    size_t w = (size_t)ceil(sample.bounds.size.width), h = (size_t)ceil(sample.bounds.size.height);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+    if (!ctx) return NO;
+    [mask renderInContext:ctx];
+    const uint8_t *alpha = CGBitmapContextGetData(ctx);
+    size_t stride = CGBitmapContextGetBytesPerRow(ctx);
+    BOOL ok = alpha[0] == 0 && alpha[(h - 1) * stride + w - 1] == 0 &&
+        alpha[(h / 2) * stride + w / 2] == 0 &&
+        alpha[(h / 2) * stride + (size_t)(0.89 * w)] == 0 &&
+        alpha[(size_t)(0.79 * h) * stride + w / 2] == 0 &&
+        alpha[stride + w / 2] > 64 && alpha[(h - 2) * stride + w / 2] > 64 &&
+        alpha[(h / 2) * stride + 1] > 64 && alpha[(h / 2) * stride + w - 2] > 64;
+    if (!ok) fprintf(stderr, "Rendered rim at %.2fx%.2f: corners %d/%d, interior %d/%d/%d, edges %d/%d/%d/%d\n",
+        sample.bounds.size.width, sample.bounds.size.height, alpha[0], alpha[(h-1)*stride+w-1],
+        alpha[(h/2)*stride+w/2], alpha[(h/2)*stride+(size_t)(0.89*w)], alpha[(size_t)(0.79*h)*stride+w/2],
+        alpha[stride+w/2], alpha[(h-2)*stride+w/2], alpha[(h/2)*stride+1], alpha[(h/2)*stride+w-2]);
+    CGContextRelease(ctx);
+    return ok;
+}
+
 static void verifyContinuousBackdrop(void) {
     IKUnadvertisedMapGlass *unadvertised = [[IKUnadvertisedMapGlass alloc] initWithFrame:CGRectMake(0, 0, 240, 60)];
     [unadvertised updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -291,7 +316,7 @@ static void verifyContinuousBackdrop(void) {
     check([surface.materialStatus isEqual:@"surfaceResample"] && [surface.fallbackReason isEqual:@"mapFilter"] &&
           [sample isDescendantOfView:surface] && sample.layer.filters.count == 1, "one backdrop and one live filter");
     UIView *envelope = [surface valueForKey:@"sampleEnvelope"];
-    check(envelope.subviews.count == 1 && envelope.subviews.firstObject == sample, "one color source inside the continuous edge fade");
+    check(envelope.subviews.count == 1 && envelope.subviews.firstObject == sample, "one live source inside the cutout exclusion");
     CAGradientLayer *glint = (id)[[surface valueForKey:@"highlight"] layer];
     CGPoint resting = glint.startPoint;
     surface.surfaceStrain = 0.8;
@@ -313,8 +338,8 @@ static void verifyContinuousBackdrop(void) {
         [surface layoutIfNeeded];
         for (NSUInteger i = 0; i < 30; i++) {
             CGPoint point = CGPointMake(120, i + 0.5);
-            check(CGPathContainsPoint(((CAShapeLayer *)sample.layer.mask).path, NULL, point, true),
-                  "one uninterrupted sample spans the old seams and the centre");
+            check(CGPathContainsPoint(((CAShapeLayer *)sample.superview.layer.mask).path, NULL, point, true),
+                  "the native exclusion leaves a standalone capsule unobstructed");
         }
         CGFloat top = [[sample.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue];
         check(top > previousWidthScale, "widening the rim increases its outer displacement");
@@ -362,7 +387,7 @@ static void verifyContinuousBackdrop(void) {
     check(single != nil && !sample.superview &&
           [surface.materialStatus isEqual:@"thermalSurface"] && [surface.fallbackReason isEqual:@"thermalSerious"],
           "serious thermal pressure retains one verified refracting rim");
-    CAShapeLayer *singleMask = (CAShapeLayer *)single.layer.mask;
+    CAShapeLayer *singleMask = (CAShapeLayer *)single.superview.layer.mask;
     check([[single.layer.filters.firstObject valueForKey:@"inputScale"] doubleValue] > 1 &&
           CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 45), true), "single surface includes the centre");
     check(CGPathContainsPoint(singleMask.path, NULL, CGPointMake(160, 14), true),
@@ -393,7 +418,7 @@ static void verifyContinuousBackdrop(void) {
     sample = [surface valueForKey:@"resample"];
     check(sample && [surface.materialStatus isEqual:@"surfaceResample"] &&
           [surface.fallbackReason isEqual:@"mapFilter"], "cooldown restores the single backdrop at the current size");
-    CAShapeLayer *outerMask = (CAShapeLayer *)sample.layer.mask;
+    CAShapeLayer *outerMask = (CAShapeLayer *)sample.superview.layer.mask;
     surface.bounds = CGRectMake(0, 0, 84, 34);
     surface.refractionWidth = 6;
     [surface layoutIfNeeded];
@@ -406,30 +431,37 @@ static void verifyContinuousBackdrop(void) {
         surface.bounds = CGRectMake(0, 0, 84 + 276 * t, 34 + 61 * t);
         surface.surfaceStrain = 2 * t - 1;
         [surface layoutIfNeeded];
+        check(CGSizeEqualToSize(sample.bounds.size, surface.bounds.size) && CGAffineTransformIsIdentity(sample.transform),
+              "compact-to-lyric samples the displayed frame without stretching an older backdrop rectangle");
         if (previousPath != outerMask.path) {
             CGPathRelease(previousPath);
             previousPath = CGPathRetain(outerMask.path);
             recalibrations++;
         }
-        UIView *outer = sample;
-        check(outer.transform.a >= 0.8 && outer.transform.a <= 1.25 &&
-              outer.transform.d >= 0.8 && outer.transform.d <= 1.25 &&
-              near(outer.frame.size.width, surface.bounds.size.width, 0.001) &&
-              near(outer.frame.size.height, surface.bounds.size.height, 0.001),
-              "rim width stays bounded on the full 84 to 360 pt round trip");
+        check(CGRectEqualToRect(sample.frame, surface.bounds) && CGRectEqualToRect(sample.layer.mask.frame, sample.bounds),
+              "sample and its direct rim mask span the same displayed bounds");
+        check(rendersOnlyRoundedRim(sample), "the rendered live mask covers all four edges and leaves the interior and corners clear");
     }
-    check(recalibrations > 0 && recalibrations < 24, "most changing frames reuse the rim masks");
-    CGImageRef edge = (__bridge CGImageRef)sample.superview.layer.mask.contents;
+    check(recalibrations > 0 && recalibrations < 24, "most changing frames reuse the native exclusion path");
+    CGImageRef edge = (__bridge CGImageRef)sample.layer.mask.contents;
     check(edge != NULL, "a stretchable alpha mask limits resampling to the rim");
     NSData *alpha = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(edge)));
     const uint8_t *row = (const uint8_t *)alpha.bytes + CGImageGetBytesPerRow(edge) * (CGImageGetHeight(edge) / 2);
     check(row[0] > row[2] && row[2] > row[5] && row[CGImageGetWidth(edge)/2] == 0, "the edge fades continuously to an untouched centre");
-    printf("Rim recalibrations on 96 moving frames: %lu\n", (unsigned long)recalibrations);
+    printf("Exclusion path changes on 96 moving frames: %lu\n", (unsigned long)recalibrations);
     CGPathRelease(previousPath);
     surface.geometryTransition = NO;
     [surface layoutIfNeeded];
     check(CGAffineTransformIsIdentity(sample.transform) &&
           CGRectEqualToRect(sample.bounds, surface.bounds), "settled rim has exact geometry");
+    CABasicAnimation *stale = [CABasicAnimation animationWithKeyPath:@"bounds"];
+    stale.fromValue = [NSValue valueWithCGRect:CGRectMake(0, 0, 40, 20)];
+    stale.duration = 1;
+    [sample.layer addAnimation:stale forKey:@"bounds"];
+    [sample.layer.mask addAnimation:stale forKey:@"bounds"];
+    [surface stopGeometryAnimations];
+    check(!sample.layer.animationKeys.count && !sample.layer.mask.animationKeys.count && rendersOnlyRoundedRim(sample),
+          "interrupting a spring clears pending geometry on the live sample and its mask");
     [surface updateLensForReducedTransparency:YES thermalState:NSProcessInfoThermalStateNominal];
     check(![surface valueForKey:@"resample"] && !sample.superview, "solid mode releases all backdrop bands");
     [surface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateNominal];
@@ -459,7 +491,8 @@ static CAAnimation *animationWithPrefix(CALayer *layer, NSString *prefix) {
 static BOOL hasOpticsAt(IKGlassSurface *surface, CGPoint point) {
     UIView *view = [surface valueForKey:@"lens"] ?: [surface valueForKey:@"resample"];
     if (!view) return NO;
-    CAShapeLayer *mask = (CAShapeLayer *)view.layer.mask;
+    CALayer *owner = view == [surface valueForKey:@"resample"] ? view.superview.layer : view.layer;
+    CAShapeLayer *mask = (CAShapeLayer *)owner.mask;
     return !mask || CGPathContainsPoint(mask.path, NULL, [view convertPoint:point fromView:surface], true);
 }
 
@@ -501,7 +534,7 @@ static void verifyNativeSamplingExclusion(void) {
         surface.nativeCapsule = CGRectMake((width - 125.3) / 2, 1.5, 125.3, 36.7);
         [surface layoutIfNeeded];
         UIView *outer = [surface valueForKey:@"resample"];
-        CGPathRef path = ((CAShapeLayer *)outer.layer.mask).path;
+        CGPathRef path = ((CAShapeLayer *)outer.superview.layer.mask).path;
         if (path != lastPath) {
             if (lastPath) CGPathRelease(lastPath);
             lastPath = CGPathRetain(path);
@@ -518,9 +551,9 @@ static void verifyNativeSamplingExclusion(void) {
     [surface layoutIfNeeded];
     UIView *outer = [surface valueForKey:@"resample"];
     IKFaultableMask *fault = [IKFaultableMask layer];
-    fault.boundary = [(IKSamplingMask *)outer.layer.mask boundary];
+    fault.boundary = [(IKSamplingMask *)outer.superview.layer.mask boundary];
     fault.fail = YES;
-    outer.layer.mask = fault;
+    outer.superview.layer.mask = fault;
     [surface setNeedsLayout]; [surface layoutIfNeeded];
     check(!fault.path && [surface.fallbackReason isEqual:@"maskSubtract"], "mask failure hides the band and reports its cause");
     fault.fail = NO;
@@ -604,12 +637,25 @@ static void verifyDroplet(void) {
     for (NSNumber *rate in @[@30, @60, @120]) {
         IKMotionFixture *drop = [[IKMotionFixture alloc] initWithFrame:compact];
         drop.liquidGlass = YES;
+        IKGlassOptics tuning = IKDefaultGlassOptics();
+        tuning.thickness = 16;
+        drop.glassSurface.optics = tuning;
+        [drop.glassSurface updateLensForReducedTransparency:NO thermalState:NSProcessInfoThermalStateSerious];
+        UIView *liveSample = [drop.glassSurface valueForKey:@"resample"];
         drop.state = IKStateLyric;
         [drop morphGlassToFrame:lyric];
         CFTimeInterval t = [[drop valueForKey:@"dropLastTime"] doubleValue];
         double dt = 1.0 / rate.doubleValue;
         for (NSUInteger i = 0; i < rate.unsignedIntegerValue / 10; i++) {
             [drop advanceGlassMorphToTime:(t += dt)];
+            if (!liveSample || !CGRectEqualToRect(liveSample.frame, drop.bounds))
+                NSLog(@"morph %@ Hz frame %lu, shell %@, material %@, surface %@, live sample %@",
+                      rate, (unsigned long)i, NSStringFromCGRect(drop.bounds), drop.glassSurface.materialStatus,
+                      NSStringFromCGRect(drop.glassSurface.bounds), NSStringFromCGRect(liveSample.frame));
+            check(liveSample && CGAffineTransformIsIdentity(liveSample.transform) &&
+                  CGRectEqualToRect(liveSample.frame, drop.bounds), "compact-to-lyric sample covers the current shell");
+            check(near(liveSample.layer.cornerRadius, drop.layer.cornerRadius, 0.001), "compact-to-lyric sample uses the current shell radius");
+            check(rendersOnlyRoundedRim(liveSample), "compact-to-lyric mask follows the shell clock");
         }
         widths[run++] = drop.bounds.size.width;
         check(drop.frame.size.width > compact.size.width && drop.frame.size.width < lyric.size.width &&
@@ -621,6 +667,8 @@ static void verifyDroplet(void) {
               "retarget at the visible frame with the same display link");
         [drop advanceGlassMorphToTime:(t += 0.001)];
         check(drop.bounds.size.width > visible.size.width, "retain outward momentum on a rapid reversal");
+        check(CGRectEqualToRect(liveSample.frame, drop.bounds) && rendersOnlyRoundedRim(liveSample),
+              "a mid-flight reversal keeps the sample clipped to the displayed capsule");
         [drop morphGlassToFrame:hang];
         for (NSUInteger i = 0; i < rate.unsignedIntegerValue * 2 && [drop valueForKey:@"sizeLink"]; i++)
             [drop advanceGlassMorphToTime:(t += dt)];
@@ -1664,7 +1712,11 @@ int main(void) { @autoreleasepool {
     legacy.geometryTransition = YES;
     legacy.frame = CGRectMake(0, 0, 220, 50);
     [legacy layoutIfNeeded];
-    check(!carrier.hidden && map == installedMap(legacy) && CGRectEqualToRect(carrier.frame, legacy.bounds), "retain a visible lens while the shell is moving");
+    CGImageRef movingMap = (__bridge CGImageRef)installedMap(legacy);
+    check(!carrier.hidden && movingMap && map != installedMap(legacy) &&
+          CGImageGetWidth(movingMap) == 220 && CGImageGetHeight(movingMap) == 50 &&
+          CGRectEqualToRect(carrier.frame, legacy.bounds), "moving displacement uses a field sized for the current shell");
+    map = installedMap(legacy);
     legacy.refractionWidth = 10;
     [legacy layoutIfNeeded];
     check(!carrier.hidden && map != installedMap(legacy),

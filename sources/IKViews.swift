@@ -1654,9 +1654,10 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修复冷启动停在「正在读取运行状态」，首页与通知预览会在显示时读取状态，回到前台后刷新。",
+        "修复紧凑态切到歌词态时玻璃内出现矩形接缝。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.41", "修复冷启动停在正在读取运行状态"),
         ("0.7.40", "圆头高光与歌词跟随胶囊形变，滑杆拖动期间后台保存设置"),
         ("0.7.39", "通知编辑直接显示测试消息，改善玻璃光影与歌词切换"),
         ("0.7.38", "校准宽胶囊上下沿的折射，增加玻璃参数复位"),
