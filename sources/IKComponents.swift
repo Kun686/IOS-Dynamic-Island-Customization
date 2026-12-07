@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 设置界面用系统的 Form / List、系统字体和语义颜色，跟随系统的浅色 / 深色。
-// 这个文件里是各页共用的部件：操作按钮的样式、岛的预览（深色舞台）、流光描边和呼吸背光、几种设置行
+// 各设置页共用的列表控件、壁纸与灵动岛预览。
 
 // MARK: - 设置行
 
@@ -62,118 +62,33 @@ struct ColorModeRow: View {
     @Binding var mode: Int
     @Binding var hex: String
     var allowsDefault = false
+    @State private var choosingCustom = false
 
     var body: some View {
-        IKGlassChoice(title, selection: $mode,
+        let source = Binding(get: { mode }, set: { next in
+            if next == 2 { choosingCustom = true } else { mode = next }
+        })
+        IKGlassChoice(title, selection: source,
                       (allowsDefault ? [("默认（白色）", 3)] : []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
                       menu: true)
+            .sheet(isPresented: $choosingCustom) {
+                IKColorDrawer(title: "自定义" + title, initial: hex) { selected in
+                    hex = selected
+                    mode = 2
+                }
+            }
         if mode == 2 {
-            IKGlassColor("自定义\(title)", hex: $hex)
+            IKSettingsColor("自定义\(title)", hex: $hex)
         }
-    }
-}
-
-// MARK: - 流光描边与呼吸背光
-
-// 流光描边：渐变沿边缘旋转，seconds 秒转一圈
-@available(iOS 16.0, *)
-struct IKGlowBorder<S: InsettableShape>: View {
-    var colors: [Color]
-    var seconds: Double
-    var shape: S
-    var lineWidth: CGFloat = 2
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            let turn = (t / max(seconds, 0.5)).truncatingRemainder(dividingBy: 1)
-            // 首尾接上同一个颜色，转起来没有接缝
-            shape.strokeBorder(
-                AngularGradient(colors: colors + colors.prefix(1), center: .center, angle: .degrees(turn * 360)),
-                lineWidth: lineWidth)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-// 与悬浮窗使用相同的发光位置、半径和呼吸周期。
-@available(iOS 16.0, *)
-struct IKGlowBacklight<S: InsettableShape>: View {
-    var colors: [Color]
-    var radius: CGFloat
-    var glass: Bool
-    var shape: S
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var bright = false
-
-    var body: some View {
-        GeometryReader { geo in
-            let pad = ceil(3 * radius)
-            let shell = CGRect(origin: CGPoint(x: pad, y: pad), size: geo.size)
-            Canvas { context, size in
-                if glass {
-                    var outside = Path(CGRect(origin: .zero, size: size))
-                    outside.addPath(shape.path(in: shell))
-                    context.clip(to: outside, style: FillStyle(eoFill: true))
-                }
-                let inset = max(6, 24 - radius * 0.375)
-                let span = max(0, shell.width - 2 * inset)
-                let width = span / 3 * 1.3
-                let height = max(4, min(shell.height * 0.4, 22))
-                for i in 0..<3 {
-                    let x = min(span - width, max(0, span / 3 * CGFloat(i) - (width - span / 3) / 2))
-                    let rect = CGRect(x: pad + inset + x, y: shell.maxY - height - 4, width: width, height: height)
-                    var light = context
-                    light.addFilter(.shadow(color: colors[i * colors.count / 3], radius: radius,
-                                            y: radius * 0.4, options: .shadowOnly))
-                    light.fill(Path(roundedRect: rect, cornerRadius: height / 2), with: .color(.white))
-                }
-            }
-            .opacity(reduceMotion ? 0.75 : (bright ? 1 : 0.35))
-            .animation(reduceMotion ? nil : .easeInOut(duration: 2.6).repeatForever(autoreverses: true), value: bright)
-            .onAppear { bright = true }
-            .onDisappear { bright = false }
-            .frame(width: shell.width + 2 * pad, height: shell.height + 2 * pad)
-            .position(x: shell.width / 2, y: shell.height / 2)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-@available(iOS 16.0, *)
-struct IKGlowModifier<S: InsettableShape>: ViewModifier {
-    var s: Settings
-    var shape: S
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                if s.glowBacklight {
-                    IKGlowBacklight(colors: s.glowColors, radius: s.backlightRadius, glass: s.liquidGlass, shape: shape)
-                }
-            }
-            .overlay {
-                if s.glowBorder && !s.liquidGlass { IKGlowBorder(colors: s.glowColors, seconds: s.glowSeconds, shape: shape) }
-            }
     }
 }
 
 @available(iOS 16.0, *)
 extension View {
-    // 给预览里的胶囊加上流光描边和呼吸背光（各自的开关打开时才画）。shape 要和胶囊自己的外形一致
-    func ikGlow<S: InsettableShape>(_ s: Settings, shape: S) -> some View {
-        modifier(IKGlowModifier(s: s, shape: shape))
-    }
-
-    // 岛的预览舞台：占满一整行，深色底
     func ikStageRow() -> some View {
         frame(maxWidth: .infinity)
             .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.ikStage)
+            .listRowBackground(PreviewWallpaper())
             .listRowSeparator(.hidden)
     }
 }
@@ -200,32 +115,29 @@ struct IKGlowPresetPicker: View {
 
 // MARK: - 岛的预览
 
-// 旋转的唱片占位。真机上岛里显示的是实际专辑封面
+// 设置页共用的薄暮山景壁纸。在不同宽度上按比例构图，歌词所在的上半部保留天空。
 @available(iOS 16.0, *)
-struct Disc: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var size: CGFloat
-    var spinning: Bool
-    var seconds: Double
-    var accent: Color
-
+struct PreviewWallpaper: View {
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !spinning || reduceMotion)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            let angle = (t / max(seconds, 1)).truncatingRemainder(dividingBy: 1) * 360
-            ZStack {
-                Circle().fill(AngularGradient(
-                    stops: [
-                        .init(color: Color(hex: "3A3A44"), location: 0), .init(color: Color(hex: "3A3A44"), location: 0.25),
-                        .init(color: Color(hex: "1C1C22"), location: 0.25), .init(color: Color(hex: "1C1C22"), location: 0.5),
-                        .init(color: Color(hex: "3A3A44"), location: 0.5), .init(color: Color(hex: "3A3A44"), location: 0.75),
-                        .init(color: Color(hex: "1C1C22"), location: 0.75), .init(color: Color(hex: "1C1C22"), location: 1),
-                    ], center: .center))
-                Circle().fill(accent).frame(width: size * 0.36, height: size * 0.36)
-                    .overlay(Circle().stroke(Color.black, lineWidth: size * 0.06))
-            }
-            .frame(width: size, height: size)
-            .rotationEffect(.degrees(angle))
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: w*x, y: h*y) }
+            let sky = Gradient(colors: ["364B60", "627787", "B6A898"].map { Color(hex: $0) })
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(sky,
+                startPoint: point(0, 0), endPoint: point(0.8, 1)))
+            var far = Path()
+            far.move(to: point(0, 0.62))
+            far.addQuadCurve(to: point(0.56, 0.64), control: point(0.24, 0.92))
+            far.addQuadCurve(to: point(1, 0.46), control: point(0.84, 0.34))
+            far.addLine(to: point(1, 1)); far.addLine(to: point(0, 1)); far.closeSubpath()
+            context.fill(far, with: .color(Color(hex: "71858C")))
+            var near = Path()
+            near.move(to: point(0, 0.71))
+            near.addQuadCurve(to: point(0.62, 0.89), control: point(0.28, 0.56))
+            near.addQuadCurve(to: point(1, 0.79), control: point(0.83, 0.97))
+            near.addLine(to: point(1, 1)); near.addLine(to: point(0, 1)); near.closeSubpath()
+            context.fill(near, with: .linearGradient(Gradient(colors: [Color(hex: "586E77"), Color(hex: "435C65")]),
+                startPoint: point(0, 0.62), endPoint: point(1, 1)))
         }
         .accessibilityHidden(true)
     }
@@ -338,6 +250,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
 struct GlassOpticsPreview: View {
     var tint: Double
     var optics: IKGlassOptics
+    @State private var testPattern = false
     @State private var showGlass = true
     @State private var playbackStyle = 0
     private let styles: [IKState] = [.musicCompact, .lyric, .lyricHang]
@@ -345,7 +258,7 @@ struct GlassOpticsPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack {
-                GlassPreviewPattern(tonalRange: true)
+                if testPattern { GlassPreviewPattern(tonalRange: true) } else { PreviewWallpaper() }
                 Button {
                     playbackStyle = (playbackStyle + 1) % styles.count
                 } label: {
@@ -362,217 +275,180 @@ struct GlassOpticsPreview: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             IKGlassChoice("预览播放样式", selection: $playbackStyle, [("紧凑", 0), ("歌词", 1), ("悬挂", 2)])
             .disabled(!showGlass)
-            IKGlassToggle("显示玻璃", isOn: $showGlass)
+            IKSettingsToggle("调试用折射条纹", isOn: $testPattern)
+            IKSettingsToggle("显示玻璃", isOn: $showGlass)
                 .accessibilityHint("关闭可查看同一位置的原背景")
         }
         .padding(.vertical, 4)
     }
 }
 
-// 岛的预览。里面的颜色都是岛自己的颜色，不跟随系统外观
+// 预览直接复用 HUD 的胶囊、排字和逐字时间轴。壁纸与开孔是设置页内的示意场景。
 @available(iOS 16.0, *)
 struct IslandPreview: View {
     var mode: PreviewMode
     var s: Settings
+    var showGlow = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var started = Date()
 
-    var body: some View {
-        let accent = Color(hex: s.accent)
-        let pill = RoundedRectangle(cornerRadius: 36, style: .continuous)
-        VStack(spacing: 10) {
-            switch mode {
-            case .idle:
-                Capsule().fill(Color.black).frame(width: 126, height: 37)
-            case .music:
-                let compact = s.defaultMusicView == 1 || !s.lyric
-                if compact {
-                    HStack(spacing: 12) {
-                        Disc(size: 27, spinning: s.spin, seconds: s.spinSeconds, accent: accent)
-                        Spacer(minLength: 0)
-                        Image(systemName: "waveform").foregroundColor(accent).accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: s.placement == 1 ? 240 : 88)
-                    .frame(height: 38)
-                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
-                    .ikGlow(s, shape: pill)
-                } else if s.defaultMusicView == 2 {
-                    HangCapsulePreview(s: s, accent: accent)
-                } else {
-                    LyricCapsulePreview(s: s, accent: accent)
-                }
-            case .notif:
-                if s.notif {
-                    HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "2A2A31"))
-                            .frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("发送者").font(.system(size: 16, weight: .bold)).foregroundColor(Color(hex: s.notifTitleColor))
-                            Text("通知内容预览").font(.system(size: 13)).foregroundColor(Color(hex: s.notifMessageColor))
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: 320)
-                    .frame(height: 76)
-                    .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
-                    .ikGlow(s, shape: pill)
-                } else {
-                    Capsule().fill(Color.black).frame(width: 126, height: 37)
-                    Text("已关闭，通知仍走系统横幅").font(.footnote).foregroundColor(Color.white.opacity(0.6))
-                }
-            }
+    private var state: IKState {
+        switch mode {
+        case .idle: return .hidden
+        case .notif: return s.notif ? .notif : .hidden
+        case .music:
+            if !s.lyric || s.defaultMusicView == 1 { return .musicCompact }
+            return s.defaultMusicView == 2 ? .lyricHang : .lyric
         }
-        .frame(height: 96)
-        .padding(.horizontal, 12)
-        .background { if s.liquidGlass { GlassPreviewPattern() } }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: mode)
-    }
-}
-
-// 歌词态的预览。文字位置和岛上的算法一致：居中、自定义都以整个胶囊的中线为准，
-// 自定义再加偏移；文字只在封面右边那块区域里移动，到边就停住
-@available(iOS 16.0, *)
-struct LyricCapsulePreview: View {
-    var s: Settings
-    var accent: Color
-
-    private static let sample = "正在唱的这一句歌词"
-
-    private func width(_ text: String, size: CGFloat, weight: UIFont.Weight) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)]).width) + 1
     }
 
     var body: some View {
-        let size = CGFloat(s.lyricFontSize)
-        let two = s.lyricLines >= 2
-        let titleColor = s.previewColor(mode: s.titleColorMode, custom: s.titleColor)
-        let lyricColor = s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor)
-        let lyricSize = two ? max(11, size - 3) : size
-        let lines: [(String, CGFloat, UIFont.Weight)] = two
-            ? [("歌名", size, .bold), (Self.sample, lyricSize, .regular)]
-            : [(Self.sample, lyricSize, .bold)]
-        let custom = s.lyricAlignment == 3
-        let disc: CGFloat = two ? 54 : 38
-        let pill = RoundedRectangle(cornerRadius: 36, style: .continuous)
-        GeometryReader { geo in
-            let W = geo.size.width, H = geo.size.height
-            let areaX = 12 + disc + 12, areaW = max(0, W - areaX - 16)
-            let mid = W / 2 + (custom ? CGFloat(s.lyricOffsetX) : 0)
-            let lineHeight: [CGFloat] = two ? [size + 6, lyricSize + 5] : [size + 6]
-            let blockH = lineHeight.reduce(0, +)
-            let dy = custom ? max(-(H - blockH) / 2 + 3, min((H - blockH) / 2 - 3, CGFloat(s.lyricOffsetY))) : 0
-            ZStack(alignment: .topLeading) {
-                Disc(size: disc, spinning: s.spin, seconds: s.spinSeconds, accent: accent)
-                    .position(x: 12 + disc / 2, y: H / 2)
-                ForEach(lines.indices, id: \.self) { i in
-                    let line = lines[i]
-                    let tw = min(areaW, width(line.0, size: line.1, weight: line.2))
-                    let spare = areaW - tw
-                    let x: CGFloat = s.lyricAlignment == 0 ? 0
-                        : (s.lyricAlignment == 2 ? spare : max(0, min(spare, mid - areaX - tw / 2)))
-                    let y = (H - blockH) / 2 + dy + lineHeight[..<i].reduce(0, +) + lineHeight[i] / 2
-                    Group {
-                        if two && i == 0 {
-                            Text(line.0).font(.system(size: line.1, weight: .bold)).foregroundColor(titleColor).lineLimit(1)
-                        } else {
-                            LyricSample(color: lyricColor, font: .system(size: line.1, weight: two ? .regular : .bold),
-                                        filled: s.lyricEffect == 1, glass: s.liquidGlass)
-                        }
-                    }
-                    .frame(width: tw, alignment: .leading)
-                    .position(x: areaX + x + tw / 2, y: y)
-                }
-                // 胶囊中线，方便看出“居中”是对着哪里
-                if s.lyricAlignment == 1 || custom {
-                    Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: H - 16)
-                        .position(x: W / 2, y: H / 2)
-                }
-            }
-        }
-        .frame(maxWidth: 320)
-        .frame(height: two ? 76 : 58)
-        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
-        .ikGlow(s, shape: pill)
-        .accessibilityHidden(true)
-    }
-}
-
-// 悬挂歌词的预览：比系统岛只高一点的胶囊，左边方形专辑图、右边音柱，
-// 中间上半部是开孔（用深灰示意），开孔正下方一行居中的小字歌词
-@available(iOS 16.0, *)
-struct HangCapsulePreview: View {
-    var s: Settings
-    var accent: Color
-
-    private var artwork: some View {
-        RoundedRectangle(cornerRadius: s.placement == 1 ? 6 : 4, style: .continuous)
-            .fill(LinearGradient(colors: [Color(hex: "3A3A44"), accent.opacity(0.7)],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-    }
-
-    var body: some View {
-        let lyricColor = s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor)
-        let small = CGFloat(max(11, min(13, s.lyricFontSize - 4)))
-        let lyric = LyricSample(color: lyricColor, font: .system(size: small, weight: .medium), filled: s.lyricEffect == 1, glass: s.liquidGlass)
         Group {
-            if s.placement == 1 {
-                ZStack(alignment: .top) {
-                    HStack(spacing: 8) {
-                        artwork.frame(width: 27, height: 27)
-                        Spacer(minLength: 0)
-                        Image(systemName: "waveform").font(.system(size: 16, weight: .semibold)).foregroundColor(accent)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxHeight: .infinity)
-                    // 开孔示意
-                    Capsule().fill(Color(hex: "16161A")).frame(width: 96, height: 28).padding(.top, 5)
-                    lyric.padding(.top, 35)
-                }
-                .frame(width: 250, height: 54)
+            if !reduceMotion && (state == .lyric || state == .lyricHang) {
+                TimelineView(.periodic(from: started, by: 5)) { stage(lineStart: $0.date) }
             } else {
-                HStack(spacing: 8) {
-                    artwork.frame(width: 20, height: 20)
-                    lyric.frame(maxWidth: .infinity)
-                    Image(systemName: "waveform").font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
-                }
-                .padding(.horizontal, 6)
-                .frame(width: 230, height: 30)
+                stage(lineStart: started)
             }
         }
-        .islandBackground(glass: s.liquidGlass, tint: s.glassTintPercent, optics: s.glassOptics)
-        .ikGlow(s, shape: Capsule())
-        .accessibilityHidden(true)
+        .frame(height: 140)
+        .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(mode == .music ? (s.placement == 0 ? "音乐预览，胶囊位于系统岛下方" : "音乐预览，胶囊覆盖系统岛") :
+                            (mode == .idle ? "待机预览" : (s.notif ? "通知预览" : "通知已关闭")))
+    }
+
+    private func stage(lineStart: Date) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let cutout = CGRect(x: (width - 108) / 2, y: 12, width: 108, height: 31)
+            let frame = sampleFrame(width: width, cutout: cutout)
+            ZStack(alignment: .topLeading) {
+                if state != .hidden {
+                    PreviewCapsule(state: state, s: s, cutout: cutout, frame: frame,
+                                   showGlow: showGlow, reduceMotion: reduceMotion,
+                                   lineStart: lineStart)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                }
+                Capsule().fill(.black).frame(width: cutout.width, height: cutout.height)
+                    .position(x: cutout.midX, y: cutout.midY)
+                if mode == .notif && !s.notif {
+                    Text("通知已关闭").font(.footnote).foregroundStyle(.black.opacity(0.75))
+                        .frame(maxWidth: .infinity).offset(y: cutout.maxY + 10)
+                }
+            }
+        }
+    }
+
+    private func sampleFrame(width: CGFloat, cutout: CGRect) -> CGRect {
+        let cover = s.placement == 1
+        let wide = max(1, min(width - 24, 360))
+        let style: CapsuleStyle
+        let w: CGFloat, h: CGFloat
+        switch state {
+        case .musicCompact:
+            style = .compact; w = cover ? 240 : 84; h = cover ? cutout.height + s.coverExtraHeight : 34
+        case .lyricHang:
+            style = .hang; w = cover ? 240 : 300; h = cover ? cutout.height + 22 : 30
+        case .notif:
+            style = .notification; w = wide; h = cover ? cutout.height + 55 : 58
+        default:
+            style = .lyric; w = wide
+            h = cover ? cutout.height + (s.lyricLines >= 2 ? 55 : 39) : (s.lyricLines >= 2 ? 58 : 46)
+        }
+        let adjustment = s.capsuleLayouts[style.rawValue] ?? CapsuleAdjustment()
+        let baseW = min(w, wide)
+        let baseY = cover ? cutout.minY - s.coverExtraHeight / 2 + s.coverOffsetY : cutout.maxY + 7
+        let size = CGSize(width: min(wide, max(64, baseW + adjustment.left + adjustment.right)),
+                          height: min(140, max(28, h + adjustment.top + adjustment.bottom)))
+        return CGRect(x: min(width - size.width, max(0, (width - baseW) / 2 - adjustment.left + adjustment.x)),
+                      y: min(140 - size.height, max(0, baseY - adjustment.top + adjustment.y)),
+                      width: size.width, height: size.height)
     }
 }
 
-// 一句示例歌词。填色动效时前半句是歌词颜色、后半句是没唱到的底色
 @available(iOS 16.0, *)
-struct LyricSample: View {
-    var color: Color
-    var font: Font
-    var filled: Bool
-    var glass = false
+private struct PreviewCapsule: UIViewRepresentable {
+    let state: IKState
+    let s: Settings
+    let cutout: CGRect
+    let frame: CGRect
+    let showGlow: Bool
+    let reduceMotion: Bool
+    let lineStart: Date
+    private static let wordEnds = [0.55, 0.95, 1.70, 2.15, 2.78, 3.35, 3.90, 4.45]
+    private static let words: [[AnyHashable: Any]] = wordEnds.indices.map { i in
+        let start: Double = i == 0 ? 0 : wordEnds[i - 1]
+        return ["location": i, "length": 1, "start": start, "end": wordEnds[i]]
+    }
 
-    var body: some View {
-        let text = Text("正在唱的这一句歌词").font(font).lineLimit(1)
-        if filled {
-            text.foregroundColor(Color.white.opacity(glass ? 0.82 : 0.5))
-                .overlay(alignment: .leading) {
-                    GeometryReader { geo in
-                        text.foregroundColor(color)
-                            .fixedSize()
-                            .frame(width: geo.size.width * 0.55, alignment: .leading)
-                            .clipped()
-                    }
-                }
-        } else {
-            text.foregroundColor(color)
+    final class Host: UIView {
+        let capsule = IKIslandView()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            capsule.frame = bounds
+            capsule.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // IKIslandView 将背光插在自己的同级，背景与胶囊都留在预览容器里。
+            addSubview(capsule)
         }
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
+    func makeUIView(context: Context) -> Host { Host() }
+
+    func updateUIView(_ host: Host, context: Context) {
+        let view = host.capsule
+        view.state = state
+        view.liquidGlass = s.liquidGlass
+        view.glassSurface?.tintPercent = s.glassTintPercent
+        view.glassSurface?.optics = s.glassOptics
+        view.coversCutout = s.placement == 1 && cutout.intersects(frame)
+        view.cutoutWidth = cutout.width + 2 * abs(frame.midX - cutout.midX)
+        view.cutoutBand = max(0, cutout.maxY - frame.minY)
+        view.lyricLines = state == .lyricHang ? 1 : s.lyricLines
+        view.lyricAlignment = s.lyricAlignment
+        view.lyricOffsetX = s.lyricOffsetX
+        view.lyricOffsetY = s.lyricOffsetY
+        view.lyricFontSize = s.lyricFontSize
+        view.lyricEffect = s.lyricEffect
+        view.accent = .lightGray
+        view.lyricColor = UIColor(s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor))
+        view.titleColor = UIColor(s.previewColor(mode: s.titleColorMode, custom: s.titleColor))
+        view.hangSquareCover = !s.spin
+        view.cover.setSpinning(s.spin && !reduceMotion, period: s.spinSeconds)
+        view.setBarsAnimating(false)
+        view.glowColors = s.glowColors.map { UIColor($0) }
+        view.glowSeconds = s.glowSeconds
+        view.backlightRadius = s.backlightRadius
+        view.glowBorder = showGlow && s.glowBorder
+        view.glowBacklight = showGlow && s.glowBacklight && !reduceMotion
+        view.showsProgress = s.progressRing && state != .notif
+        view.ringColor = UIColor(s.previewColor(mode: s.ringColorMode, custom: s.ringColor))
+        view.progress = 0.36
+        if state == .notif {
+            view.notifTitleColor = UIColor(Color(hex: s.notifTitleColor))
+            view.notifMessageColor = UIColor(Color(hex: s.notifMessageColor))
+            view.setNotifTitle("发送者", message: "通知内容预览")
+        } else if state == .lyric || state == .lyricHang {
+            let even = Int(lineStart.timeIntervalSinceReferenceDate / 5).isMultiple(of: 2)
+            let line = reduceMotion || even ? "海风轻轻掠过耳边" : "远山倒映在水面上"
+            let elapsed = reduceMotion ? 2 : min(5, max(0, -lineStart.timeIntervalSinceNow) + 0.55)
+            view.setLyric(line, title: "海岸线", words: Self.words, lineDuration: 5,
+                          elapsed: elapsed, playing: !reduceMotion)
+        }
+    }
+
+    static func dismantleUIView(_ host: Host, coordinator: ()) {
+        let view = host.capsule
+        view.invalidateLyricProgress()
+        view.cover.setSpinning(false, period: 0)
+        view.glowBacklight = false
     }
 }
 
 // 过渡动画的演示：一个模拟的系统岛，下面的胶囊按所选风格出现、停留、收起、再出现。
-// trigger 每变一次就从头播一遍。同样画在深色舞台上（调用处加 ikStageRow）
+// trigger 每变一次就从头播一遍，与音乐预览共用壁纸。
 @available(iOS 16.0, *)
 struct TransitionStage: View {
     var style: Int
@@ -642,7 +518,6 @@ struct TransitionStage: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 112, alignment: .top)
-        .background { if liquidGlass { GlassPreviewPattern() } }
         .padding(.top, 10)
         .task(id: trigger) {
             guard trigger != 0 else { return }

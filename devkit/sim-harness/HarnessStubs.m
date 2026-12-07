@@ -63,11 +63,25 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (void)start {}
 @end
 
-BOOL IsHUDEnabled(void) { return YES; }
+// 验证首页两种运行状态；使用应用相同的读取及切换入口。
+static BOOL harnessRunning;
+static void prepareHUDState(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        harnessRunning = ![NSProcessInfo.processInfo.environment[@"IK_HUD_RUNNING"] isEqualToString:@"0"];
+    });
+}
+BOOL IsHUDEnabled(void) {
+    prepareHUDState();
+    @synchronized (NSProcessInfo.processInfo) { return harnessRunning; }
+}
 #ifndef IK_OLD
-IKHUDRunState IKReadHUDRunState(void) { return IKHUDRunStateRunning; }
+IKHUDRunState IKReadHUDRunState(void) { return IsHUDEnabled() ? IKHUDRunStateRunning : IKHUDRunStateStopped; }
 #endif
-void SetHUDEnabled(BOOL isEnabled) {}
+void SetHUDEnabled(BOOL isEnabled) {
+    prepareHUDState();
+    @synchronized (NSProcessInfo.processInfo) { harnessRunning = isEnabled; }
+}
 // 模拟器里设置页和“悬浮进程”是同一个用户，数据目录本来就可写
 BOOL IKRepairDataDirectory(void) { return YES; }
 BOOL IKEnsureDataDirectoryWritable(void) { return YES; }

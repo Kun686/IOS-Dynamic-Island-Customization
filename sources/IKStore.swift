@@ -489,6 +489,4 @@ extension Color {
         let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         return luminance > 0.3 ? .black : .white
     }
-    // 岛的预览舞台。界面其余部分跟随系统的浅色 / 深色，只有这块一直是深色：岛本身是黑的，衬在深色上才看得出颜色
-    static let ikStage = Color(hex: "1E1E24")
 }

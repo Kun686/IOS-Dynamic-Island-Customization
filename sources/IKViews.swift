@@ -129,14 +129,18 @@ struct HomeView: View {
         List {
             Section {
                 IslandPreview(mode: mode, s: store.s)
-                    .padding(.vertical, 18)
                     .ikStageRow()
-                IKGlassChoice("预览内容", selection: $mode, [("待机", PreviewMode.idle), ("音乐", PreviewMode.music), ("通知", PreviewMode.notif)])
+                Picker("预览内容", selection: $mode) {
+                    Text("待机").tag(PreviewMode.idle)
+                    Text("音乐").tag(PreviewMode.music)
+                    Text("通知").tag(PreviewMode.notif)
+                }
+                .pickerStyle(.segmented)
             }
 
             Section {
                 // 开关这一行只放一行字：两行文字时图标按第一行对齐，和下面各行的图标对不齐（用户 #204）。状态写到这一组下面
-                IKGlassToggle("运行", isOn: Binding(get: { hud.state == .running }, set: { on in Task { await hud.setRunning(on) } }), confirmed: true)
+                IKSettingsToggle("运行", isOn: Binding(get: { hud.state == .running }, set: { on in Task { await hud.setRunning(on) } }))
                 .disabled(hud.switching || hud.state == nil || hud.state == .unavailable)
                 if hud.state == .unavailable {
                     IKActionButton("重新读取运行状态") { Task { await hud.refresh() } }
@@ -184,7 +188,7 @@ struct IKHomeLink<Destination: View>: View {
     @ViewBuilder var destination: () -> Destination
 
     var body: some View {
-        IKGlassLink(title, detail: status, icon: systemImage, color: color, destination: destination)
+        IKSettingsLink(title, detail: status, icon: systemImage, color: color, destination: destination)
     }
 }
 
@@ -349,6 +353,7 @@ struct NotifyView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var searching: Bool
     @EnvironmentObject var store: Store
+    @State private var selectedApp: AppInfo?
     @State private var apps: [AppInfo] = []
     @State private var query = ""
     @State private var loading = true
@@ -362,7 +367,7 @@ struct NotifyView: View {
     var body: some View {
         List {
             Section {
-                IKGlassToggle("在灵动岛显示通知", isOn: $store.s.notif)
+                IKSettingsToggle("在灵动岛显示通知", isOn: $store.s.notif)
             } footer: {
                 Text("选中的应用来通知时由灵动岛弹出。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
@@ -371,9 +376,9 @@ struct NotifyView: View {
 
             Section {
                 IKGlassChoice("停留时长", selection: $store.s.notifDuration, [("3 秒", 3.0), ("5 秒", 5.0), ("8 秒", 8.0)], menu: true)
-                IKGlassColor("标题和应用名颜色", hex: $store.s.notifTitleColor)
-                IKGlassColor("正文颜色", hex: $store.s.notifMessageColor)
-                IKGlassToggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
+                IKSettingsColor("标题和应用名颜色", hex: $store.s.notifTitleColor)
+                IKSettingsColor("正文颜色", hex: $store.s.notifMessageColor)
+                IKSettingsToggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
                 if store.s.landscapeFly {
                     IKGlassChoice("飞过时的动画", selection: $store.s.landscapeFlyStyle, [("彗星", 1), ("纸飞机", 2), ("跳跳", 3), ("声波", 5), ("每条随机", 4), ("简洁", 0)], menu: true)
                     SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
@@ -387,9 +392,9 @@ struct NotifyView: View {
                                  titleColor: UIColor(Color(hex: store.s.notifTitleColor)),
                                  messageColor: UIColor(Color(hex: store.s.notifMessageColor)))
                         .frame(height: 62)
-                        .background { if store.s.liquidGlass { GlassPreviewPattern() } }
+                        .background { PreviewWallpaper() }
                         .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.black)
+                        .listRowBackground(PreviewWallpaper())
                 }
             } header: {
                 Text("显示")
@@ -436,17 +441,31 @@ struct NotifyView: View {
                 }
                 ForEach(shown) { app in
                     HStack(spacing: 12) {
-                        IKAppIcon(image: app.icon, size: 32)
-                        IKGlassLink(app.name, detail: customized.contains(app.id.lowercased()) ? "已自定义图标" : "") {
-                            IKAppDetailView(app: app)
+                        Button { selectedApp = app } label: {
+                            HStack(spacing: 12) {
+                                IKAppIcon(image: app.icon, size: 32)
+                                Text(app.name)
+                                Spacer(minLength: 4)
+                                if customized.contains(app.id.lowercased()) {
+                                    Text("已自定义图标").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary).accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        IKGlassToggle(app.name, isOn: store.notifEnabled(app.id), compact: true)
+                        .buttonStyle(.plain)
+                        IKSettingsToggle(app.name, isOn: store.notifEnabled(app.id), compact: true)
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
+        .navigationDestination(isPresented: Binding(get: { selectedApp != nil }, set: { if !$0 { selectedApp = nil } })) {
+            if let app = selectedApp { IKAppDetailView(app: app) }
+        }
         .navigationTitle("应用通知")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: scenePhase) {
@@ -652,17 +671,17 @@ struct IKAppDetailView: View {
                     }
                 }
                 .padding(.vertical, 4)
-                IKGlassToggle("在灵动岛显示它的通知", isOn: store.notifEnabled(app.id))
+                IKSettingsToggle("在灵动岛显示它的通知", isOn: store.notifEnabled(app.id))
             } footer: {
                 if !store.s.notif { Text("“应用通知”的总开关现在是关的，打开后这里的选择才起作用。") }
             }
 
             if isWeChat {
                 Section {
-                    IKGlassToggle("自动获取发送者头像", isOn: $store.s.wechatAutoAvatar)
-                    IKGlassToggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
+                    IKSettingsToggle("自动获取发送者头像", isOn: $store.s.wechatAutoAvatar)
+                    IKSettingsToggle("从微信头像链接读取", isOn: $store.s.wechatLinkedAvatar)
                         .disabled(!store.s.wechatAutoAvatar)
-                    IKGlassToggle("读取企业微信联系人图片", isOn: $store.s.wechatWorkLinkedAvatar)
+                    IKSettingsToggle("读取企业微信联系人图片", isOn: $store.s.wechatWorkLinkedAvatar)
                         .disabled(!store.s.wechatAutoAvatar)
                 } footer: {
                     Text("微信头像来自 wx.qlogo.cn，企业微信联系人图片来自 wework.qpic.cn。启用对应开关后才读取通知里的图片链接。图片服务器可见你的 IP 和请求时间，可能据此推断收到消息的时间。请求不带 Cookie。你设置的会话头像优先。")
@@ -891,9 +910,8 @@ struct LyricView: View {
         Form {
             Section {
                 IslandPreview(mode: .music, s: store.s)
-                    .padding(.vertical, 18)
                     .ikStageRow()
-                IKGlassToggle("显示歌词", isOn: $store.s.lyric)
+                IKSettingsToggle("显示歌词", isOn: $store.s.lyric)
             }
 
             Section {
@@ -1022,7 +1040,7 @@ struct LyricView: View {
             ForEach(pluginStatus, id: \.self) { line in
                 Text(line).font(.footnote).foregroundStyle(.secondary)
             }
-            IKGlassToggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
+            IKSettingsToggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
                 .onChange(of: store.s.hostLyrics) { on in
                     // 每次打开都换一个编号：插件因为崩溃保护自动停用过的话，看到新编号会再试一次
                     if on { store.s.hostLyricsEpoch += 1 }
@@ -1083,7 +1101,7 @@ struct LyricView: View {
     // 联网匹配：可选，默认关
     private var networkSection: some View {
         Section {
-            IKGlassToggle("缺少本机歌词时联网补全", isOn: $store.s.netLyrics)
+            IKSettingsToggle("缺少本机歌词时联网补全", isOn: $store.s.netLyrics)
                 .onChange(of: store.s.netLyrics) { on in
                     // 悬浮窗收到开关后马上处理当前这首；联网结果一般几秒内回来，再刷新一次数据来源
                     refreshSource()
@@ -1106,15 +1124,14 @@ struct CoverView: View {
         Form {
             Section {
                 IslandPreview(mode: .music, s: store.s)
-                    .padding(.vertical, 18)
                     .ikStageRow()
-                IKGlassToggle("封面转动", isOn: $store.s.spin)
+                IKSettingsToggle("封面转动", isOn: $store.s.spin)
                 SliderRow(title: "转一圈用时", value: $store.s.spinSeconds, range: 3...20, step: 1, unit: " 秒")
-                IKGlassToggle("暂停播放时停转", isOn: $store.s.pauseStops)
+                IKSettingsToggle("暂停播放时停转", isOn: $store.s.pauseStops)
             }
 
             Section {
-                IKGlassToggle("播放进度环", isOn: $store.s.progressRing)
+                IKSettingsToggle("播放进度环", isOn: $store.s.progressRing)
                 ColorModeRow(title: "进度环颜色", mode: $store.s.ringColorMode, hex: $store.s.ringColor)
             } footer: {
                 Text("进度沿胶囊边缘从顶部顺时针走，走满一圈表示这首歌播完。")
@@ -1134,7 +1151,7 @@ private struct CapsuleLayoutSection: View {
     var body: some View {
         Section("胶囊位置与大小") {
             ForEach(styles, id: \.self) { style in
-                IKGlassLink(style.title) { CapsuleLayoutEditor(style: style) }
+                IKSettingsLink(style.title) { CapsuleLayoutEditor(style: style) }
             }
         }
     }
@@ -1288,7 +1305,7 @@ struct AppearanceView: View {
                         case .dispersion: opticalSlider(glassAdjustment.rawValue, \.dispersion, step: 0.05, format: "%.2f", unit: "")
                         }
                     }.id(glassAdjustment)
-                    IKGlassLink("调整通知位置并在屏幕顶部预览") { CapsuleLayoutEditor(style: .notification) }
+                    IKSettingsLink("调整通知位置并在屏幕顶部预览") { CapsuleLayoutEditor(style: .notification) }
                     IKActionButton("恢复默认玻璃设置") {
                         var settings = store.s
                         settings.glassOptics = IKDefaultGlassOptics()
@@ -1307,15 +1324,15 @@ struct AppearanceView: View {
             levelSection
 
             Section {
-                IKGlassToggle("录屏提示", isOn: $store.s.recordIndicator)
+                IKSettingsToggle("录屏提示", isOn: $store.s.recordIndicator)
             } footer: {
                 Text("开始和结束录屏各提示一次；录屏期间没放歌时显示红点和时长；想停止录屏时点一下岛，岛会让开几秒，露出系统自己的录屏指示以便点它停止。")
             }
 
             Section {
-                IKGlassColor("强调色", hex: $store.s.accent)
+                IKSettingsColor("强调色", hex: $store.s.accent)
             } footer: {
-                Text("强调色用在岛上的音柱、默认的歌词颜色，以及本应用的开关和按钮上。")
+                Text("强调色用于岛上的音柱、默认歌词颜色及部分设置控件。")
             }
         }
         .navigationTitle("外观与动画")
@@ -1342,11 +1359,10 @@ struct AppearanceView: View {
     // 流光描边与呼吸背光：预览 + 两个开关 + 颜色预设 + 转一圈用时
     private var glowSection: some View {
         Section {
-            IslandPreview(mode: .music, s: store.s)
-                .padding(.vertical, 18)
+            IslandPreview(mode: .music, s: store.s, showGlow: true)
                 .ikStageRow()
-            if !store.s.liquidGlass { IKGlassToggle("流光描边", isOn: $store.s.glowBorder) }
-            IKGlassToggle("呼吸背光", isOn: $store.s.glowBacklight)
+            if !store.s.liquidGlass { IKSettingsToggle("流光描边", isOn: $store.s.glowBorder) }
+            IKSettingsToggle("呼吸背光", isOn: $store.s.glowBacklight)
             if store.s.glowBacklight {
                 SliderRow(title: "背光范围", value: $store.s.backlightRadius, range: 16...48, step: 1, format: "%.0f", unit: " pt")
             }
@@ -1401,8 +1417,8 @@ struct AppearanceView: View {
             SliderRow(title: "比开孔宽出", value: $store.s.coverExtraWidth, range: -6...40, step: 0.5, format: "%.1f")
             SliderRow(title: "比开孔高出", value: $store.s.coverExtraHeight, range: -4...16, step: 0.5, format: "%.1f")
             SliderRow(title: "上下位置", value: $store.s.coverOffsetY, range: -8...8, step: 0.5, format: "%.1f")
-            IKGlassToggle("贴合原生岛", isOn: $store.s.fitSystemIsland)
-            IKGlassToggle("显示校准描边", isOn: Binding(get: { calibrating }, set: { setCalibrating($0) }))
+            IKSettingsToggle("贴合原生岛", isOn: $store.s.fitSystemIsland)
+            IKSettingsToggle("显示校准描边", isOn: Binding(get: { calibrating }, set: { setCalibrating($0) }))
             IKActionButton("恢复默认", systemImage: "arrow.counterclockwise") {
                 store.s.coverExtraWidth = 3
                 store.s.coverExtraHeight = 3
@@ -1591,13 +1607,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "按 Liquid Glass 参考仓库重做设置页：能按的东西都是玻璃（含进入下一页、取色、单选、流光预设），内容按“标题贴行首、取值贴行尾”排，不再是一排居中的药丸。",
-        "进入各功能的一行有彩色图标、当前状态和箭头；取色行显示色号和色块；流光预设是一层玻璃盖在整条渐变上。",
-        "按住开关、拖滑杆、按一行玻璃时，涨开的部分和阴影不再被切方；点开关的标题也能拨动它。",
-        "一行玻璃没画出来时立刻交还系统控件；卡在屏幕下沿的一行保持系统样式，不会被切成半截。",
-        "网页还没加载好的时候，设置页也是一张完整可用的界面。",
+        "首页和子菜单使用系统分组列表与开关。",
+        "岛形和逐字歌词在山景壁纸上预览，折射测试条纹可在外观页单独打开。",
+        "自定义颜色在半屏抽屉内试色，点完成保存。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.49", "玻璃行失去首帧时交还系统控件"),
         ("0.7.48", "设置页能按的东西都是玻璃，内容贴着两边排"),
         ("0.7.47", "设置页改用系统列表排版，玻璃留给控件"),
         ("0.7.46", "修复静止开关和滑杆误报绘图超时，网页被回收后可在前台恢复"),

@@ -914,64 +914,45 @@ private struct GlassAnchor: UIViewRepresentable {
 
 // MARK: - 设置页的一行
 //
-// 参考仓库（liquid-glass）里，能按的东西用玻璃（SKILL.md 的 Press 一行写明“一个玻璃按钮，
-// 或者一个长成玻璃按钮样子的跳转链接”），承载它们的面板用普通背景（layout.md）。
-// 同一篇还定了摆法：“标题贴行首、取值贴行尾”，浮在中间就是摆错了位置。
-// 所以这里的一行是一整块玻璃，里面左右分开排；玻璃还没画出来（或者画不出来）时，
-// 看到的是 GlassMarker 里同样左右分开排的原生一行，不是一块色块。
 @available(iOS 16.0, *)
-struct IKGlassRow: View {
-    var title: String
-    var caption: String = ""
-    var detail: String = ""
-    var iconName: String? = nil
-    var iconFill: Color? = nil
-    var swatch: String? = nil
-    var chevron = false
-    var check: Bool? = nil
-    var minHeight: CGFloat = IKGlassMetrics.row
-    var action: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        var item: [String:Any] = ["type":"row","label":title,"compact":false,"chevron":chevron]
-        if !caption.isEmpty { item["caption"] = caption }
-        if !detail.isEmpty { item["detail"] = detail }
-        if let swatch { item["swatch"] = swatch }
-        if let check { item["check"] = check }
-        if let iconName {
-            item["iconName"] = iconName
-            if let iconFill { item["iconFill"] = iconFill.hexString }
-            // 网页那一层画的是位图：有色块时用白色图标，没有色块时跟着明暗模式走
-            item["icon"] = IKSymbolImage.dataURI(iconName, tint: iconFill != nil ? .white : (scheme == .dark ? .white : .black))
-        }
-        return GlassAnchor(item) { event, _ in if event == "press" { action() } }
-            .frame(maxWidth: .infinity, minHeight: minHeight)
-    }
-}
-
-// 进入下一页的一行
-@available(iOS 16.0, *)
-struct IKGlassLink<Destination: View>: View {
+struct IKSettingsLink<Destination: View>: View {
     let title: String
     var detail: String
     var icon: String?
     var color: Color?
     @ViewBuilder var destination: () -> Destination
-    @State private var active = false
-    init(_ title: String, detail: String = "", icon: String? = nil, color: Color? = nil, @ViewBuilder destination: @escaping () -> Destination) {
-        self.title = title; self.detail = detail; self.icon = icon; self.color = color; self.destination = destination
+
+    init(_ title: String, detail: String = "", icon: String? = nil, color: Color? = nil,
+         @ViewBuilder destination: @escaping () -> Destination) {
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+        self.color = color
+        self.destination = destination
     }
+
     var body: some View {
-        IKGlassRow(title: title, detail: detail, iconName: icon, iconFill: icon == nil ? nil : (color ?? .accentColor), chevron: true) {
-            active = true
+        NavigationLink(destination: destination()) {
+            HStack(spacing: 12) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(color ?? .gray, in: RoundedRectangle(cornerRadius: 7))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                Spacer(minLength: 6)
+                if !detail.isEmpty {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: 32)
         }
-        .background(NavigationLink(isActive: $active, destination: destination) { EmptyView() }.hidden())
     }
 }
 
-// 从几项里选一项的一行：选中的打勾
 @available(iOS 16.0, *)
 struct IKChoiceRow: View {
     let title: String
@@ -982,21 +963,44 @@ struct IKChoiceRow: View {
         self.title = title; self.detail = detail; self.selected = selected; self.action = action
     }
     var body: some View {
-        IKGlassRow(title: title, caption: detail, check: selected,
-                   minHeight: detail.isEmpty ? IKGlassMetrics.row : 60, action: action)
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark").foregroundStyle(Color(uiColor: .systemBlue)) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-// 取色的一行：标题贴行首，色号和色块贴行尾
 @available(iOS 16.0, *)
-struct IKGlassColor: View {
+struct IKSettingsColor: View {
     let title: String
     @Binding var hex: String
     @State private var open = false
     init(_ title: String, hex: Binding<String>) { self.title = title; _hex = hex }
+
     var body: some View {
-        IKGlassRow(title: title, detail: hex.uppercased(), swatch: hex) { open = true }
-            .sheet(isPresented: $open) { GlassColorSheet(hex: $hex, close: { open = false }) }
+        Button { open = true } label: {
+            LabeledContent(title) {
+                Text(hex.uppercased()).font(.subheadline.monospacedDigit())
+                Circle().fill(Color(hex: hex)).frame(width: 24, height: 24)
+                    .overlay(Circle().strokeBorder(.secondary.opacity(0.35)))
+            }
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $open) {
+            IKColorDrawer(title: title, initial: hex) { hex = $0 }
+        }
     }
 }
 
@@ -1046,44 +1050,22 @@ enum IKSymbolImage {
 
 // MARK: - 玻璃控件
 
-// 开关：标题由原生画，玻璃只画开关本体（参考仓库：Switch 居中放在一行里）
 @available(iOS 16.0, *)
-struct IKGlassToggle: View {
-    var title: String
+struct IKSettingsToggle: View {
+    let title: String
     @Binding var isOn: Bool
-    var compact: Bool
-    var confirmed: Bool
-    init(_ title: String, isOn: Binding<Bool>, compact: Bool = false, confirmed: Bool = false) {
-        self.confirmed = confirmed
+    let compact: Bool
+
+    init(_ title: String, isOn: Binding<Bool>, compact: Bool = false) {
         self.title = title; _isOn = isOn; self.compact = compact
     }
-    private var control: some View {
-        GlassAnchor(["type":"switch","label":title,"value":isOn,"compact":true,"confirmedSwitch":confirmed]) { event, raw in
-            if event == "change", let value = raw as? Bool, isOn != value { isOn = value }
-        }
-        .frame(width: IKGlassMetrics.switchWidth, height: IKGlassMetrics.row)
-    }
+
     var body: some View {
-        if compact {
-            control
-        } else {
-            HStack(spacing: 12) {
-                // 点标题也要能拨动开关：基线里标题是开关自己的 label，点得动，
-                // 标题挪到原生之后要把这个行为带回来（审查 #643）
-                Button { isOn.toggle() } label: {
-                    HStack(spacing: 0) {
-                        Text(title)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHidden(true)
-                control
-            }
-        }
+        let control = Toggle(title, isOn: $isOn)
+            .toggleStyle(.switch)
+            .tint(Color(uiColor: .systemGreen))
+        if compact { control.labelsHidden().fixedSize() }
+        else { control }
     }
 }
 
@@ -1098,7 +1080,7 @@ struct IKGlassChoice<Value: Hashable>: View {
         self.title = title; _choice = selection; self.options = options; self.menu = menu
     }
     private var control: some View {
-        GlassAnchor(["type":menu ? "select" : "tabs","label":title,
+        GlassAnchor(["type":"tabs","label":title,
                      "value":String(options.firstIndex { $0.1 == choice } ?? -1),"choices":options.map { $0.0 }]) { event, raw in
             if event == "change", let str = raw as? String, let i = Int(str), options.indices.contains(i) {
                 choice = options[i].1
@@ -1107,14 +1089,13 @@ struct IKGlassChoice<Value: Hashable>: View {
     }
     var body: some View {
         if menu {
-            HStack(spacing: 12) {
-                Text(title)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-                Spacer(minLength: 8)
-                control.frame(width: IKGlassMetrics.selectWidth(options.map { $0.0 }), height: IKGlassMetrics.row)
+            Picker(title, selection: $choice) {
+                ForEach(options.indices, id: \.self) { index in
+                    Text(options[index].0).tag(options[index].1)
+                }
             }
+            .pickerStyle(.menu)
+            .tint(.secondary)
         } else {
             control.frame(maxWidth: .infinity).frame(height: IKGlassMetrics.row)
         }
@@ -1149,11 +1130,6 @@ struct IKGlassSlider: View {
 @available(iOS 16.0, *)
 enum IKGlassMetrics {
     static let row: CGFloat = 48          // 一行里所有控件同一个高度
-    static let switchWidth: CGFloat = 64
-    // 选择器按最长的一项定宽：太窄会把选项截断，太宽会把标题挤没
-    static func selectWidth(_ options: [String]) -> CGFloat {
-        min(216, max(104, ceil(textWidth(options)) + 58))
-    }
     // 行尾的小按钮按自己的字定宽，不用一个固定值，否则“复制”“检查”这种会被截成“复…”
     static func compactWidth(_ title: String, icon: Bool) -> CGFloat {
         min(168, max(68, ceil(textWidth([title])) + (icon ? 30 : 0) + 34))
@@ -1182,35 +1158,123 @@ struct IKActionButton: View {
         self.iconColor = iconColor; self.action = action
     }
     var body: some View {
-        var item: [String:Any] = ["type":"button","label":title,"compact":compact]
+        if !compact {
+            Button(role: kind == .destructive ? .destructive : nil, action: action) {
+                HStack {
+                    if let systemImage { Image(systemName: systemImage).foregroundColor(iconColor) }
+                    Text(title)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .tint(kind == .destructive ? .red : Color(uiColor: .systemBlue))
+        } else {
+            compactButton
+        }
+    }
+
+    private var compactButton: some View {
+        var item: [String:Any] = ["type":"button","label":title,"compact":true]
         item["tint"] = kind == .destructive ? "#f2adb4" : kind == .primary ? store.s.accent : nil
         if let systemImage { item["icon"] = IKSymbolImage.dataURI(systemImage, tint: iconColor ?? (scheme == .dark ? .white : .black)) }
-        let width = compact ? IKGlassMetrics.compactWidth(title, icon: systemImage != nil) : nil
         return GlassAnchor(item) { event, _ in if event == "press" { action() } }
-            .frame(width: width)
-            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 40 : IKGlassMetrics.row)
+            .frame(width: IKGlassMetrics.compactWidth(title, icon: systemImage != nil), height: 44)
+    }
+}
+
+// 设置文件使用 24 位 sRGB，拖动期间只更新抽屉内的草稿。
+struct IKColorDraft {
+    private var rgb: UInt32
+    init(_ hex: String) {
+        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        rgb = digits.count == 6 ? UInt32(digits, radix: 16) ?? 0 : 0
+    }
+    var hex: String { String(format: "#%06X", rgb) }
+
+    enum Channel: Int, CaseIterable {
+        case red = 16, green = 8, blue = 0
+        var label: String {
+            switch self { case .red: return "红"; case .green: return "绿"; case .blue: return "蓝" }
+        }
+    }
+
+    subscript(channel: Channel) -> Double {
+        get { Double((rgb >> channel.rawValue) & 255) }
+        set {
+            guard newValue.isFinite else { return }
+            let byte = UInt32(min(255, max(0, newValue.rounded())))
+            rgb = (rgb & ~(255 << channel.rawValue)) | (byte << channel.rawValue)
+        }
     }
 }
 
 @available(iOS 16.0, *)
-private struct GlassColorSheet: UIViewControllerRepresentable {
-    @Binding var hex: String
-    var close: () -> Void
-    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
-        var parent: GlassColorSheet
-        init(_ parent: GlassColorSheet) { self.parent = parent }
-        func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-            parent.hex = Color(uiColor: viewController.selectedColor).hexString
+struct IKColorDrawer: View {
+    let title: String
+    let save: (String) -> Void
+    @State private var draft: IKColorDraft
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, initial: String, save: @escaping (String) -> Void) {
+        self.title = title
+        self.save = save
+        _draft = State(initialValue: IKColorDraft(initial))
+    }
+
+    private let palette = [("红", "#FF453A"), ("橙", "#FF9F0A"), ("黄", "#FFD60A"), ("绿", "#34C759"),
+                           ("青", "#30B0C7"), ("蓝", "#007AFF"), ("紫", "#AF52DE"), ("粉", "#FF375F"),
+                           ("白", "#FFFFFF"), ("黑", "#000000")]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Circle().fill(Color(hex: draft.hex)).frame(width: 28, height: 28)
+                            .overlay(Circle().strokeBorder(.secondary.opacity(0.4)))
+                        Text(draft.hex).font(.body.monospacedDigit())
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 0) {
+                        ForEach(palette, id: \.1) { name, hex in
+                            let color = Color(hex: hex)
+                            Button { draft = IKColorDraft(hex) } label: {
+                                Circle().fill(color)
+                                    .overlay(Circle().strokeBorder(.secondary.opacity(0.35)))
+                                    .overlay { if hex == draft.hex {
+                                        Image(systemName: "checkmark").foregroundStyle(color.ikOnColor)
+                                    } }
+                                    .frame(width: 30, height: 30)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(name + "色")
+                            .accessibilityAddTraits(hex == draft.hex ? .isSelected : [])
+                        }
+                    }
+                    ForEach(IKColorDraft.Channel.allCases, id: \.self) { channel in
+                        let name = channel.label
+                        let value = Binding(get: { draft[channel] }, set: { draft[channel] = $0 })
+                        HStack(spacing: 12) {
+                            Text(name)
+                            Slider(value: value, in: 0...255, step: 1) { Text(name) }
+                                .accessibilityValue(String(Int(value.wrappedValue)))
+                            Text(String(Int(value.wrappedValue))).monospacedDigit().frame(minWidth: 32, alignment: .trailing)
+                        }.frame(minHeight: 44)
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 8)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { save(draft.hex); dismiss() } }
+            }
         }
-        func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) { parent.close() }
+        .tint(Color(uiColor: .systemBlue))
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIViewController(context: Context) -> UIColorPickerViewController {
-        let controller = UIColorPickerViewController()
-        controller.supportsAlpha = false
-        controller.selectedColor = UIColor(Color(hex: hex))
-        controller.delegate = context.coordinator
-        return controller
-    }
-    func updateUIViewController(_ controller: UIColorPickerViewController, context: Context) { context.coordinator.parent = self }
 }
