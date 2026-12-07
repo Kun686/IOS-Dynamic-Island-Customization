@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		CC2A77302B6AADB400796650 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CC2A772F2B6AADB400796650 /* Settings.bundle */; };
+		158000000000000000000005 /* GlassSettings in Resources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000004 /* GlassSettings */; };
 		CC654E0F2DABD9C200D54F83 /* ActivateHUDIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8DDA8E2B654DC8001C7C9E /* ActivateHUDIntent.swift */; };
 		CC654E102DABD9C200D54F83 /* TSSettingsIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */; };
 		CC654E112DABD9C200D54F83 /* HUDHelper.mm in Sources */ = {isa = PBXBuildFile; fileRef = CC711D1E2B5BF5C6007235A6 /* HUDHelper.mm */; };
@@ -50,6 +51,7 @@
 		CC654E3D2DABD9C200D54F83 /* icon.png in Resources */ = {isa = PBXBuildFile; fileRef = CC711D922B5BFE66007235A6 /* icon.png */; };
 		CC654E3E2DABD9C200D54F83 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = CC711D8E2B5BFD50007235A6 /* InfoPlist.strings */; };
 		CC654E3F2DABD9C200D54F83 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CC2A772F2B6AADB400796650 /* Settings.bundle */; };
+		158000000000000000000006 /* GlassSettings in Resources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000004 /* GlassSettings */; };
 		CC654E402DABD9C200D54F83 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CC711D872B5BFCC4007235A6 /* Localizable.strings */; };
 		CC654E412DABD9C200D54F83 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC711D102B5BF551007235A6 /* Assets.xcassets */; };
 		CC711D112B5BF551007235A6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC711D102B5BF551007235A6 /* Assets.xcassets */; };
@@ -98,9 +100,11 @@
 		CC9130A32B616C18006E3280 /* HUDBackdropView.mm in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A22B616C18006E3280 /* HUDBackdropView.mm */; };
 		CC9130A72B62A33A006E3280 /* TSSettingsIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */; };
 		CC9130AD2B62A33A006E3280 /* IKComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AA2B62A33A006E3280 /* IKComponents.swift */; };
+		158000000000000000000002 /* IKGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000001 /* IKGlassControls.swift */; };
 		CC9130AE2B62A33A006E3280 /* IKStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AB2B62A33A006E3280 /* IKStore.swift */; };
 		CC9130AF2B62A33A006E3280 /* IKViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AC2B62A33A006E3280 /* IKViews.swift */; };
 		CC9130B02B62A33A006E3280 /* IKComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AA2B62A33A006E3280 /* IKComponents.swift */; };
+		158000000000000000000003 /* IKGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000001 /* IKGlassControls.swift */; };
 		CC9130B12B62A33A006E3280 /* IKStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AB2B62A33A006E3280 /* IKStore.swift */; };
 		CC9130B22B62A33A006E3280 /* IKViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AC2B62A33A006E3280 /* IKViews.swift */; };
 		CC9130C02B62A33A006E3280 /* IKController.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B32B62A33A006E3280 /* IKController.m */; };
@@ -127,6 +131,7 @@
 		0F43B7702B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/Localizable.strings; sourceTree = "<group>"; };
 		0F43B7712B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		CC2A772F2B6AADB400796650 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; name = Settings.bundle; path = Resources/Settings.bundle; sourceTree = SOURCE_ROOT; };
+		158000000000000000000004 /* GlassSettings */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GlassSettings; path = Resources/GlassSettings; sourceTree = SOURCE_ROOT; };
 		CC654E032DABD94300D54F83 /* AssertionServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = AssertionServices.Sim.tbd; sourceTree = "<group>"; };
 		CC654E052DABD94A00D54F83 /* IOKit.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = IOKit.Sim.tbd; sourceTree = "<group>"; };
 		CC654E072DABD95200D54F83 /* BackBoardServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = BackBoardServices.Sim.tbd; sourceTree = "<group>"; };
@@ -226,6 +231,7 @@
 		CC9130A52B62A262006E3280 /* hudapp-bridging-header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "hudapp-bridging-header.h"; sourceTree = "<group>"; };
 		CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSSettingsIndex.swift; sourceTree = "<group>"; };
 		CC9130AA2B62A33A006E3280 /* IKComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKComponents.swift; sourceTree = "<group>"; };
+		158000000000000000000001 /* IKGlassControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKGlassControls.swift; sourceTree = "<group>"; };
 		CC9130AB2B62A33A006E3280 /* IKStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKStore.swift; sourceTree = "<group>"; };
 		CC9130AC2B62A33A006E3280 /* IKViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKViews.swift; sourceTree = "<group>"; };
 		CC9130B32B62A33A006E3280 /* IKController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKController.m; sourceTree = "<group>"; };
@@ -304,6 +310,7 @@
 				CC9130A52B62A262006E3280 /* hudapp-bridging-header.h */,
 				CC711D812B5BFA64007235A6 /* Info.plist */,
 				CC2A772F2B6AADB400796650 /* Settings.bundle */,
+				158000000000000000000004 /* GlassSettings */,
 				CC711D872B5BFCC4007235A6 /* Localizable.strings */,
 				CC711D8E2B5BFD50007235A6 /* InfoPlist.strings */,
 			);
@@ -346,6 +353,7 @@
 				CC711D472B5BF5C6007235A6 /* TSEventFetcher.mm */,
 				CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */,
 				CC9130AA2B62A33A006E3280 /* IKComponents.swift */,
+				158000000000000000000001 /* IKGlassControls.swift */,
 				CC9130AB2B62A33A006E3280 /* IKStore.swift */,
 				CC9130AC2B62A33A006E3280 /* IKViews.swift */,
 				CC9130B32B62A33A006E3280 /* IKController.m */,
@@ -550,6 +558,7 @@
 				CC654E3D2DABD9C200D54F83 /* icon.png in Resources */,
 				CC654E3E2DABD9C200D54F83 /* InfoPlist.strings in Resources */,
 				CC654E3F2DABD9C200D54F83 /* Settings.bundle in Resources */,
+				158000000000000000000006 /* GlassSettings in Resources */,
 				CC654E402DABD9C200D54F83 /* Localizable.strings in Resources */,
 				CC654E412DABD9C200D54F83 /* Assets.xcassets in Resources */,
 			);
@@ -562,6 +571,7 @@
 				CC711D932B5BFE6A007235A6 /* icon.png in Resources */,
 				CC711D8C2B5BFD50007235A6 /* InfoPlist.strings in Resources */,
 				CC2A77302B6AADB400796650 /* Settings.bundle in Resources */,
+				158000000000000000000005 /* GlassSettings in Resources */,
 				CC711D852B5BFCC4007235A6 /* Localizable.strings in Resources */,
 				CC711D112B5BF551007235A6 /* Assets.xcassets in Resources */,
 			);
@@ -577,6 +587,7 @@
 				CC654E0F2DABD9C200D54F83 /* ActivateHUDIntent.swift in Sources */,
 				CC654E102DABD9C200D54F83 /* TSSettingsIndex.swift in Sources */,
 				CC9130AD2B62A33A006E3280 /* IKComponents.swift in Sources */,
+				158000000000000000000002 /* IKGlassControls.swift in Sources */,
 				CC9130AE2B62A33A006E3280 /* IKStore.swift in Sources */,
 				CC9130AF2B62A33A006E3280 /* IKViews.swift in Sources */,
 				CC9130C02B62A33A006E3280 /* IKController.m in Sources */,
@@ -629,6 +640,7 @@
 				CC8DDA8F2B654DC8001C7C9E /* ActivateHUDIntent.swift in Sources */,
 				CC9130A72B62A33A006E3280 /* TSSettingsIndex.swift in Sources */,
 				CC9130B02B62A33A006E3280 /* IKComponents.swift in Sources */,
+				158000000000000000000003 /* IKGlassControls.swift in Sources */,
 				CC9130B12B62A33A006E3280 /* IKStore.swift in Sources */,
 				CC9130B22B62A33A006E3280 /* IKViews.swift in Sources */,
 				CC9130C52B62A33A006E3280 /* IKController.m in Sources */,

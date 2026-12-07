@@ -3,158 +3,7 @@ import SwiftUI
 // 设置界面用系统的 Form / List、系统字体和语义颜色，跟随系统的浅色 / 深色。
 // 这个文件里是各页共用的部件：操作按钮的样式、岛的预览（深色舞台）、流光描边和呼吸背光、几种设置行
 
-// MARK: - 操作按钮
-
-// 操作按钮的样式：圆角矩形底色 + 清晰的文字，一眼看得出能点。
-// 按下：缩到 0.96（偏硬的弹簧）并出现较深的内阴影；松开：用阻尼较小的弹簧回弹，会略微超过 1 再回到 1。
-// 主要（强调色实底）/ 次要（系统灰底）/ 破坏性（红）三种外观
-@available(iOS 16.0, *)
-struct IKPressButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, destructive }
-    var kind: Kind = .secondary
-    var compact = false   // 紧凑：不撑满整行，用在行尾的小按钮（复制、删除）
-    var tick = 0          // 动作每触发一次加一（由 IKActionButton 传进来），用来给轻点补一次按压反馈
-
-    func makeBody(configuration: Configuration) -> some View {
-        IKPressButtonBody(configuration: configuration, kind: kind, compact: compact, tick: tick)
-    }
-}
-
-@available(iOS 16.0, *)
-private struct IKPressButtonBody: View {
-    let configuration: ButtonStyleConfiguration
-    let kind: IKPressButtonStyle.Kind
-    let compact: Bool
-    let tick: Int
-
-    @EnvironmentObject private var store: Store
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
-    @State private var pressedAt = Date.distantPast
-    @State private var longReleaseAt = Date.distantPast
-
-    // 压下：偏硬、基本不回弹。松开：阻尼比 0.42，从 0.96 回到 1 时会冲过头约 1%
-    private static let pressSpring = Animation.spring(response: 0.16, dampingFraction: 0.86)
-    private static let releaseSpring = Animation.spring(response: 0.34, dampingFraction: 0.42)
-
-    private var fill: Color {
-        switch kind {
-        case .primary: return Color(hex: store.s.accent)
-        case .secondary: return Color(UIColor.secondarySystemFill)
-        case .destructive: return Color.red.opacity(scheme == .dark ? 0.24 : 0.14)
-        }
-    }
-
-    private var text: Color {
-        switch kind {
-        case .primary: return Color(hex: store.s.accent).ikOnColor
-        case .secondary: return .primary
-        case .destructive: return .red
-        }
-    }
-
-    var body: some View {
-        let pressed = configuration.isPressed || pulse
-        let shape = RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
-        configuration.label
-            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .foregroundColor(text)
-            .padding(.horizontal, compact ? 12 : 14)
-            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 34 : 46)
-            .background {
-                shape.fill(fill)
-                // 内阴影单独一层，按下时淡入：上边缘压暗，看起来是陷下去的
-                shape.fill(fill.shadow(.inner(color: .black.opacity(scheme == .dark ? 0.75 : 0.42), radius: 5, x: 0, y: 3)))
-                    .opacity(pressed ? 1 : 0)
-            }
-            .opacity(isEnabled ? 1 : 0.4)
-            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
-            .animation(pressed ? Self.pressSpring : Self.releaseSpring, value: pressed)
-            .padding(.vertical, compact ? 5 : 0)
-            .contentShape(Rectangle())
-            .onChange(of: configuration.isPressed) { down in
-                if down { pressedAt = Date() }
-                else if Date().timeIntervalSince(pressedAt) > 0.12 { longReleaseAt = Date() }
-            }
-            .onChange(of: tick) { _ in
-                // 列表里的触摸有延迟，轻点时 isPressed 往往一闪而过，看不出按压。
-                // 这种情况补一次完整的“压下 → 回弹”；已经按住、看到过压下的（刚刚才松手）不再补
-                DispatchQueue.main.async {
-                    guard Date().timeIntervalSince(longReleaseAt) > 0.3 else { return }
-                    pulse = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { pulse = false }
-                }
-            }
-    }
-}
-
-// 用上面样式的操作按钮：“全部启用”“回到正中”“从相册选择”这类
-@available(iOS 16.0, *)
-struct IKActionButton: View {
-    var title: String
-    var systemImage: String?
-    var kind: IKPressButtonStyle.Kind
-    var compact: Bool
-    var action: () -> Void
-
-    @State private var tick = 0
-
-    init(_ title: String, systemImage: String? = nil, kind: IKPressButtonStyle.Kind = .secondary,
-         compact: Bool = false, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.kind = kind
-        self.compact = compact
-        self.action = action
-    }
-
-    var body: some View {
-        Button {
-            tick += 1
-            action()
-        } label: {
-            HStack(spacing: 6) {
-                if let systemImage = systemImage {
-                    Image(systemName: systemImage).accessibilityHidden(true)
-                }
-                Text(title)
-            }
-        }
-        .buttonStyle(IKPressButtonStyle(kind: kind, compact: compact, tick: tick))
-    }
-}
-
-// 一行里并排几个可点的小块（流光预设的色块）用的样式：按下时缩一点
-@available(iOS 16.0, *)
-struct IKSwatchButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
-    }
-}
-
 // MARK: - 设置行
-
-// 首页列表里的图标：和系统设置一样，彩色圆角方块里一个白色的 SF Symbol
-@available(iOS 16.0, *)
-struct IKSettingsIcon: View {
-    var systemName: String
-    var color: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(.white)
-            .frame(width: 29, height: 29)
-            .background(color, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
 
 // 应用图标（或自定义的通知图标）。没有图时用系统灰底占位
 @available(iOS 16.0, *)
@@ -193,10 +42,10 @@ struct SliderRow: View {
         let shown = String(format: format, value) + unit
         VStack(alignment: .leading, spacing: 2) {
             LabeledContent(title) { Text(shown).monospacedDigit() }
-            Slider(value: $value, in: range, step: step, label: { Text(title) }, onEditingChanged: { active in
+            IKGlassSlider(title: title, value: $value, range: range, step: step, displayValue: shown) { active in
                 editing = active
                 store.setSliderEditing(active)
-            })
+            }
                 .accessibilityValue(shown)
         }
         .onDisappear {
@@ -215,17 +64,11 @@ struct ColorModeRow: View {
     var allowsDefault = false
 
     var body: some View {
-        Picker(title, selection: $mode) {
-            if allowsDefault { Text("默认（白色）").tag(3) }
-            Text("强调色").tag(0)
-            Text("跟随封面").tag(1)
-            Text("自定义").tag(2)
-        }
-        .pickerStyle(.menu)
+        IKGlassChoice(title, selection: $mode,
+                      (allowsDefault ? [("默认（白色）", 3)] : []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
+                      menu: true)
         if mode == 2 {
-            ColorPicker("自定义\(title)", selection: Binding(
-                get: { Color(hex: hex) },
-                set: { hex = $0.hexString }), supportsOpacity: false)
+            IKGlassColor("自定义\(title)", hex: $hex)
         }
     }
 }
@@ -342,44 +185,13 @@ struct IKGlowPresetPicker: View {
     var accent: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
+        let columns = [GridItem(.adaptive(minimum: 84), spacing: 8)]
+        LazyVGrid(columns: columns, spacing: 8) {
             ForEach(IKGlowPreset.all) { preset in
-                let on = preset.id == selection
-                let colors = preset.colors(accent: accent)
-                Button {
-                    selection = preset.id
-                } label: {
-                    VStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(AngularGradient(colors: colors + colors.prefix(1), center: .center))
-                            .frame(width: 34, height: 34)
-                            .overlay {
-                                if on {
-                                    Image(systemName: "checkmark")
-                                        .font(.footnote.weight(.bold))
-                                        .foregroundColor(.white)
-                                        .shadow(color: .black.opacity(0.7), radius: 1.5)
-                                }
-                            }
-                            .padding(4)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2))
-                        Text(preset.name)
-                            .font(.caption2)
-                            .foregroundColor(on ? .primary : .secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(IKSwatchButtonStyle())
-                .accessibilityLabel(preset.name)
-                .accessibilityAddTraits(on ? .isSelected : [])
+                IKActionButton(preset.name, systemImage: selection == preset.id ? "checkmark" : nil,
+                               fill: preset.hex.first ?? accent, selected: selection == preset.id) { selection = preset.id }
             }
         }
-        .padding(.vertical, 4)
     }
 }
 
@@ -545,14 +357,9 @@ struct GlassOpticsPreview: View {
             }
             .frame(height: 104)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            Picker("预览播放样式", selection: $playbackStyle) {
-                Text("紧凑").tag(0)
-                Text("歌词").tag(1)
-                Text("悬挂").tag(2)
-            }
-            .pickerStyle(.segmented)
+            IKGlassChoice("预览播放样式", selection: $playbackStyle, [("紧凑", 0), ("歌词", 1), ("悬挂", 2)])
             .disabled(!showGlass)
-            Toggle("显示玻璃", isOn: $showGlass)
+            IKGlassToggle("显示玻璃", isOn: $showGlass)
                 .accessibilityHint("关闭可查看同一位置的原背景")
         }
         .padding(.vertical, 4)

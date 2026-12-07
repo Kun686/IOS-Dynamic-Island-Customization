@@ -15,9 +15,14 @@ CFLAGS="-target $TARGET -fobjc-arc -fmodules -O0 -g -I$SRC/sources -I$SRC/header
 for f in "$SRC/sources/IKIslandView.m" "$SRC/sources/HUDBackdropView.mm" "$SRC/sources/IKPrefs.m" "$SRC/sources/IKLocalAvatar.m" "$SRC/sources/IKLyricsTimeline.m" "$SRC/sources/IKController.m" "$HERE/HarnessStubs.m"; do
   xcrun -sdk iphonesimulator clang $CFLAGS -c "$f" -o "$OUT/$(basename "$f").o"
 done
-xcrun -sdk iphonesimulator swiftc -target $TARGET -parse-as-library -Onone $EXTRA_S -module-name IKHarness \
+GLASS_SWIFT=""
+if [ -f "$SRC/sources/IKGlassControls.swift" ]; then
+  GLASS_SWIFT="$SRC/sources/IKGlassControls.swift"
+  cp -R "$SRC/Resources/GlassSettings" "$OUT/IKHarness.app/"
+fi
+xcrun -sdk iphonesimulator swiftc -target $TARGET -module-cache-path "$OUT/modules" -parse-as-library -Onone $EXTRA_S -module-name IKHarness \
   -import-objc-header "$HERE/harness-bridge.h" -I "$SRC/sources" -I "$SRC/headers" -I "$SRC/supports" -I "$HERE" \
-  "$SRC/sources/IKStore.swift" "$SRC/sources/IKComponents.swift" "$SRC/sources/IKViews.swift" "$HERE/Harness.swift" \
+  "$SRC/sources/IKStore.swift" ${GLASS_SWIFT:+"$GLASS_SWIFT"} "$SRC/sources/IKComponents.swift" "$SRC/sources/IKViews.swift" "$HERE/Harness.swift" \
   "$OUT"/*.o -framework ImageIO -lc++ -o "$OUT/IKHarness.app/IKHarness"
 cp "$HERE/Info.plist" "$OUT/IKHarness.app/Info.plist"
 codesign -s - --force "$OUT/IKHarness.app" >/dev/null 2>&1
