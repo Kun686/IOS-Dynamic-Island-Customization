@@ -441,26 +441,23 @@ private extension View {
 // 给材质预览一张有细节的底图，方便对照边缘和中心。
 @available(iOS 15.0, *)
 struct GlassPreviewPattern: View {
-    var lightHalf = false
+    var tonalRange = false
     var body: some View {
         Canvas { context, size in
             let rect = CGRect(origin: .zero, size: size)
-            context.fill(Path(rect), with: .linearGradient(Gradient(colors: [
-                Color(red: 0.11, green: 0.19, blue: 0.30),
-                Color(red: 0.24, green: 0.40, blue: 0.44)
-            ]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
-            let light = CGRect(x: size.width / 2, y: 0, width: size.width / 2, height: size.height)
-            if lightHalf { context.fill(Path(light), with: .color(.white)) }
+            let colors = tonalRange
+                ? ["263858", "53738B", "B1CFC8", "E6D4A9"]
+                : ["1C304C", "3D6670"]
+            context.fill(Path(rect), with: .linearGradient(Gradient(colors: colors.map { Color(hex: $0) }),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
             var lines = Path()
             for x in stride(from: -size.height, through: size.width, by: 18) {
                 lines.move(to: CGPoint(x: x, y: 0))
                 lines.addLine(to: CGPoint(x: x + size.height, y: size.height))
             }
-            context.stroke(lines, with: .color(.white.opacity(0.21)), lineWidth: 2)
-            if lightHalf {
-                context.clip(to: Path(light))
-                context.stroke(lines, with: .color(.black.opacity(0.6)), lineWidth: 2)
-            }
+            let ink = Gradient(colors: [.white.opacity(0.36), .white.opacity(0.20), .black.opacity(0.32)])
+            context.stroke(lines, with: tonalRange ? .linearGradient(ink, startPoint: .zero,
+                endPoint: CGPoint(x: size.width, y: 0)) : .color(.white.opacity(0.21)), lineWidth: 2)
         }
         .accessibilityHidden(true)
     }
@@ -481,7 +478,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
             addSubview(island)
             island.liquidGlass = true
             island.lyricLines = 1
-            island.setTitle("歌词预览", subtitle: "", playing: false)
+
         }
         required init?(coder: NSCoder) { fatalError() }
 
@@ -490,12 +487,12 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
             guard bounds.width > 0 else { return }
             let size: CGSize
             switch island.state {
-            case .musicCompact: size = CGSize(width: 88, height: 34)
-            case .lyricHang: size = CGSize(width: 172, height: 40)
-            default: size = CGSize(width: 240, height: 54)
+            case .musicCompact: size = CGSize(width: 96, height: 36)
+            case .lyricHang: size = CGSize(width: 196, height: 42)
+            default: size = CGSize(width: 288, height: 64)
             }
             let width = min(bounds.width, size.width)
-            let target = CGRect(x: (bounds.width - width) / 2, y: 12, width: width, height: size.height)
+            let target = CGRect(x: (bounds.width - width) / 2, y: 20, width: width, height: size.height)
             guard target != lastTarget else { return }
             if lastTarget.isEmpty {
                 island.frame = target
@@ -507,6 +504,7 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> Host { Host() }
+    static func dismantleUIView(_ host: Host, coordinator: ()) { host.island.cancelGlassMorph() }
 
     func updateUIView(_ host: Host, context: Context) {
         host.island.glassSurface?.tintPercent = tint
@@ -514,6 +512,8 @@ private struct GlassPlaybackPreview: UIViewRepresentable {
         if host.island.state != state {
             if !host.island.bounds.isEmpty { host.island.prepareForGlassStyleChange() }
             host.island.state = state
+            host.island.lyricLines = state == .lyric ? 2 : 1
+            host.island.setLyric("海风轻轻掠过耳边", title: "海岸线", lineDuration: 4, elapsed: 1.6, playing: false)
             host.setNeedsLayout()
         }
     }
@@ -525,32 +525,37 @@ struct GlassOpticsPreview: View {
     var optics: IKGlassOptics
     @State private var showGlass = true
     @State private var playbackStyle = 0
-    private let styles: [IKState] = [.lyric, .lyricHang, .musicCompact]
+    private let styles: [IKState] = [.musicCompact, .lyric, .lyricHang]
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             ZStack {
-                GlassPreviewPattern(lightHalf: true)
-                if showGlass {
-                    Button {
-                        playbackStyle = (playbackStyle + 1) % styles.count
-                    } label: {
-                        GlassPlaybackPreview(state: styles[playbackStyle], tint: tint, optics: optics)
-                            .padding(.horizontal, 16)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("预览下一种玻璃播放样式")
+                GlassPreviewPattern(tonalRange: true)
+                Button {
+                    playbackStyle = (playbackStyle + 1) % styles.count
+                } label: {
+                    GlassPlaybackPreview(state: styles[playbackStyle], tint: tint, optics: optics)
+                        .padding(.horizontal, 12)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .opacity(showGlass ? 1 : 0)
+                .disabled(!showGlass)
+                .accessibilityHidden(true)
             }
-            .frame(height: 86)
-            if showGlass { Text("轻点胶囊可切换播放样式").font(.caption).foregroundStyle(.secondary) }
-            Picker("折射对照", selection: $showGlass) {
-                Text("原背景").tag(false)
-                Text("玻璃").tag(true)
+            .frame(height: 104)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Picker("预览播放样式", selection: $playbackStyle) {
+                Text("紧凑").tag(0)
+                Text("歌词").tag(1)
+                Text("悬挂").tag(2)
             }
             .pickerStyle(.segmented)
+            .disabled(!showGlass)
+            Toggle("显示玻璃", isOn: $showGlass)
+                .accessibilityHint("关闭可查看同一位置的原背景")
         }
+        .padding(.vertical, 4)
     }
 }
 

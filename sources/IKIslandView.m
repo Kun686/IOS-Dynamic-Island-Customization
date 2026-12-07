@@ -1962,7 +1962,7 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         return;
     }
     CALayer *shownGlass = self.glassSurface.layer.presentationLayer;
-    if (shownGlass) [self.glassSurface updateBevelLightForSize:shownGlass.bounds.size cornerRadius:shownGlass.cornerRadius];
+    if (shownGlass) [self.glassSurface updateMaterialEdgesForSize:shownGlass.bounds.size cornerRadius:shownGlass.cornerRadius];
     CALayer *visible = self.layer.presentationLayer;
     if (!visible || CGSizeEqualToSize(visible.bounds.size,self.drawnSize)) return;
     CGSize now = visible.bounds.size, before = self.drawnSize;

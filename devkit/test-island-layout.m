@@ -51,6 +51,7 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 @interface IKGlassSurface (Testing)
 - (void)updateLensForReducedTransparency:(BOOL)reduced thermalState:(NSProcessInfoThermalState)thermal;
 - (UIVisualEffect *)nativeEffect;
+- (id)chromaticFilter:(NSString *)type;
 @end
 
 @interface IKLegacyGlass : IKGlassSurface @end
@@ -58,9 +59,15 @@ static BOOL near(CGFloat a, CGFloat b, CGFloat tol) { return fabs(a - b) <= tol;
 - (UIVisualEffect *)nativeEffect { return nil; }
 @end
 
-@interface IKMissingMapGlass : IKLegacyGlass @end
+@interface IKMissingMapGlass : IKLegacyGlass
+@property (nonatomic) NSUInteger colorFilterRequests;
+@end
 @implementation IKMissingMapGlass
 - (id)displacementFilter { return nil; }
+- (id)chromaticFilter:(NSString *)type {
+    self.colorFilterRequests++;
+    return [super chromaticFilter:type];
+}
 @end
 
 @interface IKNoChromaticGlass : IKMissingMapGlass @end
@@ -331,6 +338,22 @@ static void verifyContinuousBackdrop(void) {
     verifyOpticalResponse(surface);
     verifyBevelLight(surface);
     verifyMovingLight(surface);
+    // The spring's model bounds have reached the destination. The display
+    // link supplies a smaller presentation radius until the spring settles.
+    surface.cornerLimit = 36;
+    surface.bounds = CGRectMake(0, 0, 320, 90);
+    [surface layoutIfNeeded];
+    CALayer *fade = sample.maskView.layer;
+    CGImageRef endFade = CGImageRetain((__bridge CGImageRef)fade.contents);
+    [surface updateMaterialEdgesForSize:CGSizeMake(84, 34) cornerRadius:17];
+    check(CGImageGetWidth((__bridge CGImageRef)fade.contents) == 35 &&
+          CGImageGetWidth(endFade) == 73 && CGRectEqualToRect(sample.bounds, surface.bounds),
+          "presentation radius drives the feather without resizing the model to the intermediate frame");
+    [surface updateMaterialEdgesForSize:surface.bounds.size cornerRadius:36];
+    NSData *restored = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider((__bridge CGImageRef)fade.contents)));
+    check([restored isEqual:CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(endFade)))],
+          "the final spring feather matches the original settled pixels");
+    CGImageRelease(endFade);
     surface.bounds = CGRectMake(0, 0, 240, 60);
     CGFloat previousWidthScale = 1;
     for (NSNumber *width in @[@2, @10]) {
@@ -358,6 +381,17 @@ static void verifyContinuousBackdrop(void) {
     IKGlassOptics dispersed = originalOptics;
     dispersed.dispersion = 1;
     surface.optics = dispersed;
+    [surface layoutIfNeeded];
+    NSUInteger requests = surface.colorFilterRequests;
+    surface.geometryTransition = YES;
+    for (NSUInteger i = 0; i < 24; i++) {
+        surface.bounds = CGRectMake(0, 0, 241 + i, 60 + i);
+        [surface layoutIfNeeded];
+    }
+    check(requests > 0 && requests == surface.colorFilterRequests && sample.layer.filters.count == 2,
+          "a moving rim keeps the installed chromatic filter when channel offsets remain fixed");
+    surface.geometryTransition = NO;
+    surface.bounds = CGRectMake(0, 0, 240, 60);
     [surface layoutIfNeeded];
     check(sample.layer.filters.count == 2 &&
           ![[sample.layer.filters.lastObject valueForKey:@"inputRedOffset"] isEqual:[sample.layer.filters.lastObject valueForKey:@"inputBlueOffset"]],
@@ -570,6 +604,8 @@ static void verifyNativeSamplingExclusion(void) {
           "a nearby hanging shell excludes just the part that could sample the system island");
 }
 
+#import "IKGlassMotionProof.h"
+
 static void verifyDroplet(void) {
     CGRect compact = CGRectMake(138, 10, 84, 34);
     CGRect lyric = CGRectMake(20, 10, 320, 58);
@@ -656,6 +692,9 @@ static void verifyDroplet(void) {
                   CGRectEqualToRect(liveSample.frame, drop.bounds), "compact-to-lyric sample covers the current shell");
             check(near(liveSample.layer.cornerRadius, drop.layer.cornerRadius, 0.001), "compact-to-lyric sample uses the current shell radius");
             check(rendersOnlyRoundedRim(liveSample), "compact-to-lyric mask follows the shell clock");
+            check(liveSample.layer.mask.delegate == liveSample.maskView && liveSample.maskView &&
+                  !liveSample.layer.mask.animationKeys.count,
+                  "display-driven motion cannot leave a separate bounds or position animation on the sampling mask");
         }
         widths[run++] = drop.bounds.size.width;
         check(drop.frame.size.width > compact.size.width && drop.frame.size.width < lyric.size.width &&
@@ -778,6 +817,7 @@ static void verifyAdaptiveLyrics(void) {
 int main(void) { @autoreleasepool {
     verifyAdaptiveLyrics();
     verifyDroplet();
+    recordGlassMorphIfRequested();
     // ---- 进度环遮罩的角度 ----
     check(near(IKRingAngle(100,100,0,0), -M_PI_2, 1e-6), "ring starts at twelve o'clock");
     check(near(IKRingAngle(100,100,0,0.25), 0, 1e-6), "quarter of a square is three o'clock");

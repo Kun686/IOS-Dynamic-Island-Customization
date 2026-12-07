@@ -1304,6 +1304,12 @@ struct AppearanceView: View {
         store.setCalibrating(on)
     }
 
+    private enum GlassAdjustment: String, CaseIterable {
+        case tint = "底色深浅", thickness = "玻璃厚度", index = "折射率"
+        case strength = "折射强度", width = "边缘宽度", dispersion = "色散强度"
+    }
+    @State private var glassAdjustment = GlassAdjustment.thickness
+
     private func opticalSlider(_ title: String, _ field: WritableKeyPath<IKGlassOptics, CGFloat>,
                                step: Double, format: String, unit: String) -> some View {
         let value = Binding(get: { Double(store.s.glassOptics[keyPath: field]) },
@@ -1322,14 +1328,28 @@ struct AppearanceView: View {
                 .pickerStyle(.segmented)
                 if store.s.liquidGlass {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
-                    SliderRow(title: "玻璃底色深浅", value: $store.s.glassTintPercent, range: 0...60, step: 1, format: "%.0f", unit: "%")
-                    opticalSlider("玻璃厚度", \.thickness, step: 0.5, format: "%.1f", unit: " pt")
-                    opticalSlider("折射率", \.refractiveIndex, step: 0.001, format: "%.3f", unit: "")
-                    opticalSlider("折射强度", \.strength, step: 0.05, format: "%.2f", unit: "×")
-                    opticalSlider("折射边缘宽度", \.edgeWidth, step: 0.5, format: "%.1f", unit: " pt")
-                    opticalSlider("色散强度", \.dispersion, step: 0.05, format: "%.2f", unit: "")
-                    Button("恢复默认玻璃参数") { store.s.glassOptics = IKDefaultGlassOptics() }
-                    Text("支持原生玻璃的系统使用默认参数时优先显示原生材质，调参后使用可调材质。厚度改变水滴表面的弧度和高光，折射率影响反光和弯折，强度调节背景位移。厚度或强度为零、折射率为 1 时光线直行。边缘宽度最多为胶囊短边的一半。色散会分开边缘颜色；系统缺少色散滤镜时，使用冷暖高光近似。")
+                    Picker("调节项目", selection: $glassAdjustment) {
+                        ForEach(GlassAdjustment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Group {
+                        switch glassAdjustment {
+                        case .tint: SliderRow(title: glassAdjustment.rawValue, value: $store.s.glassTintPercent,
+                                              range: 0...60, step: 1, format: "%.0f", unit: "%")
+                        case .thickness: opticalSlider(glassAdjustment.rawValue, \.thickness, step: 0.5, format: "%.1f", unit: " pt")
+                        case .index: opticalSlider(glassAdjustment.rawValue, \.refractiveIndex, step: 0.001, format: "%.3f", unit: "")
+                        case .strength: opticalSlider(glassAdjustment.rawValue, \.strength, step: 0.05, format: "%.2f", unit: "×")
+                        case .width: opticalSlider(glassAdjustment.rawValue, \.edgeWidth, step: 0.5, format: "%.1f", unit: " pt")
+                        case .dispersion: opticalSlider(glassAdjustment.rawValue, \.dispersion, step: 0.05, format: "%.2f", unit: "")
+                        }
+                    }.id(glassAdjustment)
+                    NavigationLink("在屏幕顶部预览通知") { CapsuleLayoutEditor(style: .notification) }
+                    Button("恢复默认玻璃设置") {
+                        var settings = store.s
+                        settings.glassOptics = IKDefaultGlassOptics()
+                        settings.glassTintPercent = Settings().glassTintPercent
+                        store.s = settings
+                    }
+                    Text("支持原生玻璃的系统在默认光学参数下优先使用系统材质。厚度、强度为零或折射率为 1 时，背景不发生弯折。加宽边缘可扩大折射范围，上限为胶囊短边的一半。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -1654,9 +1674,10 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修复紧凑态切到歌词态时玻璃内出现矩形接缝。",
+        "玻璃预览可直接选择播放样式、查看原背景和调节材质；弹簧过渡中折射与高光共同贴合圆角。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.42", "修复紧凑态切到歌词态时玻璃内出现矩形接缝"),
         ("0.7.41", "修复冷启动停在正在读取运行状态"),
         ("0.7.40", "圆头高光与歌词跟随胶囊形变，滑杆拖动期间后台保存设置"),
         ("0.7.39", "通知编辑直接显示测试消息，改善玻璃光影与歌词切换"),

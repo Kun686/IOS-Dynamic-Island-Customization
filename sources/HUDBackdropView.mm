@@ -79,6 +79,24 @@ static CGImageRef IKCreateBevelMask(CGFloat radius, CGFloat band, IKGlassOptics 
     return image;
 }
 
+// Both nine-slice images use the same displayed radius and stretch a single
+// centre texel. Replacing an image must not introduce a second animation.
+static BOOL IKSetBevelImage(CALayer *layer, CGFloat radius, CGFloat band, IKGlassOptics optics, BOOL lighting) {
+    CGImageRef image = IKCreateBevelMask(radius, band, optics, lighting);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (image) {
+        CGFloat side = CGImageGetWidth(image);
+        layer.contentsCenter = CGRectMake((side - 1) / (2 * side), (side - 1) / (2 * side), 1 / side, 1 / side);
+    }
+    BOOL installed = image != NULL;
+    layer.contents = (__bridge id)image;
+    if (lighting) layer.borderWidth = installed ? 0 : 0.75;
+    [CATransaction commit];
+    if (image) CGImageRelease(image);
+    return installed;
+}
+
 static CGPoint IKGlassSample(CGPoint point, CGSize size, CGFloat radius, CGFloat band, const CGFloat *offsets) {
     CGFloat dx = point.x - size.width / 2, dy = point.y - size.height / 2;
     CGFloat qx = fabs(dx) - (size.width / 2 - radius);
@@ -187,7 +205,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     HUDBackdropView *_resample;
     UIView *_sampleEnvelope;
     CALayer *_edgeFade;
-    CGFloat _fadeRadius, _fadeWidth, _lastFringe, _lightRadius, _lightWidth;
+    CGFloat _fadeRadius, _fadeWidth, _resampleColorDistance, _lastFringe, _lightRadius, _lightWidth;
     BOOL _chromaticActive, _reduced;
     CGFloat _mapScale;
     UIVisualEffectView *_native;
@@ -308,6 +326,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
             _edgeFade = _resample.maskView.layer;
             _edgeFade.contentsGravity = kCAGravityResize;
             _fadeWidth = 0;
+            _resampleColorDistance = -1;
             [_sampleEnvelope addSubview:_resample];
             [self insertSubview:_sampleEnvelope belowSubview:_tint];
             return;
@@ -328,36 +347,25 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _resample.frame = _sampleEnvelope.bounds;
     _resample.layer.cornerRadius = radius;
     _resample.maskView.frame = _resample.bounds;
-    if (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius) return;
+    if (CGSizeEqualToSize(_mapSize, rect.size) && _opticalRadius == radius && _edgeFade.contents) return;
     CGFloat w = rect.size.width, h = rect.size.height;
     // Calibrate both edge midpoints in points. Only the feathered rim uses
     // this affine approximation. Leave a finite source even for tiny shells.
     CGFloat offset = MIN(IKRayOffset(0, footprint, self.optics), 0.49 * MIN(w, h));
     CGFloat scaleY = h / (h - 2 * offset);
     CGFloat aspect = (w / (w - 2 * offset)) / scaleY;
+    CGFloat distance = [self dispersionDistanceForFootprint:footprint];
+    NSArray *installedFilters = _resample.layer.filters;
+    BOOL reuseColor = distance == _resampleColorDistance &&
+        installedFilters.count == (_chromaticActive ? 2 : 1);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     BOOL accepted = NO;
     @try {
-        if (_fadeRadius != radius || _fadeWidth != footprint) {
-            CGImageRef fade = IKCreateBevelMask(radius, footprint, self.optics, NO);
-            if (fade) {
-                size_t side = CGImageGetWidth(fade);
-                _edgeFade.contentsCenter = CGRectMake((side - 1.0) / (2 * side), (side - 1.0) / (2 * side), 1.0 / side, 1.0 / side);
-                _edgeFade.backgroundColor = nil;
-                _edgeFade.contents = (__bridge id)fade;
-                CGImageRelease(fade);
-                _fadeRadius = radius;
-                _fadeWidth = footprint;
-            } else {
-                _edgeFade.contents = nil;
-                _edgeFade.backgroundColor = nil;
-            }
-        }
-        CAFilter *filter = _resample.layer.filters.firstObject;
+        CAFilter *filter = installedFilters.firstObject;
         [filter setValue:@(scaleY) forKey:@"inputScale"];
         [filter setValue:@(aspect) forKey:@"inputAspectRatio"];
-        _resample.layer.filters = @[filter];
+        _resample.layer.filters = reuseColor ? installedFilters : @[filter];
         CAFilter *installed = _resample.layer.filters.firstObject;
         accepted = _edgeFade.contents && fabs([[installed valueForKey:@"inputScale"] doubleValue] - scaleY) < 0.00001 &&
                    fabs([[installed valueForKey:@"inputAspectRatio"] doubleValue] - aspect) < 0.00001;
@@ -367,7 +375,10 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
         [CATransaction commit];
     }
     if (accepted) {
-        [self applyDispersionTo:_resample footprint:footprint];
+        if (!reuseColor) {
+            [self applyDispersionTo:_resample footprint:footprint];
+            _resampleColorDistance = distance;
+        }
         _mapSize = rect.size;
         _opticalRadius = radius;
         [self reportMaterial:_thermalState == NSProcessInfoThermalStateSerious ? @"thermalSurface" : @"surfaceResample"];
@@ -387,14 +398,17 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     return [CAFilter filterWithType:type];
 }
 
+- (CGFloat)dispersionDistanceForFootprint:(CGFloat)footprint {
+    return MIN(3, IKRayOffset(0, footprint, self.optics)) * self.optics.dispersion * MAX(1, self.traitCollection.displayScale);
+}
+
 // Install the color separation on the same live input. Missing or ignored
 // channel offsets leave the base filter intact and use the single rim below.
 - (void)applyDispersionTo:(HUDBackdropView *)view footprint:(CGFloat)footprint {
     _chromaticActive = NO;
     CAFilter *base = view.layer.filters.firstObject;
     if (!base || self.optics.dispersion <= 0) return;
-    CGFloat distance = MIN(3, IKRayOffset(0, footprint, self.optics)) *
-        self.optics.dispersion * MAX(1, self.traitCollection.displayScale);
+    CGFloat distance = [self dispersionDistanceForFootprint:footprint];
     if (distance <= 0) return;
     if (view == _lens) {
         // The displacement field is neutral in the centre. Reuse it to
@@ -637,7 +651,7 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     [self setNeedsLayout];
 }
 
-- (void)updateBevelLightForSize:(CGSize)size cornerRadius:(CGFloat)radius {
+- (void)updateMaterialEdgesForSize:(CGSize)size cornerRadius:(CGFloat)radius {
     CGFloat half = MAX(0, MIN(size.width, size.height) / 2);
     CGFloat band = MIN(self.refractionWidth, half);
     if (!(_lens || _resample) || band <= 0) {
@@ -652,22 +666,14 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     // geometric error to 0.25 pt and avoids a different mask on the last tick.
     radius = round(2 * MAX(0, MIN(half, radius))) / 2;
     band = MAX(0.5, round(2 * band) / 2);
-    if (_lightRadius == radius && _lightWidth == band) return;
-    CGImageRef mask = IKCreateBevelMask(radius, band, self.optics, YES);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (mask) {
-        CGFloat side = CGImageGetWidth(mask);
-        _edge.layer.contentsCenter = CGRectMake((side - 1) / (2 * side), (side - 1) / (2 * side), 1 / side, 1 / side);
-        _lightRadius = radius;
-        _lightWidth = band;
-    } else {
-        _lightWidth = 0;
+    if (_resample && (_fadeRadius != radius || _fadeWidth != band)) {
+        _fadeWidth = IKSetBevelImage(_edgeFade, radius, band, self.optics, NO) ? band : 0;
+        _fadeRadius = radius;
     }
-    _edge.layer.contents = (__bridge id)mask;
-    _edge.layer.borderWidth = mask ? 0 : 0.75;
-    [CATransaction commit];
-    if (mask) CGImageRelease(mask);
+    if (_lightRadius == radius && _lightWidth == band) return;
+    BOOL lit = IKSetBevelImage(_edge.layer, radius, band, self.optics, YES);
+    _lightRadius = radius;
+    _lightWidth = lit ? band : 0;
 }
 
 - (void)layoutSubviews {
@@ -727,11 +733,11 @@ NSNotificationName const IKGlassMaterialDidChange = @"IKGlassMaterialDidChange";
     _edge.frame = rect;
     _edge.layer.cornerRadius = radius;
     CGFloat band = MIN(self.refractionWidth, shortSide / 2);
+    CALayer *shown = self.geometryTransition && self.layer.animationKeys.count ? self.layer.presentationLayer : nil;
+    [self updateMaterialEdgesForSize:shown ? shown.bounds.size : rect.size cornerRadius:shown ? shown.cornerRadius : radius];
     if (shortSide > 0) [self layoutResample:rect radius:radius footprint:band];
     [self layoutSamplingExclusion:MIN(self.refractionWidth, shortSide / 2)];
     BOOL bevelLight = (_lens || _resample) && band > 0;
-    CALayer *shown = self.geometryTransition && self.layer.animationKeys.count ? self.layer.presentationLayer : nil;
-    [self updateBevelLightForSize:shown ? shown.bounds.size : rect.size cornerRadius:shown ? shown.cornerRadius : radius];
     CAGradientLayer *light = (CAGradientLayer *)_highlight.layer;
     light.startPoint = CGPointMake(0.18 + 0.12 * self.surfaceStrain, 0);
     light.endPoint = CGPointMake(1 - light.startPoint.x, 1);
