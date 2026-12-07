@@ -1,5 +1,6 @@
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
+import {getGlassEngine} from './components/liquid-glass/engine'
 import {GlassButton} from './components/liquid-glass/glass-button'
 import {GlassSelect} from './components/liquid-glass/glass-select'
 import {GlassTabs} from './components/liquid-glass/glass-tabs'
@@ -11,7 +12,7 @@ type Item = {
   x: number; y: number; w: number; h: number; disabled: boolean; value?: string | number | boolean
   choices?: string[]; min?: number; max?: number; step?: number; detail?: string
   tint?: string; icon?: string; compact?: boolean; selected?: boolean; navigation?: boolean; confirmation?: number
-  drawingUnavailable?: boolean; displayValue?: string
+  displayValue?: string
 }
 type Page = {epoch?: number; sequence?: number; height: number; items: Item[]; dark: boolean; accent: string; surface?: string}
 declare global {
@@ -74,10 +75,7 @@ function Control({item, accent}: {item: Item; accent: string}) {
   const [pending, setPending] = useState(value)
   useEffect(() => setPending(value), [value])
   let body
-  if (item.drawingUnavailable) {
-    const status = type==='switch' ? (value ? '开' : '关') : item.displayValue ?? String(value)
-    body = <span role="status">{item.compact ? status : label+' · '+status}（绘图不可用）</span>
-  } else if (type === 'tabs') {
+  if (type === 'tabs') {
     body = <GlassTabs aria-label={label} options={options} value={String(pending)} className="max-w-full"
       onValueChange={v => {setPending(v); change(v)}} />
   } else if (type === 'select') {
@@ -111,23 +109,62 @@ function Control({item, accent}: {item: Item; accent: string}) {
     onPointerCancelCapture={cancel} onLostPointerCapture={cancel}
     onClickCapture={e=>{if(cancelled.current) {e.preventDefault();e.stopPropagation()}}}
     onKeyDownCapture={()=>{inputEpoch.current=epoch;cancelled.current=false}}
-    data-control={type} className={'control'+(item.compact?' compact':'')+(item.navigation?' navigation':'')}
+    data-row={id} data-control={type} className={'control'+(item.compact?' compact':'')+(item.navigation?' navigation':'')}
     style={{left:item.x,top:item.y,width:item.w,height:item.h}}
     ref={el=>{if(el) {el.inert=disabled; el.setAttribute('aria-disabled',String(disabled))}}}>
     {body}
   </div>
 }
 
+// Switch and RangeSlider composite their WebGL result into a per-row 2D
+// canvas. Runtime creation alone does not mean this instance drew a frame.
+const samples = new WeakMap<HTMLCanvasElement,{size:string; at:number; painted:boolean}>()
+function rowPainted(row:HTMLElement):boolean {
+  if (!row.isConnected || getComputedStyle(row).position!=='absolute' || row.offsetWidth<=0) return false
+  const type = row.dataset.control
+  if (type==='button' || type==='select') return !!row.querySelector('[data-glass-host][data-glass-ready]')
+  try {
+    if (type==='tabs') {
+      // The official lens is hidden at rest. Its resting selection is a DOM pill.
+      const pill = row.querySelector('[data-glass-highlight]')?.getBoundingClientRect()
+      return !!pill && pill.width>0 && pill.height>0 && !!getGlassEngine()
+    }
+    const canvas = row.querySelector('canvas')
+    if (!canvas || !canvas.width || !canvas.height) return false
+    const box = row.getBoundingClientRect()
+    if (box.bottom<=0 || box.top>=window.innerHeight) return false
+    // Both upstream canvases are positioned inside their track, with extra
+    // room beneath it for the moving lens and shadow. Read the resting rail
+    // in backing-store pixels, including fractional CSS sizes and Retina scale.
+    const track = canvas.parentElement?.getBoundingClientRect()
+    const surface = canvas.getBoundingClientRect()
+    if (!track || track.width<=0 || track.height<=0 || surface.width<=0 || surface.height<=0) return false
+    const x = Math.floor((track.left + track.width/2 - surface.left) * canvas.width / surface.width)
+    const y = Math.floor((track.top + track.height/2 - surface.top) * canvas.height / surface.height)
+    if (x<0 || y<0 || x>=canvas.width || y>=canvas.height) return false
+    const size = [canvas.width,canvas.height,x,y].join('/')
+    const now = performance.now()
+    const sample = samples.get(canvas)
+    if (sample?.size===size && now-sample.at<200) return sample.painted
+    const ctx = canvas.getContext('2d')
+    const painted = !!ctx?.getImageData(x,y,1,1).data[3]
+    samples.set(canvas,{size,at:now,painted})
+    return painted
+  } catch { return false }
+}
+
 function Settings() {
   const [page,setPage] = useState<Page>({height:0,items:[],dark:false,accent:'#3278bc'})
+  const paintWarning = useRef(false)
   useLayoutEffect(()=>{
     window.showSettings = setPage
     post('ready')
     const doc = document
     let open = false
     const updatePopup = () => {
-      const expanded = !!doc.querySelector('[aria-haspopup=listbox][aria-expanded=true],[role=combobox][aria-expanded=true]')
-      if (expanded !== open) { open = expanded; post('popup','',expanded) }
+      const trigger = doc.querySelector('[aria-haspopup=listbox][aria-expanded=true],[role=combobox][aria-expanded=true]')
+      const expanded = !!trigger
+      if (expanded !== open) { open = expanded; post('popup',trigger?.closest<HTMLElement>('[data-row]')?.dataset.row ?? '',expanded) }
     }
     const observer = new MutationObserver(updatePopup)
     observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-expanded','hidden','data-open']})
@@ -148,30 +185,65 @@ function Settings() {
   },[needsCanvas])
   useLayoutEffect(()=>{
     epoch=page.epoch ?? 0
-    if(page.items.length) post('mounted','',page.sequence)
-  },[page])
-  // A React commit establishes the hit map. Only the upstream renderer sets
-  // data-glass-ready, after drawing the button's first glass frame.
-  useEffect(()=>{
-    let verified: boolean | undefined
-    let initialDelayPassed = false
-    const check = ()=>{
+    if (page.sequence === undefined) return
+    const sequence = page.sequence
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-row]')]
+    const confirmedRows = () => rows.filter(row=>{
+      const ok = rowPainted(row)
+      row.toggleAttribute('data-painted',ok)
+      return ok
+    }).map(row=>row.dataset.row!)
+    const ids = confirmedRows()
+    let last = JSON.stringify(ids)
+    const missingVisibleRow = () => rows.find(row=>{
+      const box = row.getBoundingClientRect()
+      return box.width>0 && box.bottom>0 && box.top<window.innerHeight && !row.hasAttribute('data-painted')
+    })
+    function check() {
       if (document.visibilityState === 'hidden') return
-      const visible = [...document.querySelectorAll('[data-control=button] [data-glass-host]')].filter(el=>{
-        const box = el.getBoundingClientRect()
-        return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight
-      })
-      if (!visible.length) return
-      const drawn = visible.every(el=>el.hasAttribute('data-glass-ready'))
-      if ((drawn || initialDelayPassed) && verified !== drawn) {
-        verified = drawn
-        post('optics','',drawn)
+      const ids = confirmedRows()
+      const signature = JSON.stringify(ids)
+      if (signature !== last) {
+        last = signature
+        post('drawn','',{sequence,ids})
+      }
+      if (paintWarning.current && !missingVisibleRow()) {
+        paintWarning.current = false
+        post('paintRestored','',sequence)
       }
     }
-    const timer = setTimeout(()=>{initialDelayPassed=true;check()},2000)
-    const observer = new MutationObserver(check)
-    observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-glass-ready']})
-    return ()=>{clearTimeout(timer);observer.disconnect()}
+    post('mounted','',{sequence,ids})
+    // The shared GPU context can be lost off-DOM. Recheck visible output even
+    // if its dimensions and the React props never change.
+    const monitor = needsCanvas ? setInterval(check,750) : undefined
+    let afterWake: ReturnType<typeof setTimeout>
+    const visible = new IntersectionObserver(()=>{
+      check()
+      clearTimeout(afterWake)
+      afterWake = setTimeout(check,250)
+    })
+    const sizes = new ResizeObserver(check)
+    for (const row of rows) { visible.observe(row); sizes.observe(row) }
+    const changes = new MutationObserver(check)
+    changes.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-glass-ready']})
+    const timers = [50,200,750].map(ms=>setTimeout(check,ms))
+    timers.push(setTimeout(()=>{
+      check()
+      if (document.visibilityState==='hidden') return
+      const missing = missingVisibleRow()
+      if (missing) {
+        paintWarning.current = true
+        post('paintTimeout','',{sequence,type:missing.dataset.control})
+      }
+    },2000))
+    document.addEventListener('visibilitychange',check)
+    return ()=>{
+      clearInterval(monitor)
+      clearTimeout(afterWake)
+      timers.forEach(clearTimeout)
+      visible.disconnect(); sizes.disconnect(); changes.disconnect()
+      document.removeEventListener('visibilitychange',check)
+    }
   },[page])
   return <main style={{height:page.height}}>{page.items.map(item=>
     <Control key={item.id+'/'+(item.confirmation ?? 0)} item={item} accent={page.accent}/>)}</main>

@@ -23,3 +23,5 @@ main {position:relative;width:100%;}
 .dark .navigation {background:linear-gradient(112deg,#223d51,#424c49 48%,#343956 80%,#28394b);}
 .control[data-control=tabs] {justify-content:center;}
 .control[data-control=tabs] > * {max-width:100%;}
+
+body:has([aria-haspopup=listbox][aria-expanded=true],[role=combobox][aria-expanded=true]) .control:not([data-painted]) {opacity:0;}

@@ -32,10 +32,29 @@ struct IKSettingsLifecycle: ViewModifier {
     @EnvironmentObject private var store: Store
     @StateObject private var hud = HUDRunStatus(read: { IKReadHUDRunState() }, setEnabled: { SetHUDEnabled($0) })
     @State private var scenePhase = ScenePhase.inactive
+    @State private var glassNotice: GlassRecoveryNotice?
 
     func body(content: Content) -> some View {
         content.environmentObject(hud)
             .environment(\.scenePhase, scenePhase)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let notice = glassNotice, let code = notice.code {
+                    HStack {
+                        Text("正在使用系统控件（\(code)）").font(.footnote)
+                        Spacer()
+                        Button("重试玻璃", action: notice.retry)
+                        Button { glassNotice = nil } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel("关闭提示")
+                    }
+                    .padding(.horizontal).padding(.vertical, 8).background(.bar)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: GlassRecoveryNotice.changed)) { event in
+                guard let notice = event.object as? GlassRecoveryNotice else { return }
+                if notice.code != nil || glassNotice?.page == notice.page {
+                    glassNotice = notice.code == nil ? nil : notice
+                }
+            }
             .onAppear {
                 switch UIApplication.shared.applicationState {
                 case .active: scenePhase = .active
@@ -1573,9 +1592,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "设置页接入离线 Liquid Glass UI，按钮、分段、开关、选择器和滑杆跟随触控变化。",
+        "修复静止开关和滑杆误报绘图超时。设置页在网页进程被回收时可继续操作，并会在前台尝试恢复玻璃。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.45", "设置在玻璃绘制就绪前可直接使用系统控件"),
+        ("0.7.44", "设置页接入离线 Liquid Glass UI 控件"),
         ("0.7.43", "材质预览可以切换播放样式并对照原背景"),
         ("0.7.42", "修复紧凑态切到歌词态时玻璃内出现矩形接缝"),
         ("0.7.41", "修复冷启动停在正在读取运行状态"),

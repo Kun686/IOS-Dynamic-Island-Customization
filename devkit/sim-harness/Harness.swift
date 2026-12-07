@@ -15,6 +15,16 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         let scenario = env["IK_SCENARIO"] ?? "home"
         let w = UIWindow(frame: UIScreen.main.bounds)
         window = w
+#if IK_GLASS_WINDOW
+        if scenario == "glass-resting" {
+            DispatchQueue.main.async { verifyRestingGlass(in:w) }
+            return true
+        }
+        if scenario == "glass-window" {
+            DispatchQueue.main.async { verifyGlassWindowRouting(in:w) }
+            return true
+        }
+#endif
         if scenario.hasPrefix("hud") {
             w.rootViewController = UIViewController()
             w.makeKeyAndVisible()

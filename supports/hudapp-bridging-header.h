@@ -12,6 +12,7 @@
 #import <UIKit/UIKit.h>
 
 #import "HUDHelper.h"
+#import "../sources/IKPrefs.h"
 #import "../sources/IKMusicCenter.h"
 #import "../sources/IKLocalAvatar.h"
 #import "../sources/IKController.h"

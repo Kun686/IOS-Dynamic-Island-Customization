@@ -10,8 +10,12 @@
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.3",
-    "tailwindcss": "4.3.3",
-    "esbuild": "0.27.2"
+    "esbuild": "0.27.2",
+    "jsdom": "27.4.0",
+    "tailwindcss": "4.3.3"
   },
-  "scripts": {"build": "node bundle.mjs"}
+  "scripts": {
+    "build": "node bundle.mjs",
+    "test": "node ../devkit/test-glass-controls.cjs"
+  }
 }

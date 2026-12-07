@@ -1,6 +1,6 @@
 // Exercise the packaged React entry point with a DOM, without claiming a GPU measurement.
-// NODE_PATH can point to a scratch installation of jsdom.
-const {JSDOM} = require('jsdom')
+const {createRequire} = require('node:module')
+const {JSDOM} = createRequire(require.resolve('../settings-web/package.json'))('jsdom')
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
@@ -59,7 +59,7 @@ const waitFor=async(test, name)=>{
   items[1]={...items[1],confirmation:1,value:false}
   publish()
   await waitFor(()=>box('switch').querySelector('[role=switch]').getAttribute('aria-checked')==='false','negative HUD readback')
-  await waitFor(()=>events.some(e=>e.event==='mounted'&&e.value===sequence),'committed native hit-map sequence')
+  await waitFor(()=>events.some(e=>e.event==='mounted'&&e.value.sequence===sequence),'committed native hit-map sequence')
   const track=box('slider').querySelector('[class*=cursor-grab]')
   function pointer(target,type,x,y) {
     target.dispatchEvent(new w.PointerEvent(type,{bubbles:true,button:0,pointerId:1,isPrimary:true,clientX:x,clientY:y}))
@@ -99,7 +99,7 @@ const waitFor=async(test, name)=>{
   pointer(track,'pointerdown',30,10)
   ++epoch
   publish()
-  await waitFor(()=>events.some(e=>e.event==='mounted'&&e.value===sequence),'native scroll epoch')
+  await waitFor(()=>events.some(e=>e.event==='mounted'&&e.value.sequence===sequence),'native scroll epoch')
   pointer(track,'pointerup',30,10)
   assert(since(start,'4').every(e=>e.epoch===0))
   pointer(track,'pointerdown',30,10)
@@ -116,13 +116,71 @@ const waitFor=async(test, name)=>{
   publish()
   await waitFor(()=>box('switch').textContent.includes('恢复后的开关'),'changed native state')
   assert.equal(box('switch').querySelector('[role=switch]').getAttribute('aria-checked'),'true')
-  items[1]={...items[1],drawingUnavailable:true}
-  items[4]={...items[4],drawingUnavailable:true,displayValue:'0.5 秒'}
+  const commit=()=>events.findLast(e=>e.event==='mounted').value
+  assert.deepEqual([...commit().ids],[]) // Failed rendering never hides native controls.
+  doc.head.appendChild(doc.createElement('style')).textContent='.control{position:absolute}'
+  const host=box('button').querySelector('[data-glass-host]')
+  const proof=(id)=>events.findLast(e=>e.event==='drawn' || e.event==='mounted')?.value.ids.includes(id)
+  host.setAttribute('data-glass-ready','')
+  await waitFor(()=>proof('0'),'first rendered button')
+  assert(!proof('1') && !proof('4'))
+  host.removeAttribute('data-glass-ready')
+  await waitFor(()=>!proof('0'),'lost button drawing')
   publish()
-  await waitFor(()=>box('switch').querySelector('[role=status]')?.textContent.includes('开（绘图不可用）'),'failed switch status')
-  assert(box('slider').textContent.includes('0.5 秒（绘图不可用）'))
-  assert.equal(box('switch').querySelector('[role=switch]'),null)
-  assert.equal(box('slider').querySelector('[role=slider]'),null)
+  await waitFor(()=>commit().sequence===sequence,'new commit')
+  // jsdom has no layout or compositor. Model the official resting track with
+  // opaque ink only on the rail; the canvas centre is in its transparent margin.
+  function restingTrack(type, scale, railHeight, inkY) {
+    const row = box(type), canvas = row.querySelector('canvas'), rail = canvas.parentElement
+    const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height})
+    const railBox = rect(32.5,125.25,parseFloat(rail.style.width)||320,parseFloat(rail.style.height))
+    const canvasBox = rect(railBox.left+parseFloat(canvas.style.left),railBox.top+parseFloat(canvas.style.top),
+      parseFloat(canvas.style.width),parseFloat(canvas.style.height))
+    assert(railBox.height>0 && canvasBox.width>0 && canvasBox.height>0)
+    row.getBoundingClientRect=()=>railBox
+    rail.getBoundingClientRect=()=>railBox
+    canvas.getBoundingClientRect=()=>canvasBox
+    canvas.width=Math.round(canvasBox.width*scale)
+    canvas.height=Math.round(canvasBox.height*scale)
+    const middleOfInk=canvas.height*inkY
+    const alpha=new Uint8Array(canvas.width*canvas.height)
+    function draw(on) {
+      alpha.fill(0)
+      if (!on) return
+      const half=Math.max(1,railHeight*scale/2)
+      for(let y=Math.ceil(middleOfInk-half);y<middleOfInk+half;y++){
+        const start=y*canvas.width+Math.floor(canvas.width*.45)
+        alpha.fill(255,start,start+Math.ceil(canvas.width*.1))
+      }
+    }
+    canvas.getContext=()=>({getImageData:(x,y)=>({data:[0,0,0,alpha[y*canvas.width+x]]})})
+    draw(true)
+    assert.equal(alpha[(canvas.height>>1)*canvas.width+(canvas.width>>1)],0)
+    return draw
+  }
+  w.showSettings({sequence:++sequence,height:700,items:[items[1],items[4]],dark:false,accent:'#277abc'})
+  await waitFor(()=>commit().sequence===sequence,'controls-only viewport')
+  const drawSwitch=restingTrack('switch',2,28,80/240)
+  const drawSlider=restingTrack('slider',3,12,80/300)
+  const startRest=events.length
+  await waitFor(()=>proof('1') && proof('4'),'resting switch and slider first paint')
+  await pause(2100)
+  assert(!events.slice(startRest).some(e=>e.event==='paintTimeout'))
+  drawSwitch(false)
+  await waitFor(()=>!proof('1') && proof('4'),'cleared switch next to a painted slider')
+  drawSlider(false)
+  await waitFor(()=>!proof('1') && !proof('4'),'both canvases cleared without resizing')
+  w.showSettings({sequence:++sequence,height:700,items:[items[1],items[4]],dark:false,accent:'#277abc'})
+  await waitFor(()=>commit().sequence===sequence,'commit while pixels are missing')
+  await pause(2100)
+  assert(events.some(e=>e.event==='paintTimeout' && e.value.sequence===sequence && e.value.type==='switch'))
+  drawSwitch(true)
+  drawSlider(true)
+  await waitFor(()=>proof('1') && proof('4'),'resting rails redrawn without a new layout')
+  assert(events.some(e=>e.event==='paintRestored' && e.value===sequence))
+  console.log('Resting switch @2x and slider @3x: transparent canvas centres, both tracks acquired, no paint timeout, independent clear and repaint passed')
+  w.showSettings({sequence:++sequence,height:700,items:[],dark:false,accent:'#277abc'})
+  await waitFor(()=>commit().sequence===sequence && commit().ids.length===0,'empty committed viewport')
   assert.deepEqual(errors,[])
-  console.log('Packaged controls passed: native actions, rejected HUD toggle, hit map, vertical scroll without changes on four control types, pointer cancellation, tap-to-seek, horizontal drag, stale epoch, menu selection, disabled state and drawing failure readback')
+  console.log('Packaged controls passed: native actions, rejected HUD toggle, hit map, vertical scroll without changes on four control types, pointer cancellation, tap-to-seek, horizontal drag, stale epoch, menu selection, disabled state, empty viewport, per-row first paint and lost paint')
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close())

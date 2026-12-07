@@ -1,10 +1,34 @@
 import SwiftUI
 import WebKit
 
+struct GlassRecoveryNotice {
+    static let changed = Notification.Name("IKGlassSettingsRecovery")
+    let page: UUID
+    let code: String?
+    let retry: () -> Void
+}
+
+@available(iOS 16.0, *)
+private final class NativeChoiceButton: UIButton {
+    private(set) var menuOpen = false
+    var menuClosed: (() -> Void)?
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        menuOpen = true
+    }
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        let closed = { [weak self] in self?.menuOpen = false; self?.menuClosed?() }
+        if let animator { animator.addCompletion { closed() } } else { DispatchQueue.main.async { closed() } }
+    }
+}
+
 // Each native form owns one local document. Cells supply the geometry and the
 // same narrow actions/bindings they used before. The native list owns scrolling.
 @available(iOS 16.0, *)
-private final class GlassMarker: UIView {
+final class GlassMarker: UIView {
     let key = UUID().uuidString
     var item: [String: Any] = [:]
     var activated: (String, Any?) -> Void = { _, _ in }
@@ -12,6 +36,133 @@ private final class GlassMarker: UIView {
     var accent = "#277bd2"
     private var enabled: Bool { item["disabled"] as? Bool == false }
     private var type: String { item["type"] as? String ?? "" }
+    private let row = UIStackView()
+    private let titleLabel = UILabel()
+    private var control: UIControl?
+    private var installedType = ""
+    private var sliderEditing = false
+    private var options: [String] = []
+    var usesGlass: Bool { row.isHidden }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        row.alignment = .center
+        row.spacing = 8
+        row.accessibilityElementsHidden = true
+        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 2
+        addSubview(row)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // Native and web controls dispatch through the same binding. Keep this
+    // control mounted and up to date even while a confirmed glass row owns input.
+    func updateNativeControl() {
+        if type != installedType {
+            finishNativeDrag()
+            row.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            options = []
+            installedType = type
+            switch type {
+            case "switch":
+                let toggle = UISwitch()
+                toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
+                row.addArrangedSubview(titleLabel)
+                toggle.setContentHuggingPriority(.required, for: .horizontal)
+                control = toggle
+            case "slider":
+                let slider = UISlider()
+                slider.addTarget(self, action: #selector(startNativeDrag), for: .touchDown)
+                slider.addTarget(self, action: #selector(sliderChanged(_:)), for: .valueChanged)
+                slider.addTarget(self, action: #selector(finishNativeDrag), for: [.touchUpInside,.touchUpOutside,.touchCancel])
+                control = slider
+            case "tabs":
+                let segments = UISegmentedControl()
+                segments.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
+                control = segments
+            default:
+                let button: UIButton
+                if type == "select" {
+                    let picker = NativeChoiceButton(type: .system)
+                    picker.menuClosed = { [weak self] in self?.canvas?.invalidateRows() }
+                    picker.showsMenuAsPrimaryAction = true
+                    button = picker
+                }
+                else {
+                    button = UIButton(type: .system)
+                    button.addTarget(self, action: #selector(press), for: .touchUpInside)
+                }
+                control = button
+            }
+            if let control { row.addArrangedSubview(control) }
+        }
+        control?.isEnabled = enabled
+        let label = item["label"] as? String ?? ""
+        let choices = item["choices"] as? [String] ?? []
+        let index = Int(item["value"] as? String ?? "") ?? -1
+        if let toggle = control as? UISwitch {
+            titleLabel.text = item["compact"] as? Bool == true ? nil : label
+            toggle.isOn = item["value"] as? Bool == true
+        } else if let slider = control as? UISlider {
+            slider.minimumValue = Float(item["min"] as? Double ?? 0)
+            slider.maximumValue = Float(item["max"] as? Double ?? 1)
+            if !slider.isTracking { slider.value = Float(item["value"] as? Double ?? 0) }
+        } else if let segments = control as? UISegmentedControl {
+            if choices != options {
+                segments.removeAllSegments()
+                for (idx, name) in choices.enumerated() { segments.insertSegment(withTitle: name, at: idx, animated: false) }
+                options = choices
+            }
+            segments.selectedSegmentIndex = index
+        } else if let button = control as? UIButton {
+            var config = UIButton.Configuration.tinted()
+            config.title = label
+            config.subtitle = item["detail"] as? String
+            if type == "select" {
+                config.subtitle = choices.indices.contains(index) ? choices[index] : nil
+                button.menu = UIMenu(children: choices.enumerated().map { idx, name in
+                    UIAction(title: name, state: idx == index ? .on : .off) { [weak self] _ in
+                        self?.deliver("change", String(idx))
+                    }
+                })
+            }
+            if let tint = item["tint"] as? String { config.baseForegroundColor = .label; config.baseBackgroundColor = UIColor(Color(hex:tint)) }
+            if item["selected"] as? Bool == true { config.image = UIImage(systemName: "checkmark"); config.imagePadding = 5 }
+            button.configuration = config
+        }
+    }
+    func showGlass(_ available: Bool) {
+        row.isHidden = available && !sliderEditing && control?.isTracking != true && control?.isHighlighted != true
+            && (control as? NativeChoiceButton)?.menuOpen != true
+    }
+    private func deliver(_ event: String, _ value: Any? = nil) {
+        guard enabled, !usesGlass else { return }
+        activated(event, value)
+    }
+    @objc private func press() { deliver("press") }
+    @objc private func toggleChanged(_ toggle: UISwitch) {
+        let proposed = toggle.isOn
+        if item["confirmedSwitch"] as? Bool == true { toggle.isOn = item["value"] as? Bool == true }
+        deliver("change", proposed)
+    }
+    @objc private func segmentChanged(_ segments: UISegmentedControl) { deliver("change", String(segments.selectedSegmentIndex)) }
+    @objc private func sliderChanged(_ slider: UISlider) {
+        let low = item["min"] as? Double ?? 0
+        let high = item["max"] as? Double ?? 1
+        deliver("change", min(high, max(low, Double(slider.value))))
+    }
+    @objc private func startNativeDrag() {
+        guard enabled, !sliderEditing else { return }
+        sliderEditing = true
+        deliver("begin")
+    }
+    @objc private func finishNativeDrag() {
+        guard sliderEditing else { return }
+        sliderEditing = false
+        activated("end", nil)
+        canvas?.invalidateRows()
+    }
 
     // Keep the accessibility elements in the native list's reading order.
     // A collection view can omit an overlay sibling when enumerating its cells.
@@ -52,7 +203,7 @@ private final class GlassMarker: UIView {
             activated("change", max(low, min(high, value + Double(direction) * step)))
         }
     }
-    weak var canvas: GlassCanvas?
+    fileprivate weak var canvas: GlassCanvas?
 
     func attach() {
         var ancestor = superview
@@ -73,12 +224,14 @@ private final class GlassMarker: UIView {
     }
 
     func detach() {
+        finishNativeDrag()
+        showGlass(false)
         canvas?.remove(self)
         canvas = nil
     }
 
     override func didMoveToWindow() { super.didMoveToWindow(); attach() }
-    override func layoutSubviews() { super.layoutSubviews(); attach() }
+    override func layoutSubviews() { super.layoutSubviews(); row.frame = bounds; attach() }
 }
 
 @available(iOS 16.0, *)
@@ -92,6 +245,52 @@ private final class GlassMessages: NSObject, WKScriptMessageHandler {
     }
 }
 
+// Match visual ownership to the exact layout and component instance committed
+// by React. A late draw notification may only change its own commit.
+struct GlassPagePaint {
+    struct Row {
+        let rect: CGRect
+        let confirmation: Int
+    }
+    private var pending: [Int:[String:Row]] = [:]
+    private var frames: [String:Row] = [:]
+    private var drawn = Set<String>()
+    private(set) var sequence = -1
+    mutating func submitted(_ number: Int, rows: [String:Row]) {
+        pending = pending.filter { $0.key >= number - 4 }
+        pending[number] = rows
+    }
+    mutating func commit(_ number: Int, ids: [String]) -> Bool {
+        guard number > sequence, let rows = pending[number] else { return false }
+        sequence = number
+        frames = rows
+        pending = pending.filter { $0.key > number }
+        update(number, ids: ids)
+        return true
+    }
+    mutating func update(_ number: Int, ids: [String]) {
+        guard number == sequence else { return }
+        drawn = Set(ids).intersection(frames.keys)
+    }
+    static func aligned(origin: CGPoint, offset: CGPoint) -> Bool {
+        abs(origin.x-offset.x)<0.5 && abs(origin.y-offset.y)<0.5
+    }
+    func owns(_ id: String, rect: CGRect, confirmation: Int) -> Bool {
+        guard drawn.contains(id), let row = frames[id] else { return false }
+        return row.confirmation == confirmation && row.rect.equalTo(rect)
+    }
+}
+
+@available(iOS 16.0, *)
+struct GlassProcessRecovery {
+    private var lastAttempt: TimeInterval?
+    mutating func takeRetry(visible: Bool, active: Bool, now: TimeInterval) -> Bool {
+        guard visible, active, lastAttempt.map({ now - $0 >= 30 }) ?? true else { return false }
+        lastAttempt = now
+        return true
+    }
+}
+
 @available(iOS 16.0, *)
 private final class GlassCanvas: WKWebView, WKNavigationDelegate {
     let markers = NSHashTable<GlassMarker>.weakObjects()
@@ -99,15 +298,21 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
     private var observations: [NSKeyValueObservation] = []
     private var ready = false
     private var mounted = false
-    private var opticsFailed = false
+    private let visibleGlass = CAShapeLayer()
+    private var paint = GlassPagePaint()
+    func submitLayout(_ number: Int, rows: [String:GlassPagePaint.Row]) { paint.submitted(number, rows:rows) }
+    private var failed = false
+    private var logged = Set<String>()
+    private let pageID = UUID()
+    private var issue: String?
     private var sequence = 0
     private var documentGeneration = 0
     private var failures = 0
-    private var sentFrames: [Int:[String:CGRect]] = [:]
-    private var mountedFrames: [String:CGRect] = [:]
     private var canvasFailed = false
     private var recoveryTimer: DispatchWorkItem?
-    private var recoveryButton: UIButton?
+    private var processRecovery = GlassProcessRecovery()
+    private var pageNavigation: WKNavigation?
+    private var maskRects: [CGRect]?
     private var pending = false
     private var sending = false
     private var menuOpen = false
@@ -116,7 +321,7 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
     private var dragStart: Double?
     private var dragChanged = false
     private var inputEpoch = 0
-    private var needsRecoveryOnReturn = false
+    private var popupOwner: String?
     private var last: Data?
     private var scroll: UIScrollView? { superview as? UIScrollView }
 
@@ -125,10 +330,19 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         config.websiteDataStore = .nonPersistent()
         let messages = GlassMessages()
         config.userContentController.add(messages, name: "settings")
+        config.userContentController.addUserScript(WKUserScript(source: """
+            const glassFault = (kind, line = 0) =>
+              window.webkit.messageHandlers.settings.postMessage({event:'fault',value:{kind,line}});
+            window.addEventListener('error', e => glassFault('script', e.lineno));
+            window.addEventListener('unhandledrejection', () => glassFault('promise'));
+            document.addEventListener('webglcontextlost', () => glassFault('context'), true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         super.init(frame: scroll.bounds, configuration: config)
         messages.page = self
         accessibilityElementsHidden = true
         navigationDelegate = self
+        visibleGlass.path = CGMutablePath()
+        layer.mask = visibleGlass
         isOpaque = false
         backgroundColor = .clear
         scrollView.backgroundColor = .clear
@@ -143,8 +357,11 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
             scroll.observe(\.contentOffset) { [weak self] _, _ in self?.align() },
             scroll.observe(\.bounds) { [weak self] _, _ in self?.align() },
             scroll.observe(\.contentSize) { [weak self] _, _ in self?.invalidateRows() },
+            scrollView.observe(\.contentOffset) { [weak self] _, _ in self?.updateOwnership() },
             scrollView.observe(\.contentSize) { [weak self] _, _ in self?.align() }
         ]
+        NotificationCenter.default.addObserver(self, selector: #selector(returnedToForeground(_:)),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
         reloadPage()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -165,56 +382,82 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && needsRecoveryOnReturn { showRecovery() }
+        if window == nil { publishNotice(nil) }
+        else if failed && issue == "process" {
+            if !recoverVisibleProcess() { publishNotice("process") }
+        } else if failed { reloadPage() }
+        else if let issue { publishNotice(issue) }
     }
     private func reloadPage() {
-        needsRecoveryOnReturn = false
+        if issue != nil { issue = nil; publishNotice(nil) }
         endDrag()
-        recoveryTimer?.cancel()
-        recoveryButton?.removeFromSuperview()
-        recoveryButton = nil
-        mounted = false
+        inputEpoch += 1
+        contact = nil
+        failed = false
         canvasFailed = false
-        opticsFailed = false
         failures = 0
         documentGeneration += 1
-        sentFrames.removeAll()
-        mountedFrames.removeAll()
         sending = false
         ready = false
-        menuOpen = false
+        resetPresentation()
         last = nil
-        let timeout = DispatchWorkItem { [weak self] in self?.showRecovery() }
+        watchForCommit()
+        if let entry { pageNavigation = loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent()) }
+        else { fail("file") }
+    }
+    private func watchForCommit() {
+        recoveryTimer?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in self?.fail("timeout") }
         recoveryTimer = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
-        if let entry { loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent()) }
     }
-    private func showRecovery() {
-        guard !mounted || canvasFailed || opticsFailed else { return }
-        needsRecoveryOnReturn = window == nil
-        guard window != nil, recoveryButton == nil else { return }
-        let button = UIButton(type: .system)
-        var config = UIButton.Configuration.tinted()
-        config.title = canvasFailed ? "玻璃绘图不可用，点此重试" :
-            opticsFailed ? "未收到玻璃首帧，点此重试" : "设置控件加载失败，点此重试"
-        button.configuration = config
-        button.addAction(UIAction { [weak self] _ in self?.reloadPage() }, for: .touchUpInside)
-        addSubview(button)
-        recoveryButton = button
-        accessibilityElementsHidden = false
-        setNeedsLayout()
+    private func report(_ code: String) {
+        if logged.insert(code).inserted { IKPrefs.log("GlassSettings " + code) }
+        if issue != code {
+            issue = code
+            if window != nil { publishNotice(code) }
+        }
     }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        recoveryButton?.frame = CGRect(x: 10, y: safeAreaInsets.top + 8, width: max(0, bounds.width - 20), height: 48)
+    private func publishNotice(_ code: String?) {
+        let notice = GlassRecoveryNotice(page: pageID, code: code, retry: { [weak self] in self?.reloadPage() })
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: GlassRecoveryNotice.changed, object: notice)
+        }
+    }
+    private func resetPresentation() {
+        mounted = false
+        menuOpen = false
+        popupOwner = nil
+        paint = GlassPagePaint()
+        updateOwnership()
+    }
+    private func fail(_ code: String) {
+        report(code)
+        failed = true
+        ready = false
+        recoveryTimer?.cancel()
+        documentGeneration += 1
+        cancelContact()
+        resetPresentation()
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        showRecovery()
+        if navigation === pageNavigation && (error as NSError).code != NSURLErrorCancelled { fail("navigation") }
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showRecovery()
+        if navigation === pageNavigation && (error as NSError).code != NSURLErrorCancelled { fail("load") }
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reloadPage() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        fail("process")
+        recoverVisibleProcess()
+    }
+    @objc private func returnedToForeground(_ note: Notification) { recoverVisibleProcess() }
+    @discardableResult private func recoverVisibleProcess() -> Bool {
+        guard failed, issue == "process",
+              processRecovery.takeRetry(visible: window != nil, active: UIApplication.shared.applicationState == .active,
+                                        now: ProcessInfo.processInfo.systemUptime) else { return false }
+        reloadPage()
+        return true
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == entry ? .allow : .cancel)
@@ -232,6 +475,7 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         let offset = CGPoint(x: 0, y: max(0, min(y, scrollView.contentSize.height-size.height)))
         if scrollView.contentOffset != offset { scrollView.contentOffset = offset }
         if scroll.subviews.last !== self { scroll.bringSubviewToFront(self) }
+        updateOwnership()
         invalidateRows()
     }
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
@@ -239,22 +483,51 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         invalidateRows()
     }
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        if let recoveryButton, recoveryButton.frame.contains(point) { return true }
-        guard mounted, bounds.contains(point) else { return false }
+        guard mounted, viewportAligned, bounds.contains(point) else { return false }
         return menuOpen || markers.allObjects.contains { marker in
-            marker.window != nil && marker.bounds.contains(marker.convert(point, from: self))
+            marker.usesGlass && matchesFrame(marker) && marker.bounds.contains(marker.convert(point, from: self))
         }
+    }
+    private func matchesFrame(_ marker: GlassMarker) -> Bool {
+        guard let scroll, marker.window != nil else { return false }
+        return paint.owns(marker.key, rect: marker.convert(marker.bounds, to: scroll), confirmation: marker.confirmation)
+    }
+    private var viewportAligned: Bool {
+        guard let scroll else { return false }
+        let origin = convert(bounds.origin, to: scroll)
+        return GlassPagePaint.aligned(origin:origin,offset:scrollView.contentOffset)
+    }
+    // The same decision reveals pixels and routes input. The web view can
+    // render while masked; a late old frame cannot obscure a recycled cell.
+    fileprivate func updateOwnership() {
+        var rects: [CGRect] = []
+        var hasOwner = false
+        let active = mounted && viewportAligned
+        for marker in markers.allObjects {
+            marker.showGlass(active && matchesFrame(marker) && !requiresUnavailableCanvas(marker))
+            if marker.usesGlass {
+                rects.append(marker.convert(marker.bounds, to: self))
+                if marker.key == popupOwner { hasOwner = true }
+            }
+        }
+        if let dragged, !dragged.usesGlass { endDrag() }
+        menuOpen = popupOwner != nil && hasOwner
+        if menuOpen { rects = [bounds] }
+        if maskRects == rects && visibleGlass.frame == bounds { return }
+        maskRects = rects
+        let path = CGMutablePath()
+        for rect in rects { path.addRect(rect) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        visibleGlass.frame = bounds
+        visibleGlass.path = path
+        CATransaction.commit()
     }
     func remove(_ marker: GlassMarker) {
         if dragged === marker { endDrag() }
         markers.remove(marker)
+        updateOwnership()
         invalidateRows()
-    }
-    private func clearRecovery() {
-        needsRecoveryOnReturn = false
-        recoveryButton?.removeFromSuperview()
-        recoveryButton = nil
-        accessibilityElementsHidden = true
     }
     private func endDrag() {
         dragged?.activated("end", nil)
@@ -263,37 +536,57 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         dragChanged = false
     }
     func receive(_ event: String, id: String?, value: Any?, epoch: Int?) {
-        if event == "ready" { ready = true; last = nil; align(); return }
-        if event == "rendererFailure" {
-            canvasFailed = true
-            cancelContact()
-            showRecovery()
+        guard !failed else { return }
+        if event == "fault", let info = value as? [String:Any],
+           let code = info["kind"] as? String, ["script","promise","context"].contains(code) {
+            let line = max(0,min(999999,info["line"] as? Int ?? 0))
+            fail("\(code)/\(line)")
             return
         }
-        if event == "optics" {
-            opticsFailed = value as? Bool == false
-            if opticsFailed { showRecovery() }
-            else if mounted && !canvasFailed { clearRecovery() }
+        if event == "ready" { ready = true; last = nil; align(); return }
+        if event == "paintTimeout", !canvasFailed, let status = value as? [String:Any],
+           status["sequence"] as? Int == paint.sequence, let code = status["type"] as? String,
+           ["button","switch","slider","select","tabs"].contains(code) {
+            report("paint/" + code)
+            return
+        }
+        if event == "paintRestored", value as? Int == paint.sequence, issue?.hasPrefix("paint/") == true {
+            issue = nil
+            publishNotice(nil)
+            return
+        }
+        if event == "rendererFailure" {
+            canvasFailed = true
+            report("canvas")
+            cancelContact()
+            updateOwnership()
             return
         }
         if event == "mounted" {
-            guard let version = value as? Int, let frames = sentFrames[version] else { return }
-            mountedFrames = frames
-            sentFrames = sentFrames.filter { $0.key > version }
+            guard let commit = value as? [String:Any], let version = commit["sequence"] as? Int,
+                  let ids = commit["ids"] as? [String], paint.commit(version, ids: ids) else { return }
             mounted = true
-            recoveryTimer?.cancel()
-            if !canvasFailed && !opticsFailed { clearRecovery() }
+            if version == sequence { recoveryTimer?.cancel() }
+            updateOwnership()
             return
         }
-        if event == "popup" { menuOpen = value as? Bool == true; return }
+        if event == "drawn", let proof = value as? [String:Any], let version = proof["sequence"] as? Int,
+           let ids = proof["ids"] as? [String] {
+            paint.update(version, ids: ids)
+            updateOwnership()
+            return
+        }
+        if event == "popup" {
+            popupOwner = value as? Bool == true ? id : nil
+            updateOwnership()
+            return
+        }
         guard ready, let scroll, let marker = markers.allObjects.first(where: { $0.key == id }) else { return }
         let current = marker.convert(marker.bounds, to: scroll)
         let panning = scroll.panGestureRecognizer.state
-        guard !requiresUnavailableCanvas(marker) else { return }
-        guard epoch == inputEpoch, panning != .began, panning != .changed,
+        guard viewportAligned, marker.usesGlass, matchesFrame(marker), epoch == inputEpoch, panning != .began, panning != .changed,
               marker.window != nil, marker.item["disabled"] as? Bool == false,
-              scroll.bounds.intersects(current), let shown = mountedFrames[marker.key],
-              abs(shown.midX-current.midX) < 1, abs(shown.midY-current.midY) < 1 else {
+              scroll.bounds.intersects(current) else {
             if contact === marker { cancelContact() } else { marker.confirmation += 1; invalidateRows() }
             return
         }
@@ -339,19 +632,19 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         }
     }
     private func render() {
+        updateOwnership()
         guard ready, !sending, let scroll else { return }
         if scroll.subviews.last !== self { scroll.bringSubviewToFront(self) }
         let nearby = scroll.bounds.insetBy(dx: 0, dy: -120)
         let markers = self.markers.allObjects
-        var frames: [String:CGRect] = [:]
+        var frames: [String:GlassPagePaint.Row] = [:]
         let items: [[String:Any]] = markers.compactMap { marker in
             let rect = marker.convert(marker.bounds, to: scroll)
             guard marker.window != nil, !rect.isEmpty, nearby.intersects(rect) else { return nil }
             var item = marker.item
-            frames[marker.key] = rect
+            frames[marker.key] = GlassPagePaint.Row(rect: rect, confirmation: marker.confirmation)
             item["id"] = marker.key
             item["confirmation"] = marker.confirmation
-            if requiresUnavailableCanvas(marker) { item["drawingUnavailable"] = true }
             item["x"] = rect.minX
             item["y"] = rect.minY
             item["w"] = rect.width
@@ -369,10 +662,10 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         last = data
         sequence += 1
         page["sequence"] = sequence
-        sentFrames = sentFrames.filter { $0.key >= sequence - 4 }
-        sentFrames[sequence] = frames
+        submitLayout(sequence, rows:frames)
         let generation = documentGeneration
         sending = true
+        watchForCommit()
         callAsyncJavaScript("window.showSettings(page)", arguments: ["page": page], in: nil, in: .page) { [weak self] result in
             guard let self, self.documentGeneration == generation else { return }
             self.sending = false
@@ -382,10 +675,7 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
                 if self.failures == 1 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.invalidateRows() }
                 } else {
-                    self.mounted = false
-                    self.ready = false
-                    self.endDrag()
-                    self.showRecovery()
+                    self.fail("bridge")
                 }
                 return
             }
@@ -394,6 +684,22 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         }
     }
 }
+
+#if IK_GLASS_WINDOW
+// Simulator harness injection at the same commit boundary as a React ACK.
+@available(iOS 16.0, *)
+extension GlassMarker {
+    var verificationWebView: WKWebView? { canvas }
+    func verifyWebCommit(_ rows: [GlassMarker]) {
+        guard let canvas, let parent = canvas.superview else { preconditionFailure("missing web view") }
+        let frames = Dictionary(uniqueKeysWithValues:rows.map {
+            ($0.key, GlassPagePaint.Row(rect:$0.convert($0.bounds,to:parent),confirmation:$0.confirmation))
+        })
+        canvas.submitLayout(9,rows:frames)
+        canvas.receive("mounted",id:nil,value:["sequence":9,"ids":rows.map(\.key)],epoch:nil)
+    }
+}
+#endif
 
 @available(iOS 16.0, *)
 private struct GlassAnchor: UIViewRepresentable {
@@ -406,15 +712,18 @@ private struct GlassAnchor: UIViewRepresentable {
     }
     func makeUIView(context: Context) -> GlassMarker {
         let view = GlassMarker()
-        view.isUserInteractionEnabled = false
         view.isAccessibilityElement = true
         return view
     }
     func updateUIView(_ view: GlassMarker, context: Context) {
+        if view.item["type"] as? String != item["type"] as? String ||
+            view.item["label"] as? String != item["label"] as? String ||
+            view.item["choices"] as? [String] != item["choices"] as? [String] { view.confirmation += 1 }
         view.item = item
         view.item["disabled"] = !enabled
         view.accent = store.s.accent
         view.activated = handle
+        view.updateNativeControl()
         view.updateAccessibility()
         view.attach()
     }
@@ -497,6 +806,7 @@ struct IKActionButton: View {
     var fill: String?
     var action: () -> Void
     @EnvironmentObject private var store: Store
+    @Environment(\.colorScheme) private var scheme
     init(_ title: String, systemImage: String? = nil, kind: Kind = .secondary, compact: Bool = false,
          detail: String = "", navigation: Bool = false, fill: String? = nil, iconColor: Color? = nil, selected: Bool? = nil, action: @escaping () -> Void) {
         self.title = title; self.systemImage = systemImage; self.kind = kind; self.compact = compact
@@ -506,7 +816,7 @@ struct IKActionButton: View {
         var item: [String:Any] = ["type":"button","label":title,"detail":detail,"compact":compact,"navigation":navigation]
         item["selected"] = selected
         item["tint"] = fill ?? (kind == .destructive ? "#f2adb4" : kind == .primary ? store.s.accent : nil)
-        if let systemImage { item["icon"] = Self.symbol(systemImage, tint: iconColor) }
+        if let systemImage { item["icon"] = Self.symbol(systemImage, tint: iconColor ?? (scheme == .dark ? .white : .black)) }
         return GlassAnchor(item) { event, _ in if event == "press" { action() } }
             .frame(minWidth: compact ? 60 : nil, maxWidth: compact ? 88 : .infinity, minHeight: 48)
     }
