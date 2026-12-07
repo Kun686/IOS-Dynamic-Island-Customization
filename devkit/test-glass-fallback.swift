@@ -51,9 +51,13 @@ struct GlassFallbackTest {
                 marker.perform(NSSelectorFromString(action), with: control)
             }
         }
-        configure("button", ["navigation":true])
+        configure("button")
         let button = control(UIButton.self)
         precondition(!marker.usesGlass && button.configuration?.title == "控制")
+        // 次要动作用中性底色：整页的按钮不会糊成同一块强调色
+        precondition(button.configuration?.baseBackgroundColor == .tertiarySystemFill)
+        configure("button", ["tint":"#ff0000"])
+        precondition(control(UIButton.self).configuration?.baseBackgroundColor != .tertiarySystemFill)
         func buttonReceivesTouch() -> Bool {
             marker.layoutIfNeeded()
             let middle = CGPoint(x:marker.bounds.midX,y:marker.bounds.midY)
@@ -77,14 +81,20 @@ struct GlassFallbackTest {
         precondition(value as? Bool == true && !toggle.isOn)
         configure("switch", ["value":true])
         precondition(toggle.isOn && marker.accessibilityValue == "开")
+        // 开关同样只剩控件本体：标题是外面原生的一行
+        precondition(marker.subviews.compactMap { $0 as? UIStackView }.first?
+            .arrangedSubviews.compactMap { ($0 as? UILabel)?.text }.isEmpty == true)
+        precondition(marker.accessibilityLabel == "控制")
         configure("tabs", ["choices":["甲","乙"],"value":"0"])
         let segments = control(UISegmentedControl.self)
         segments.selectedSegmentIndex = 1
         send(segments,.valueChanged)
         precondition(value as? String == "1")
+        // 选择器这一行的标题由原生那一行画在行首，控件本身只显示当前值（行尾），不再重复标题
         configure("select", ["choices":["甲","乙"],"value":"1"])
         let menu = control(UIButton.self)
-        precondition(menu.configuration?.subtitle == "乙" && menu.menu?.children.count == 2)
+        precondition(menu.configuration?.title == "乙" && menu.configuration?.subtitle == nil)
+        precondition(menu.menu?.children.count == 2)
         precondition((menu.menu?.children.last as? UIAction)?.state == .on)
         marker.accessibilityDecrement()
         precondition(value as? String == "0")

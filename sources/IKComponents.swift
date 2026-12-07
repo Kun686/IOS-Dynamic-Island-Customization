@@ -178,20 +178,59 @@ extension View {
     }
 }
 
-// 流光预设：一排带渐变色的小色块，选中的有勾和描边
+// 流光预设：一排带渐变色的小色块，选中的有勾和描边。
+// 色块画的是这一套预设的整条渐变（以前只取第一个颜色铺在按钮上，看不出区别）
 @available(iOS 16.0, *)
 struct IKGlowPresetPicker: View {
     @Binding var selection: Int
     var accent: String
 
     var body: some View {
-        let columns = [GridItem(.adaptive(minimum: 84), spacing: 8)]
-        LazyVGrid(columns: columns, spacing: 8) {
+        let columns = [GridItem(.adaptive(minimum: 96), spacing: 10)]
+        LazyVGrid(columns: columns, spacing: 10) {
             ForEach(IKGlowPreset.all) { preset in
-                IKActionButton(preset.name, systemImage: selection == preset.id ? "checkmark" : nil,
-                               fill: preset.hex.first ?? accent, selected: selection == preset.id) { selection = preset.id }
+                Button { selection = preset.id } label: { swatch(preset) }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(preset.name)
+                    .accessibilityAddTraits(selection == preset.id ? [.isButton, .isSelected] : .isButton)
             }
         }
+        .padding(.vertical, 2)
+    }
+
+    private func colors(_ preset: IKGlowPreset) -> [Color] {
+        let list = preset.hex.isEmpty ? [accent, accent] : preset.hex
+        return list.map { Color(hex: $0) }
+    }
+
+    @ViewBuilder private func swatch(_ preset: IKGlowPreset) -> some View {
+        let on = selection == preset.id
+        VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: colors(preset), startPoint: .leading, endPoint: .trailing))
+                .frame(height: 34)
+                .overlay {
+                    if preset.hex.isEmpty {
+                        Image(systemName: "photo").font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                    }
+                    if on {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(on ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: on ? 2.5 : 1)
+                }
+            Text(preset.name)
+                .font(.caption)
+                .foregroundStyle(on ? Color.accentColor : .secondary)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
     }
 }
 

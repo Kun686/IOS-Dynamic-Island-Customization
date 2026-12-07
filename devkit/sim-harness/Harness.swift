@@ -58,11 +58,13 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             case "lyric-bottom": root = AnyView(NavigationStack { LyricView() })
             case "about": root = AnyView(NavigationStack { AboutView() })
             case "notify": root = AnyView(NavigationStack { NotifyView() })
+            case "notify-bottom": root = AnyView(NavigationStack { NotifyView() })
+            case "home-bottom": root = AnyView(NavigationStack { HomeView() })
             default: root = AnyView(NavigationStack { HomeView() })
             }
             let hosted = root.modifier(IKSettingsLifecycle())
             w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
-                .tint(Color(hex: store.s.accent)).preferredColorScheme(.dark))
+                .tint(Color(hex: store.s.accent)).preferredColorScheme(env["IK_LIGHT"] == "1" ? .light : .dark))
             w.makeKeyAndVisible()
             if scenario.hasSuffix("-bottom") {
                 let fraction = CGFloat(Double(env["IK_SCROLL"] ?? "1") ?? 1)

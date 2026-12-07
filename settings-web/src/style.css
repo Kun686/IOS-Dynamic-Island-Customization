@@ -6,21 +6,19 @@
 html,body,#root,main {margin:0; background:transparent;}
 main {position:relative;width:100%;}
 .control {position:absolute;display:flex;align-items:center;justify-content:center;min-width:0;}
-.control[data-control=switch] {justify-content:flex-end;}
-.control[data-control=switch] > div {width:100%;justify-content:space-between;}
-.control[data-control=switch].compact label,.control[data-control=slider] label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
-.control[data-control=switch].compact > div {justify-content:center;}
+/* The row's own title is drawn natively beside the control; keep it for screen readers only. */
+.control[data-control=switch] label,.control[data-control=slider] label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
 .control[data-control=slider] [data-slot],.control[data-control=slider] > div {max-width:100%;}
 .control[data-control=tabs] {overflow-x:auto;justify-content:safe center;}
+/* The select ships with its own label above the trigger; the row already has a native
+   title on its leading edge, so keep it for screen readers only and close the gap. */
 .control[data-control=select] {padding:0 2px;}
+.control[data-control=select] [data-slot=select-label] {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+.control[data-control=select] > div {gap:0;}
 .control[aria-disabled=true] {opacity:.55;pointer-events:none;}
-.glass-action {background:#dce8f7;color:#172e49;}
-.dark .glass-action {background:#37495e;color:#f2f7ff;}
-.glass-action small {font-size:.8em;font-weight:400;}
-
-/* This background is in the same document as the clear navigation glass. */
-.navigation {border-radius:24px;background:linear-gradient(112deg,#b9d5e5,#e8eadc 48%,#bdc9e1 80%,#d6e3eb);}
-.dark .navigation {background:linear-gradient(112deg,#223d51,#424c49 48%,#343956 80%,#28394b);}
+/* A neutral body, so a row of actions does not turn the whole page one colour. */
+.glass-action {background:#e7ebf1;color:#182332;}
+.dark .glass-action {background:#30343b;color:#f3f6fa;}
 .control[data-control=tabs] {justify-content:center;}
 .control[data-control=tabs] > * {max-width:100%;}
 

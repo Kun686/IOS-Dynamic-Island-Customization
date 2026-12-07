@@ -11,7 +11,7 @@ type Item = {
   id: string; type: 'button'|'tabs'|'select'|'switch'|'slider'; label: string
   x: number; y: number; w: number; h: number; disabled: boolean; value?: string | number | boolean
   choices?: string[]; min?: number; max?: number; step?: number; detail?: string
-  tint?: string; icon?: string; compact?: boolean; selected?: boolean; navigation?: boolean; confirmation?: number
+  tint?: string; icon?: string; compact?: boolean; confirmation?: number
   displayValue?: string
 }
 type Page = {epoch?: number; sequence?: number; height: number; items: Item[]; dark: boolean; accent: string; surface?: string}
@@ -82,26 +82,23 @@ function Control({item, accent}: {item: Item; accent: string}) {
     body = <GlassSelect label={label} options={options} value={String(pending)} disabled={disabled}
       className="w-full!" onValueChange={v => {if(v !== null) {setPending(v); change(v)}}}/>
   } else if (type === 'switch') {
-    body = <Switch checked={value === true} onChange={change} label={label} disabled={disabled}
-      labelSide="left" color={accent}/>
+    body = <Switch checked={value === true} onChange={change} label={label} disabled={disabled} color={accent}/>
   } else if (type === 'slider') {
     body = <div className="w-full">
       <RangeSlider value={Number(value)} label={label} min={item.min} max={item.max}
         step={item.step} startIcon="none" endIcon="none" showValue={false} color={accent} onChange={change}/>
     </div>
   } else {
-    const clear = item.navigation && !item.tint
+    // 参考仓库：动作按钮是 tinted 玻璃加一个底色（clear 玻璃铺在一块纯色面板上只会是一颗灰药丸）
     const rgb = /^#([a-f0-9]{6})$/i.exec(item.tint || '')?.[1]
     const channels = rgb && [0,2,4].map(i=>parseInt(rgb.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
     const textColor = channels && (.2126*channels[0]+.7152*channels[1]+.0722*channels[2]>.179?'#101318':'#fff')
     const icon = item.icon && <img src={item.icon} alt="" className="size-5 object-contain"/>
-    body = <GlassButton material={clear ? "clear" : "tinted"} disabled={disabled} size={item.compact ? 'sm' : 'md'}
-      className={(clear ? "" : "glass-action ")+"w-full min-w-0"} style={{backgroundColor:item.tint || undefined,color:textColor || undefined}}
-      aria-label={label} aria-pressed={item.selected} onClick={()=>{if(!cancelled.current)send('press')}}>
+    body = <GlassButton material="tinted" disabled={disabled} size={item.compact ? 'sm' : 'md'}
+      className="glass-action w-full min-w-0" style={{backgroundColor:item.tint || undefined,color:textColor || undefined}}
+      aria-label={label} onClick={()=>{if(!cancelled.current)send('press')}}>
       <span className="flex min-w-0 w-full items-center justify-center gap-2">{icon}
         <span className="min-w-0 truncate">{label}</span>
-        {item.detail && <small className="min-w-0 truncate">{item.detail}</small>}
-        {item.navigation && <span aria-hidden="true">›</span>}
       </span>
     </GlassButton>
   }
@@ -109,7 +106,7 @@ function Control({item, accent}: {item: Item; accent: string}) {
     onPointerCancelCapture={cancel} onLostPointerCapture={cancel}
     onClickCapture={e=>{if(cancelled.current) {e.preventDefault();e.stopPropagation()}}}
     onKeyDownCapture={()=>{inputEpoch.current=epoch;cancelled.current=false}}
-    data-row={id} data-control={type} className={'control'+(item.compact?' compact':'')+(item.navigation?' navigation':'')}
+    data-row={id} data-control={type} className={'control'+(item.compact?' compact':'')}
     style={{left:item.x,top:item.y,width:item.w,height:item.h}}
     ref={el=>{if(el) {el.inert=disabled; el.setAttribute('aria-disabled',String(disabled))}}}>
     {body}

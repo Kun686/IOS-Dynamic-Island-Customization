@@ -435,7 +435,7 @@ struct NotifyView: View {
                     Text(apps.isEmpty ? "没有读到应用列表。" : "没有匹配的应用").foregroundStyle(.secondary)
                 }
                 ForEach(shown) { app in
-                    HStack(spacing: 8) {
+                    HStack(spacing: 12) {
                         IKAppIcon(image: app.icon, size: 32)
                         IKGlassLink(app.name, detail: customized.contains(app.id.lowercased()) ? "已自定义图标" : "") {
                             IKAppDetailView(app: app)
@@ -1370,12 +1370,11 @@ struct AppearanceView: View {
             ForEach(styles.indices, id: \.self) { i in
                 let item = styles[i]
                 let on = store.s.transitionStyle == item.0
-                IKActionButton(item.1, systemImage: on ? "checkmark" : nil, detail: item.2, selected: on) {
+                IKChoiceRow(item.1, detail: item.2, selected: on) {
                     store.s.transitionStyle = item.0
                     demoTick += 1
                     store.demoTransition()
                 }
-                .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityHint("选中并演示")
             }
         } header: {
@@ -1592,9 +1591,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修复静止开关和滑杆误报绘图超时。设置页在网页进程被回收时可继续操作，并会在前台尝试恢复玻璃。",
+        "按 Liquid Glass 参考仓库的排版规则重做设置页：玻璃留给控件，列表行、图标、取值和箭头由系统绘制，标题贴行首、取值贴行尾。",
+        "进入各功能的一行改回标准列表样式（彩色图标 + 名称 + 当前状态 + 箭头），取色行显示色块和色号，流光预设显示整条渐变。",
+        "网页还没加载好的时候，设置页也是一张完整可用的界面，不再是一排色块。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.46", "修复静止开关和滑杆误报绘图超时，网页被回收后可在前台恢复"),
         ("0.7.45", "设置在玻璃绘制就绪前可直接使用系统控件"),
         ("0.7.44", "设置页接入离线 Liquid Glass UI 控件"),
         ("0.7.43", "材质预览可以切换播放样式并对照原背景"),
