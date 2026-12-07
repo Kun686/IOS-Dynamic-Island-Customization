@@ -148,7 +148,9 @@ const samples = new WeakMap<HTMLCanvasElement,{size:string; at:number; painted:b
 function rowPainted(row:HTMLElement):boolean {
   if (!row.isConnected || getComputedStyle(row).position!=='absolute' || row.offsetWidth<=0) return false
   const type = row.dataset.control
-  if (type==='button' || type==='select') return !!row.querySelector('[data-glass-host][data-glass-ready]')
+  // row 画的也是官方 GlassButton：和 button 一样看它自己的就绪标记。
+  // 读画布中心那条路会缓存 200 ms，标记被撤销后这一行还会继续占着显示和点击（审查 #647 阻塞 2）
+  if (type==='button' || type==='select' || type==='row') return !!row.querySelector('[data-glass-host][data-glass-ready]')
   try {
     if (type==='tabs') {
       // The official lens is hidden at rest. Its resting selection is a DOM pill.

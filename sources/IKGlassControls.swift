@@ -135,7 +135,8 @@ final class GlassMarker: UIView {
             iconView.image = nil
         }
         iconTile.isHidden = iconView.image == nil
-        titleLabel.text = item["label"] as? String
+        // 紧凑的一行（渐变色块）标题画在色块外面，里面不要再来一遍
+        titleLabel.text = item["compact"] as? Bool == true ? nil : item["label"] as? String
         titleLabel.textColor = .label
         captionLabel.text = item["caption"] as? String
         captionLabel.isHidden = captionLabel.text?.isEmpty != false
@@ -337,6 +338,8 @@ final class GlassMarker: UIView {
     private static let paintOutsets: [String: CGSize] = [
         "switch": CGSize(width: 12, height: 6),    // 轨道 63.9 pt，按住时透镜半宽 29.3 pt，最多探出 8.3 pt
         "slider": CGSize(width: 26, height: 8),    // 按住时透镜半宽 45.9 pt，两端最多探出约 20 pt
+        "row": CGSize(width: 10, height: 6),       // 官方按钮按住时每侧涨 MAX_GROW_PX = 6 pt，静止时下面还有一层阴影
+        "button": CGSize(width: 10, height: 6),
     ]
     func paintRect(in view: UIView) -> CGRect {
         let rect = convert(bounds, to: view)
@@ -680,7 +683,10 @@ private final class GlassCanvas: WKWebView, WKNavigationDelegate {
         var hasOwner = false
         let active = mounted && viewportAligned
         for marker in markers.allObjects {
-            marker.showGlass(active && matchesFrame(marker) && !requiresUnavailableCanvas(marker))
+            // 只有整格都在网页视口里才交给玻璃：卡在视口下沿（原生列表画得到、网页画不到）的那一行
+            // 交出去只会被切成半截，还不如留着原生的样子（审查 #647 建议 2）
+            let inViewport = bounds.contains(marker.convert(marker.bounds, to: self))
+            marker.showGlass(active && inViewport && matchesFrame(marker) && !requiresUnavailableCanvas(marker))
             if marker.usesGlass {
                 rects.append(marker.paintRect(in: self))
                 if marker.key == popupOwner { hasOwner = true }
@@ -1006,11 +1012,17 @@ struct IKGlassSwatch: View {
             GlassAnchor(["type":"row","label":title,"compact":true,"gradient":colors,
                          "check":selected,"clear":true]) { event, _ in if event == "press" { action() } }
                 .frame(height: 38)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                .lineLimit(1)
-                .accessibilityHidden(true)
+            // 点名字也要能选中这一套预设（审查 #647 细节）
+            Button(action: action) {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
         }
     }
 }

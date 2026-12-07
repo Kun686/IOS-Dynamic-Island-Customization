@@ -136,11 +136,17 @@ struct GlassFallbackTest {
         // 官方滑杆：按住时透镜半宽 45.9 pt，两端最多探出约 20 pt
         let sliderPaint = outset("slider", CGSize(width:300,height:40))
         precondition(sliderPaint.minX <= 40 - 20.2 && sliderPaint.maxX >= 340 + 20.2)
-        // 其余控件不放大：一行玻璃、按钮、分段都画在自己那一格里
-        for plain in ["row","button","tabs","select"] {
+        // 官方按钮按住时每侧涨 MAX_GROW_PX = 6 pt，静止时下面还有一层阴影：一行玻璃和动作按钮同样要放出来
+        for swelling in ["row","button"] {
+            let paint = outset(swelling, CGSize(width:320,height:48))
+            precondition(paint.minX <= 40 - 6 && paint.maxX >= 360 + 6)
+            precondition(paint.minY <= 100 - 4 && paint.maxY >= 148 + 4)
+        }
+        // 不会涨也没有外挂透镜的：分段和选择器仍然画在自己那一格里
+        for plain in ["tabs","select"] {
             precondition(outset(plain, CGSize(width:200,height:48)) == CGRect(x:40,y:100,width:200,height:48))
         }
-        print("Paint outset passed: switch and slider release the pressed lens, other controls stay in their cell")
+        print("Paint outset passed: switch, slider, row and button release the pressed lens and shadow; tabs and select stay in their cell")
         // 一行玻璃的原生样子：标题、取值、箭头都在，按下去走的是同一个闭包
         configure("row", ["label":"应用通知","detail":"32 个应用","chevron":true,"iconName":"bell.badge.fill","iconFill":"#ff3b30"])
         let rowButton = control(UIButton.self)

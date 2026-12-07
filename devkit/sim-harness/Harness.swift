@@ -97,6 +97,82 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                     }
                 }
             }
+            // IK_WEBTAP=<行标题>：从网页那一侧真的点一下这一行。
+            // 先用网页自己的 elementFromPoint 按坐标找到按钮（走一遍坐标命中），
+            // 按下去停一会儿（这段时间外面截图，能看到按住时涨出来的样子），再抬起来并点击。
+            // 事件经官方组件 → 消息桥 → GlassCanvas.receive → marker.activated，不是读屏那条近路（审查 #647 建议 1）
+#if IK_GLASS_WINDOW
+            if let wanted = env["IK_WEBTAP"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                    func find(_ v: UIView) -> GlassMarker? {
+                        if let marker = v as? GlassMarker, marker.accessibilityLabel == wanted { return marker }
+                        for sub in v.subviews { if let hit = find(sub) { return hit } }
+                        return nil
+                    }
+                    func depth() -> Int {
+                        var count = 0
+                        func walk(_ c: UIViewController) {
+                            if let nav = c as? UINavigationController { count += nav.viewControllers.count }
+                            c.children.forEach(walk)
+                        }
+                        if let root = w.rootViewController { walk(root) }
+                        return count
+                    }
+                    guard let marker = find(w), let web = marker.verificationWebView else {
+                        self?.log("webtap: row or web view not found"); return
+                    }
+                    let centre = marker.convert(CGPoint(x: marker.bounds.midX, y: marker.bounds.midY), to: web)
+                    // 原生这一侧：这个坐标应当被判给网页
+                    let routed = web.point(inside: centre, with: nil)
+                    let before = depth()
+                    self?.log("webtap setup glass=\(marker.usesGlass) routed=\(routed) centre=\(Int(centre.x)),\(Int(centre.y)) web=\(Int(web.bounds.width))x\(Int(web.bounds.height))")
+                    // 把网页发回原生的消息记下来，好看出 press 到底有没有发出去
+                    web.evaluateJavaScript("""
+                    (() => {
+                      if (window.__ikLog) return 'already';
+                      window.__ikLog = [];
+                      const bus = window.webkit.messageHandlers.settings;
+                      const real = bus.postMessage.bind(bus);
+                      bus.postMessage = m => { window.__ikLog.push(m.event + (m.id ? ':' + m.id.slice(0,4) : '')); real(m); };
+                      return 'hooked';
+                    })()
+                    """)
+                    let press = """
+                    (() => {
+                      const el = document.elementFromPoint(\(centre.x), \(centre.y));
+                      const button = el && el.closest('[data-row]')?.querySelector('button');
+                      if (!button) return 'no-button:' + (el ? el.className : 'nothing');
+                      const o = {bubbles:true,cancelable:true,pointerId:1,isPrimary:true,button:0,
+                                 clientX:\(centre.x),clientY:\(centre.y)};
+                      button.dispatchEvent(new PointerEvent('pointerdown', o));
+                      window.__ikHeld = {button, o};
+                      return el.closest('[data-row]').dataset.row;
+                    })()
+                    """
+                    web.evaluateJavaScript(press) { value, _ in
+                        self?.log("webtap \(wanted) routed=\(routed) down=\(value.map { "\($0)" } ?? "nil")")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                            web.evaluateJavaScript("""
+                            (() => {
+                              const h = window.__ikHeld; if (!h) return 'nothing-held';
+                              const live = h.button.isConnected;
+                              h.button.dispatchEvent(new PointerEvent('pointerup', h.o));
+                              h.button.dispatchEvent(new MouseEvent('click', h.o));
+                              return 'connected=' + live + ' sent=' + JSON.stringify(window.__ikLog || []);
+                            })()
+                            """) { up, _ in
+                                self?.log("webtap release=\(up.map { "\($0)" } ?? "nil")")
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    web.evaluateJavaScript("JSON.stringify(window.__ikLog || [])") { log, _ in
+                                        self?.log("webtap \(wanted) stack \(before)->\(depth()) sent=\(log.map { "\($0)" } ?? "nil")")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+#endif
             if scenario.hasSuffix("-bottom") {
                 let fraction = CGFloat(Double(env["IK_SCROLL"] ?? "1") ?? 1)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {

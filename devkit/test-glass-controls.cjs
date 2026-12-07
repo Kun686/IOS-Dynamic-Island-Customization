@@ -36,14 +36,15 @@ const waitFor=async(test, name)=>{
   const specs=[
     ['button','检查更新',{}],['switch','显示歌词',{value:false}],['tabs','主题',{choices:['经典黑','液态玻璃'],value:'0'}],
     ['select','停留时长',{choices:['3 秒','5 秒'],value:'1'}],['slider','时间微调',{value:.5,min:-2,max:2,step:.1}],
-    ['button','禁用的操作',{disabled:true}]
+    ['button','禁用的操作',{disabled:true}],
+    ['row','应用通知',{detail:'32 个应用',chevron:true}]
   ]
   const items=specs.map(([type,label,props],i)=>({id:String(i),x:0,y:i*80,w:320,h:75,disabled:false,type,label,...props}))
   let sequence=0, epoch=0
   const publish=()=>w.showSettings({epoch,sequence:++sequence,height:700,items,dark:false,accent:'#277abc'})
   publish()
   const doc=w.document, all=sel=>[...doc.querySelectorAll(sel)]
-  await waitFor(()=>all('[data-control]').length===6,'six controls')
+  await waitFor(()=>all('[data-control]').length===7,'seven controls')
   const box=type=>doc.querySelector('[data-control='+type+']')
   box('button').querySelector('button').click()
   box('switch').querySelector('[role=switch]').click()
@@ -126,6 +127,16 @@ const waitFor=async(test, name)=>{
   assert(!proof('1') && !proof('4'))
   host.removeAttribute('data-glass-ready')
   await waitFor(()=>!proof('0'),'lost button drawing')
+  // 一行玻璃画的也是官方 GlassButton：它要跟着同一个就绪标记走，撤销后立刻交还原生。
+  // 以前 row 掉进读画布中心那条路，会缓存 200 ms，而且这一页没有开关 / 滑杆时根本没有周期复查，
+  // 这一行就会一直占着显示和点击（审查 #647 阻塞 2）
+  const rowHost=box('row').querySelector('[data-glass-host]')
+  assert(rowHost,'the glass row renders an official glass host')
+  rowHost.setAttribute('data-glass-ready','')
+  await waitFor(()=>proof('6'),'glass row first paint')
+  rowHost.removeAttribute('data-glass-ready')
+  await waitFor(()=>!proof('6'),'glass row hands the row back at once')
+  assert(box('row').textContent.includes('应用通知') && box('row').textContent.includes('32 个应用'))
   publish()
   await waitFor(()=>commit().sequence===sequence,'new commit')
   // jsdom has no layout or compositor. Model the official resting track with
@@ -182,5 +193,5 @@ const waitFor=async(test, name)=>{
   w.showSettings({sequence:++sequence,height:700,items:[],dark:false,accent:'#277abc'})
   await waitFor(()=>commit().sequence===sequence && commit().ids.length===0,'empty committed viewport')
   assert.deepEqual(errors,[])
-  console.log('Packaged controls passed: native actions, rejected HUD toggle, hit map, vertical scroll without changes on four control types, pointer cancellation, tap-to-seek, horizontal drag, stale epoch, menu selection, disabled state, empty viewport, per-row first paint and lost paint')
+  console.log('Packaged controls passed: native actions, rejected HUD toggle, hit map, vertical scroll without changes on four control types, pointer cancellation, tap-to-seek, horizontal drag, stale epoch, menu selection, disabled state, empty viewport, per-row first paint and lost paint, glass row follows the official ready flag')
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close())
