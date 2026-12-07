@@ -119,6 +119,46 @@ struct GlassFallbackTest {
         let count = events.count
         send(disabled,.touchUpInside)
         precondition(!disabled.isEnabled && events.count == count)
+        // 审查 #643 阻塞 2：按住开关 / 拖滑杆时透镜会探出控件那一格，
+        // 遮罩要放出这一圈；命中判定不跟着放大，仍然只认控件本身
+        let host = UIView(frame: CGRect(x:0,y:0,width:390,height:400))
+        func outset(_ type: String, _ size: CGSize) -> CGRect {
+            let probe = GlassMarker(frame: CGRect(x:40,y:100,width:size.width,height:size.height))
+            probe.item = ["type":type,"label":"控制","disabled":false]
+            probe.updateNativeControl()
+            host.addSubview(probe)
+            return probe.paintRect(in: host)
+        }
+        // 官方开关：轨道 63.93 pt，按住关闭端时透镜中心距左缘 21 pt、半宽 29.30 pt，探出 8.3 pt
+        let switchPaint = outset("switch", CGSize(width:64,height:48))
+        precondition(switchPaint.minX <= 40 - 8.3 && switchPaint.maxX >= 104 + 8.3)
+        precondition(switchPaint.minY < 100 && switchPaint.maxY > 148)
+        // 官方滑杆：按住时透镜半宽 45.9 pt，两端最多探出约 20 pt
+        let sliderPaint = outset("slider", CGSize(width:300,height:40))
+        precondition(sliderPaint.minX <= 40 - 20.2 && sliderPaint.maxX >= 340 + 20.2)
+        // 其余控件不放大：一行玻璃、按钮、分段都画在自己那一格里
+        for plain in ["row","button","tabs","select"] {
+            precondition(outset(plain, CGSize(width:200,height:48)) == CGRect(x:40,y:100,width:200,height:48))
+        }
+        print("Paint outset passed: switch and slider release the pressed lens, other controls stay in their cell")
+        // 一行玻璃的原生样子：标题、取值、箭头都在，按下去走的是同一个闭包
+        configure("row", ["label":"应用通知","detail":"32 个应用","chevron":true,"iconName":"bell.badge.fill","iconFill":"#ff3b30"])
+        let rowButton = control(UIButton.self)
+        let texts = rowButton.subviews.flatMap { $0.subviews.compactMap { ($0 as? UIStackView)?.arrangedSubviews ?? [$0] } }
+        precondition(!texts.isEmpty)
+        func labels(_ v: UIView) -> [String] {
+            ((v as? UILabel).map { [$0.text ?? ""] } ?? []) + v.subviews.flatMap(labels)
+        }
+        let shown = labels(rowButton).filter { !$0.isEmpty }
+        precondition(shown.contains("应用通知") && shown.contains("32 个应用"))
+        events.removeAll()
+        send(rowButton,.touchUpInside)
+        precondition(events == ["press"])
+        precondition(marker.accessibilityLabel == "应用通知" && marker.accessibilityTraits.contains(.button))
+        configure("row", ["label":"极光","gradient":["#35F2C5","#4AA8FF"],"check":true,"compact":true])
+        precondition(control(UIButton.self).layer.sublayers?.contains { $0 is CAGradientLayer } == true)
+        precondition(marker.accessibilityTraits.contains(.selected))
+        print("Glass row passed: native leading title, trailing detail, shared press action, gradient swatch")
         precondition(!GlassPagePaint.aligned(origin:CGPoint(x:0,y:450),offset:CGPoint(x:0,y:400)))
         precondition(GlassPagePaint.aligned(origin:CGPoint(x:0,y:450),offset:CGPoint(x:0,y:450)))
         let viewport = UIView(frame:CGRect(x:0,y:0,width:320,height:400))

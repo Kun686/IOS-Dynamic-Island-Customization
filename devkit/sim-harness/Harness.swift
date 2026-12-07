@@ -41,7 +41,9 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             notify_register_dispatch("com.ikharness.go", &token, DispatchQueue.main) { [weak self] _ in self?.runTimeline() }
         } else {
 #if !IK_OLD
-            let store = Store()
+            // IK_PREFS 给一个可写的配置文件：默认路径在设备上写不进去，首页会一直挂着
+            // “保存失败：没有写入配置文件的权限”，也就验证不了保存链路（审查 #643 建议 3）
+            let store = Store(preferencesPath: env["IK_PREFS"] ?? Store.path)
             if let v = env["IK_placement"], let i = Int(v) { store.s.placement = i }
             if let v = env["IK_titleColorMode"], let i = Int(v) { store.s.titleColorMode = i }
             if let v = env["IK_titleColor"] { store.s.titleColor = v }
@@ -66,6 +68,35 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(env["IK_LIGHT"] == "1" ? .light : .dark))
             w.makeKeyAndVisible()
+            // IK_TAP=<行标题>：界面出来后找到这一行，按它，再看导航栈有没有多一层。
+            // 玻璃已经接管这一行时，原生按钮按下去本来就不该有反应（输入归网页），
+            // 所以这里走读屏的激活入口——它和网页按下去调用的是同一个闭包
+            if let wanted = env["IK_TAP"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                    func find(_ v: UIView) -> GlassMarker? {
+                        if let marker = v as? GlassMarker, marker.accessibilityLabel == wanted { return marker }
+                        for sub in v.subviews { if let hit = find(sub) { return hit } }
+                        return nil
+                    }
+                    func depth() -> Int {
+                        var count = 0
+                        func walk(_ c: UIViewController) {
+                            if let nav = c as? UINavigationController { count += nav.viewControllers.count }
+                            c.children.forEach(walk)
+                        }
+                        if let root = w.rootViewController { walk(root) }
+                        return count
+                    }
+                    guard let marker = find(w) else { self?.log("tap: row not found \(wanted)"); return }
+                    let before = depth()
+                    let glass = marker.usesGlass
+                    if glass { _ = marker.accessibilityActivate() }
+                    else { marker.subviews.flatMap({ $0.subviews }).compactMap({ $0 as? UIControl }).forEach { $0.sendActions(for: .touchUpInside) } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        self?.log("tap \(wanted) glassOwned=\(glass) stack \(before)->\(depth())")
+                    }
+                }
+            }
             if scenario.hasSuffix("-bottom") {
                 let fraction = CGFloat(Double(env["IK_SCROLL"] ?? "1") ?? 1)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {

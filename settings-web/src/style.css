@@ -16,9 +16,31 @@ main {position:relative;width:100%;}
 .control[data-control=select] [data-slot=select-label] {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
 .control[data-control=select] > div {gap:0;}
 .control[aria-disabled=true] {opacity:.55;pointer-events:none;}
+/* A row of glass: its content sits on the row's two edges, never centred. */
+/* The glass fills the row: a two-line row is taller than the kit's 48 px, and a strip of
+   dead space at its top and bottom would take the touch without reaching the button. */
+.control[data-control=row] > button {justify-content:flex-start;height:100%;}
+.row-body {display:flex;width:100%;min-width:0;align-items:center;gap:12px;}
+.row-gap {flex:1 1 auto;min-width:8px;}
+.row-icon {width:29px;height:29px;flex:none;border-radius:7px;object-fit:scale-down;padding:6px;box-sizing:border-box;}
+.row-titles {display:flex;min-width:0;flex-direction:column;align-items:flex-start;gap:2px;}
+.row-title {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.row-caption {font-size:.8em;font-weight:400;opacity:.62;text-align:left;white-space:normal;}
+.row-detail {flex:none;font-size:.95em;font-weight:400;opacity:.62;}
+.row-swatch {width:24px;height:24px;flex:none;border-radius:999px;border:1px solid rgb(0 0 0 / .18);}
+.dark .row-swatch {border-color:rgb(255 255 255 / .22);}
+.row-check,.row-chevron {flex:none;font-weight:600;}
+.row-chevron {opacity:.4;font-size:1.15em;}
+/* The gradient a preset's clear glass bends. */
+.row-bed {position:absolute;inset:0;border-radius:10px;}
+.control[data-control=row].compact .row-body {justify-content:center;}
+.control[data-control=row].compact .row-title,.control[data-control=row].compact .row-gap {display:none;}
+
 /* A neutral body, so a row of actions does not turn the whole page one colour. */
 .glass-action {background:#e7ebf1;color:#182332;}
 .dark .glass-action {background:#30343b;color:#f3f6fa;}
+/* The row keeps the list's own surface, so the glass reads as the row itself. */
+.glass-row {background:var(--glass-surface);}
 .control[data-control=tabs] {justify-content:center;}
 .control[data-control=tabs] > * {max-width:100%;}
 

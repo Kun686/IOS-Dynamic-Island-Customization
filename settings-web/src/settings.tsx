@@ -8,11 +8,14 @@ import {Switch} from './components/liquid-glass/controls/Switch'
 import {RangeSlider} from './components/liquid-glass/controls/RangeSlider'
 
 type Item = {
-  id: string; type: 'button'|'tabs'|'select'|'switch'|'slider'; label: string
+  id: string; type: 'button'|'tabs'|'select'|'switch'|'slider'|'row'; label: string
   x: number; y: number; w: number; h: number; disabled: boolean; value?: string | number | boolean
   choices?: string[]; min?: number; max?: number; step?: number; detail?: string
   tint?: string; icon?: string; compact?: boolean; confirmation?: number
   displayValue?: string
+  // 一行（进入下一页 / 取色 / 单选 / 渐变色块）：左右分开排
+  caption?: string; swatch?: string; chevron?: boolean; check?: boolean; gradient?: string[]; clear?: boolean
+  iconFill?: string
 }
 type Page = {epoch?: number; sequence?: number; height: number; items: Item[]; dark: boolean; accent: string; surface?: string}
 declare global {
@@ -88,13 +91,39 @@ function Control({item, accent}: {item: Item; accent: string}) {
       <RangeSlider value={Number(value)} label={label} min={item.min} max={item.max}
         step={item.step} startIcon="none" endIcon="none" showValue={false} color={accent} onChange={change}/>
     </div>
+  } else if (type === 'row') {
+    // 能按的一行也是玻璃（SKILL.md 的 Press：一个长成玻璃按钮样子的跳转链接）。
+    // 内容按 layout.md 的“标题贴行首、取值贴行尾”排，不居中。
+    // 有渐变时用 clear 玻璃盖在渐变上——clear 玻璃需要有东西可折射。
+    const icon = item.icon && <img src={item.icon} alt="" className="row-icon"
+      style={{backgroundColor:item.iconFill || undefined}}/>
+    body = <>
+      {item.gradient && <span className="row-bed" aria-hidden="true"
+        style={{backgroundImage:`linear-gradient(90deg, ${item.gradient.join(', ')})`}}/>}
+      <GlassButton material={item.clear ? 'clear' : 'tinted'} disabled={disabled} size="lg"
+        className={(item.clear ? '' : 'glass-row ')+'w-full min-w-0'}
+        aria-label={label} aria-pressed={item.check} onClick={()=>{if(!cancelled.current)send('press')}}>
+        <span className="row-body">
+          {icon}
+          <span className="row-titles">
+            <span className="row-title">{label}</span>
+            {item.caption && <small className="row-caption">{item.caption}</small>}
+          </span>
+          <span className="row-gap"/>
+          {item.detail && <small className="row-detail">{item.detail}</small>}
+          {item.swatch && <i className="row-swatch" style={{backgroundColor:item.swatch}}/>}
+          {item.check !== undefined && <span className="row-check" style={{opacity:item.check?1:0}}>✓</span>}
+          {item.chevron && <span className="row-chevron" aria-hidden="true">›</span>}
+        </span>
+      </GlassButton>
+    </>
   } else {
     // 参考仓库：动作按钮是 tinted 玻璃加一个底色（clear 玻璃铺在一块纯色面板上只会是一颗灰药丸）
     const rgb = /^#([a-f0-9]{6})$/i.exec(item.tint || '')?.[1]
     const channels = rgb && [0,2,4].map(i=>parseInt(rgb.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
     const textColor = channels && (.2126*channels[0]+.7152*channels[1]+.0722*channels[2]>.179?'#101318':'#fff')
     const icon = item.icon && <img src={item.icon} alt="" className="size-5 object-contain"/>
-    body = <GlassButton material="tinted" disabled={disabled} size={item.compact ? 'sm' : 'md'}
+    body = <GlassButton material="tinted" disabled={disabled} size={item.compact ? 'md' : 'lg'}
       className="glass-action w-full min-w-0" style={{backgroundColor:item.tint || undefined,color:textColor || undefined}}
       aria-label={label} onClick={()=>{if(!cancelled.current)send('press')}}>
       <span className="flex min-w-0 w-full items-center justify-center gap-2">{icon}
