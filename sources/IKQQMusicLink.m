@@ -28,8 +28,9 @@ static NSDictionary *IKQQOriginal(NSDictionary *snapshot) {
 NSArray *IKQQMusicDocumentKey(NSDictionary *snapshot) {
     NSDictionary *document = IKQQOriginal(snapshot);
     if (!document) return nil;
-    return @[snapshot[@"capture_session"], snapshot[@"binding_id"], snapshot[@"primary_document_id"],
-             snapshot[@"song"], snapshot[@"duration_ms"], document];
+    NSDictionary *score = @{@"capture_session":snapshot[@"capture_session"], @"song":snapshot[@"song"],
+                            @"duration_ms":snapshot[@"duration_ms"], @"document":document};
+    return @[score, snapshot[@"binding_id"]];
 }
 
 static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file, NSString **reason) {

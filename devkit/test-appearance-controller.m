@@ -167,12 +167,19 @@ int main(int argc, char **argv) { @autoreleasepool {
     [island layoutIfNeeded];
     island.lyricColor = UIColor.systemGreenColor;
     island.lyricEffect = 1;
+    island.lyricLines = 2;
+    [controller refreshLyricText];
+    check([[[island valueForKey:@"row1"] valueForKey:@"text"] isEqual:@"Fixture"] &&
+          [[[island valueForKey:@"row2"] valueForKey:@"text"] isEqual:@"Artist"],
+          "instrumental track shows both title and artist before the first lyric");
     for (NSNumber *lines in @[@1, @2]) {
         island.lyricLines = lines.integerValue;
         id row = [island valueForKey:lines.integerValue == 1 ? @"row1" : @"row2"];
         [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+        [IKMusicCenter.shared setValue:@NO forKey:@"inBriefLyricGap"];
         [controller refreshLyricText];
-        check(![[row valueForKey:@"text"] length], "a gap reserves the lyric row without displaying the song title");
+        check([[row valueForKey:@"text"] isEqual:lines.integerValue == 1 ? @"Fixture · Artist" : @"Artist"] &&
+              ![[row valueForKey:@"fill"] boolValue], "track metadata is visible and has no lyric fill");
         [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@60, @"duration":@4} forKey:@"reportedLyricCue"];
         [controller refreshLyricText];
         [island layoutIfNeeded];
@@ -185,8 +192,12 @@ int main(int argc, char **argv) { @autoreleasepool {
         [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@58, @"duration":@4} forKey:@"reportedLyricCue"];
         [controller refreshLyricText];
         check(fabs(mask.transform.m11 - 0.5) < 0.02, "halfway through an estimated line the mask covers half its width");
+        [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+        [IKMusicCenter.shared setValue:@YES forKey:@"inBriefLyricGap"];
+        [controller refreshLyricText];
+        check(![[row valueForKey:@"text"] length], "a brief gap reserves the lyric row without flashing metadata");
     }
-    [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+    [IKMusicCenter.shared setValue:@NO forKey:@"inBriefLyricGap"];
     [IKMusicCenter.shared setValue:@YES forKey:@"isPlaying"];
     island.frame = CGRectMake(60, 45, 240, 54);
     island.alpha = 1;
@@ -198,6 +209,12 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(![controller touchTargetAtPoint:CGPointMake(25, 80) fromView:root], "outside the visible shell passes through");
     for (NSNumber *expected in @[@(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateLyric)]) {
         [controller tapped:nil];
+        if (expected.integerValue == IKStateLyricHang) {
+            [island layoutIfNeeded];
+            UIView *row = [island valueForKey:@"row1"];
+            check(!row.hidden && [[row valueForKey:@"text"] isEqual:@"Fixture · Artist"],
+                  "hanging lyrics display the track on their visible row during an instrumental");
+        }
         check(island.state == expected.integerValue && [[controller valueForKey:@"shownState"] integerValue] == island.state &&
               CGRectEqualToRect([[island valueForKey:@"dropTarget"] CGRectValue], [[controller valueForKey:@"targetFrame"] CGRectValue]) &&
               ([[island valueForKey:@"dropMoving"] boolValue] || CGRectEqualToRect(island.frame, [[controller valueForKey:@"targetFrame"] CGRectValue])),

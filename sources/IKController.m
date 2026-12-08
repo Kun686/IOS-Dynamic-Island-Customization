@@ -339,13 +339,17 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)refreshLyricText {
     IKMusicCenter *m = [IKMusicCenter shared];
     NSString *song = IKLyricString(m.recording[@"title"],512) ?: m.title;
-    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]];
     BOOL timed = m.lyricsBridgeActive && m.bridgeLyric.length;
     NSDictionary *cue = timed ? nil : m.reportedLyricCue;
-    if (!timed && !cue && [m.recording[@"live"] boolValue]) {
-        [self.island setTitle:song subtitle:m.artist playing:m.isPlaying];
+    if (!timed && !cue && (!m.inBriefLyricGap || [m.recording[@"live"] boolValue])) {
+        NSString *artist = m.recording ? IKLyricString(m.recording[@"artist"], 512) : m.artist;
+        NSString *title = song ?: artist;
+        if (self.island.lyricLines == 1 && song.length && artist.length && ![song isEqual:artist])
+            title = [NSString stringWithFormat:@"%@ · %@", song, artist];
+        [self.island setTitle:title subtitle:artist playing:m.isPlaying];
         return;
     }
+    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]];
     double rate = m.playbackSpeed;
     double speed = rate > 0 ? rate : 1;
     double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];

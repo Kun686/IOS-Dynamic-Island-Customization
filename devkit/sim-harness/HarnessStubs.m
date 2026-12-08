@@ -11,6 +11,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 @interface IKMusicCenter ()
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSDictionary *reportedLyricCue;
+@property (nonatomic) BOOL inBriefLyricGap;
 @property (nonatomic, copy) NSString *artist;
 @property (nonatomic, copy) NSString *album;
 @property (nonatomic, strong) UIImage *artwork;

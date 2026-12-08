@@ -43,6 +43,8 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSString *recentReportedLyric;
 // Fallback when the timeline has no current row. Start and duration are in song seconds.
 @property (nonatomic, readonly, copy) NSDictionary *reportedLyricCue;
+// A lyric was visible recently in this stretch of playback. Keep its row free between cues.
+@property (nonatomic, readonly) BOOL inBriefLyricGap;
 // 记录实际排版状态。lyricRow 为 0 时当前样式不显示歌词。
 - (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible
                      lyricText:(BOOL)lyricText lyricRow:(NSUInteger)lyricRow geometry:(NSDictionary *)geometry;

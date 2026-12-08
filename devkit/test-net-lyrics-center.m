@@ -174,9 +174,24 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings shows the net timeline mode");
 
     // 2. 同一会话复用时间轴。重播开启新会话并重新取得歌词。
+    play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"ElapsedTime":@30.4, @"QueueIndex":@1});
+    NSDictionary *line = inMemory[@"lines"][IKCurrentLyricIndex(inMemory[@"lines"], 30.4)];
+    NSDictionary *cue = m.reportedLyricCue;
+    check(!m.lyricsBridgeActive && [cue[@"text"] isEqual:line[@"text"]] && [cue[@"networkTimed"] boolValue] &&
+          [cue[@"start"] isEqual:line[@"start"]] && fabs([cue[@"duration"] doubleValue] -
+          ([line[@"end"] doubleValue] - [line[@"start"] doubleValue])) < 0.001 && requests.count == 2,
+          "matching device text borrows the actual current sentence bounds without a request");
+    netEnabled = NO;
+    [m refreshLyricsBridge];
+    check(![m.reportedLyricCue[@"networkTimed"] boolValue] && fabs([m.reportedLyricCue[@"start"] doubleValue] - 30.4) < 0.05,
+          "turning matching off restores the original observation anchor on the same local line");
+    netEnabled = YES;
+    [m refreshLyricsBridge];
+    check([m.reportedLyricCue isEqual:cue], "re-enabling matching reuses the in-session cue");
     play(@{@"Title":@"晴天", @"Artist":@"现场版的当前句", @"Duration":@269.4, @"ElapsedTime":@33, @"QueueIndex":@1});
     pump(0.5);
     check(requests.count == 2 && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"现场版的当前句"] &&
+          ![m.reportedLyricCue[@"networkTimed"] boolValue] && [m.reportedLyricCue[@"text"] isEqual:@"现场版的当前句"] &&
           [settingsTarget()[@"mode"] isEqual:@"本机联动 · 系统播放信息当前句"], "a device line supersedes even an already matched timeline");
     NSString *session = m.recording[@"playSession"];
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@0.5, @"QueueIndex":@2});

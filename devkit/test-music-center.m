@@ -111,9 +111,13 @@ static void testQQLink(IKMusicCenter *center) {
     QQFileClient *client = [QQFileClient new];
     center.qqClient = client;
     __block NSString *binding = @"fixture-binding";
+    __block NSString *documentID = @"fixture-original";
     NSDictionary *(^read)(double, double) = ^NSDictionary *(double position, double rate) {
         NSMutableDictionary *raw = QQFixture(NSProcessInfo.processInfo.systemUptime, position, rate);
         raw[@"binding_id"] = binding;
+        NSMutableDictionary *document = [raw[@"lyrics"][0][@"document"] mutableCopy];
+        document[@"document_id"] = raw[@"primary_document_id"] = documentID;
+        raw[@"lyrics"] = @[@{@"role":@"original", @"document":document}];
         NSData *json = [NSJSONSerialization dataWithJSONObject:raw options:0 error:nil];
         return QLSReadSnapshot(json, nil);
     };
@@ -199,14 +203,59 @@ static void testQQLink(IKMusicCenter *center) {
     check(![center.bridgeSource isEqual:@"qqLocal"] && !center.reportedLyricCue,
           "waiting on a different recording cannot borrow a cached score or published line");
     NSUInteger cachedRequests = client.requests;
+    binding = @"rebound-to-the-same-score";
     [center receiveQQSnapshot:read(1500, 1)];
     check(center.bridgeLyricWords.count == 3 && client.requests == cachedRequests,
-          "same confirmed document returns from waiting with words on its first frame");
-    [center receiveQQSnapshot:@{@"available":@NO, @"state":@"waiting_for_song_identity"}];
+          "the first frame of a new binding reuses a confirmed identical score without a request");
+    NSDictionary *expired = @{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"stale",
+        @"capture_session":@"fixture-session", @"last_sample_age_ms":@5050,
+        @"diagnostics":@{@"observed_metadata":@{@"title":@"手机本机第一句", @"artist":@"手机联动测试 — 自编测试",
+                                               @"duration_seconds":@30}}};
+    [center receiveQQSnapshot:QLSReadSnapshot([NSJSONSerialization dataWithJSONObject:expired options:0 error:nil], nil)];
+    check(center.bridgeLyricWords.count == 3 && [center playbackReading].source == IKPlaybackClockSystem &&
+          [[center qqLinkStatus][@"matched"] boolValue] && [[center qqLinkStatus][@"ready"] boolValue] &&
+          fabs(center.bridgeLyricElapsed - [center.clock positionAt:NSProcessInfo.processInfo.systemUptime]) < 0.05,
+          "expired plugin clock advances the confirmed cue with the system playhead only");
+    playing = NO;
+    NSMutableDictionary *seek = [originalMetadata mutableCopy];
+    seek[@"ElapsedTime"] = @7.25;
+    seek[@"PlaybackRate"] = @0;
+    metadata = seek;
+    [center refresh];
+    [center advanceLyricsBridge];
+    check([center.bridgeLyric isEqual:@"第二句随进度出现"] && center.playbackSpeed == 0 &&
+          fabs(center.bridgeLyricElapsed - 1.25) < 0.001, "a system seek and pause during expiry select and freeze the new cue");
+    playing = YES;
+    metadata = originalMetadata;
+    [center refresh];
+    for (NSDictionary *override in @[@{@"capture_session":@"other"}, @{@"state":@"preview"},
+             @{@"last_sample_age_ms":@50}, @{@"diagnostics":@{@"preview":@YES}},
+             @{@"diagnostics":@{@"observed_metadata":@{@"title":@"另一首", @"artist":@"自编测试", @"duration_seconds":@30}}}]) {
+        NSMutableDictionary *rejected = [expired mutableCopy];
+        [rejected addEntriesFromDictionary:override];
+        [center receiveQQSnapshot:rejected];
+        check(![center.bridgeSource isEqual:@"qqLocal"], "conflicting evidence cannot extend a stale clock");
+    }
+    center.systemHasPosition = NO;
+    [center receiveQQSnapshot:expired];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "an estimated system clock cannot advance a stale score");
+    center.systemHasPosition = YES;
+    NSMutableDictionary *edited = [read(1500, 1) mutableCopy];
+    NSMutableDictionary *doc = [edited[@"lyrics"][0][@"document"] mutableCopy];
+    NSMutableArray *rows = [doc[@"lines"] mutableCopy];
+    NSMutableDictionary *last = [rows.lastObject mutableCopy];
+    last[@"text"] = @"修订原文";
+    rows[rows.count-1] = last;
+    doc[@"lines"] = rows;
+    edited[@"lyrics"] = @[@{@"role":@"original", @"document":doc}];
+    [center receiveQQSnapshot:edited];
+    check(!center.bridgeLyricWords && center.qqFetching && client.requests == cachedRequests + 1,
+          "an edit under the same document ID requires fresh character confirmation");
 
     // Completion after a newer binding, session or document must be discarded.
     for (NSString *field in @[@"capture_session", @"binding_id", @"primary_document_id"]) {
         binding = [@"request-" stringByAppendingString:field];
+        documentID = [@"score-" stringByAppendingString:field];
         [center receiveQQSnapshot:read(1500, 1)];
         void (^late)(NSData *, NSError *) = client.reply;
         [client complete:QQCharacterFixture()];
@@ -227,6 +276,7 @@ static void testQQLink(IKMusicCenter *center) {
         [center receiveQQSnapshot:@{@"available":@NO,@"state":@"waiting_for_song_identity"}];
     }
     binding = @"mismatched-file";
+    documentID = @"mismatched-file-score";
     [center receiveQQSnapshot:read(1500, 1)];
     NSMutableDictionary *badFile = [[NSJSONSerialization JSONObjectWithData:QQCharacterFixture() options:NSJSONReadingMutableContainers error:nil] mutableCopy];
     badFile[@"lyrics"][1] = @"别的歌词";
@@ -247,6 +297,7 @@ static void testQQLink(IKMusicCenter *center) {
     check(center.bridgeLyricWords.count == 3, "retry supplies actual word times");
 
     binding = @"line-only-export";
+    documentID = @"line-only-score";
     // A valid LRC-only export is complete, but must not create empty word arrays.
     [center receiveQQSnapshot:@{@"available":@NO,@"state":@"waiting_for_song_identity"}];
     [center receiveQQSnapshot:read(1500, 1)];
@@ -347,15 +398,26 @@ static void testReportedFill(IKMusicCenter *m) {
     sample(composite, @"第二句", 48.541, 2);
     check(m.playbackSpeed == 2 && [second isEqual:m.reportedLyricCue], "resume at double speed preserves the line anchor");
     sample(composite, @"第二句", 90, 1);
-    check(!m.reportedLyricCue, "seek suppresses old lyrics still present in metadata");
+    check(!m.reportedLyricCue && !m.inBriefLyricGap, "seek suppresses old lyrics and resets the metadata grace");
     sample(@"跳转后", composite, 90.1, 1);
     check([m.reportedLyricCue[@"text"] isEqual:@"跳转后"] && fabs([m.reportedLyricCue[@"start"] doubleValue] - 90.1) < 0.05,
           "first publication after a seek starts a fresh line");
     sample(song, singer, 90.2, 1);
     sample(song, singer, 91.2, 1);
-    check(!m.reportedLyricCue, "sustained absence clears the lyric without inventing text");
+    check(!m.reportedLyricCue && m.inBriefLyricGap, "short silence leaves space for the next lyric");
+    sample(song, singer, 91.4, 0);
+    [m advanceLyricsBridge];
+    check(m.inBriefLyricGap && m.playbackSpeed == 0, "a paused song clock freezes the remaining gap");
+    sample(song, singer, 92.5, 1);
+    sample(song, singer, 93.4, 1);
+    check(!m.reportedLyricCue && !m.inBriefLyricGap, "three seconds without a lyric restores track metadata");
+    sample(@"间奏后的歌词", composite, 93.6, 1);
+    check([m.reportedLyricCue[@"text"] isEqual:@"间奏后的歌词"] &&
+          fabs(m.currentElapsed - [m.reportedLyricCue[@"start"] doubleValue]) < 0.05,
+          "first lyric after the interlude starts its own fill");
     sample(@"另一首", @"另一位", 0, 1);
-    check(!m.reportedLyricCue && ![session isEqual:m.recording[@"playSession"]], "track boundary clears all fallback progress");
+    check(!m.reportedLyricCue && !m.inBriefLyricGap && ![session isEqual:m.recording[@"playSession"]],
+          "the new instrumental shows its track information immediately");
     [m clearPlayerScope];
     NSLog(@"Reported line fill: composite swap, zero start, grace, cadence, pause, speed, seek, gap and song change passed");
 }
@@ -372,6 +434,10 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     NSDictionary *snapshot = @{@"schema":@2, @"bundleID":bundle, @"active":@YES, @"source":@"hostModel", @"sourceKey":@"Fixture.setLyricContent",
                                @"externalID":@"karaoke", @"title":@"逐字", @"artist":@"歌手", @"duration":@98, @"lines":lines};
     check([snapshot writeToFile:path atomically:YES], "deliver a karaoke snapshot");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@0.2};
+    [center refresh];
+    check(center.lyricsBridgeActive && !center.bridgeLyric && !center.inBriefLyricGap,
+          "a known score waiting for its first line shows track metadata in the intro");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@2.5};
     [center refresh];
     NSArray<NSDictionary *> *words = center.bridgeLyricWords;
@@ -380,13 +446,19 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
           "the HUD hands each character's time to the island, relative to the line");
     check([messages containsObject:[NSString stringWithFormat:@"lyrics timeline app=%@ source=hostModel key=Fixture.setLyricContent lines=2 karaoke=1",bundle]],
           "the log says the timeline has character times");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@4.4};
+    [center refresh];
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
     [center refresh];
-    check(!center.bridgeLyric.length && !center.bridgeLyricWords, "between lines there are no words either");
+    check(!center.bridgeLyric.length && !center.bridgeLyricWords && center.inBriefLyricGap,
+          "between timed lines leave the lyric row free during the brief gap");
+    metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@6.5};
+    [center refresh];
     playing = NO;
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98,
                  @"QueueIndex":@3, @"ElapsedTime":@7.95};
     [center refresh];
+    check(!center.inBriefLyricGap, "a long instrumental in a known score restores metadata before the next lyric");
     check(!center.bridgeLyric, "paused just before the second line");
     [IKPrefs shared].lyricShift = 0.1;
     [center refreshLyricTiming];
