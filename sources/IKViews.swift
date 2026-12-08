@@ -64,8 +64,14 @@ struct IKSettingsLifecycle: ViewModifier {
                 default: scenePhase = .inactive
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in scenePhase = .active }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in scenePhase = .inactive }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                NotificationEditorTrace.shared.setForeground(true)
+                scenePhase = .active
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                NotificationEditorTrace.shared.setForeground(false)
+                scenePhase = .inactive
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in scenePhase = .background }
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
@@ -355,7 +361,6 @@ struct NotifyView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var searching: Bool
     @EnvironmentObject var store: Store
-    @State private var selectedApp: AppInfo?
     @State private var list = NotificationAppList()
     @State private var retry = 0
     @State private var pendingDisable: Set<String>?
@@ -411,11 +416,11 @@ struct NotifyView: View {
                 let enabledCount = installed.intersection(selected).count
                 LabeledContent {
                     Menu {
-                        Section("对列表中的全部应用生效") {
+                        Section("对全部 \(installed.count) 个应用生效") {
                             Button { store.setNotifications(true, for: installed) } label: {
                                 Label("全部启用", systemImage: "checkmark.circle")
                             }.disabled(list.phase != .ready || enabledCount == installed.count)
-                            Button { pendingDisable = installed.intersection(selected) } label: {
+                            Button(role: .destructive) { pendingDisable = installed.intersection(selected) } label: {
                                 Label("全部停用", systemImage: "minus.circle")
                             }.disabled(list.phase != .ready || enabledCount == 0)
                         }
@@ -458,7 +463,7 @@ struct NotifyView: View {
                 }
                 ForEach(shown) { app in
                     HStack(spacing: 12) {
-                        Button { selectedApp = app } label: {
+                        NavigationLink { IKAppDetailView(app: app) } label: {
                             HStack(spacing: 12) {
                                 IKAppIcon(image: app.icon, size: 32)
                                 Text(app.name)
@@ -466,8 +471,6 @@ struct NotifyView: View {
                                 if customized.contains(app.id.lowercased()) {
                                     Text("已自定义图标").font(.caption).foregroundStyle(.secondary)
                                 }
-                                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary).accessibilityHidden(true)
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -482,9 +485,6 @@ struct NotifyView: View {
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
-        .navigationDestination(isPresented: Binding(get: { selectedApp != nil }, set: { if !$0 { selectedApp = nil } })) {
-            if let app = selectedApp { IKAppDetailView(app: app) }
-        }
         .navigationTitle("应用通知")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("停用所选的 \(pendingDisable?.count ?? 0) 个应用的通知？", isPresented: Binding(
@@ -1179,8 +1179,35 @@ private struct CapsuleLayoutSection: View {
     var body: some View {
         Section("胶囊位置与大小") {
             ForEach(styles, id: \.self) { style in
-                IKSettingsLink(style == .notification ? "通知位置与大小" : style.title) { CapsuleLayoutEditor(style: style) }
+                if style == .notification {
+                    NotificationLayoutLink(title: "通知位置与大小")
+                } else {
+                    IKSettingsLink(style.title) { CapsuleLayoutEditor(style: style) }
+                }
             }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct NotificationLayoutLink: View {
+    let title: String
+    @State private var presented = false
+    @State private var page = UUID()
+
+    var body: some View {
+        NavigationLink(isActive: Binding(get: { presented }, set: { active in
+            if active && !presented {
+                page = UUID()
+                NotificationEditorTrace.shared.begin(page, stage: "navigation.open")
+            } else if !active && presented {
+                NotificationEditorTrace.shared.record("navigation.close", id: page)
+            }
+            presented = active
+        })) {
+            CapsuleLayoutEditor(style: .notification, previewID: page)
+        } label: {
+            Text(title).frame(minHeight: 32)
         }
     }
 }
@@ -1193,7 +1220,7 @@ private struct CapsuleLayoutEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var preview: NotificationPreviewSession
     @State private var wantsPreview = false
-    @State private var previewID = UUID()
+    var previewID = UUID()
     private var livePreview: Bool {
         style == .notification && wantsPreview && scenePhase == .active && hud.state == .running
     }
@@ -1224,6 +1251,8 @@ private struct CapsuleLayoutEditor: View {
                     }
                 } header: {
                     Text("通知预览")
+                } footer: {
+                    Text("页内样例的高度有限。调整到边缘时，可打开顶部预览查看实际位置。")
                 }
             }
             Section {
@@ -1242,12 +1271,18 @@ private struct CapsuleLayoutEditor: View {
             }
             IKActionButton("还原位置与大小") { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
         }
+        .onAppear {
+            if style == .notification { NotificationEditorTrace.shared.begin(previewID, stage: "editor.appear") }
+        }
         .task(id: scenePhase) {
             guard style == .notification else { return }
+            NotificationEditorTrace.shared.record("hud.status.task", id: previewID)
             await hud.refresh(for: scenePhase)
+            if !Task.isCancelled { NotificationEditorTrace.shared.record("hud.status.done", id: previewID) }
         }
         .task(id: livePreview) {
-            guard !Task.isCancelled else { return }
+            guard style == .notification, !Task.isCancelled else { return }
+            NotificationEditorTrace.shared.record("preview.task", id: previewID)
             guard livePreview else { preview.stop(previewID); return }
             preview.start(previewID)
             while !Task.isCancelled {
@@ -1255,7 +1290,12 @@ private struct CapsuleLayoutEditor: View {
                 if !Task.isCancelled { preview.renew(previewID) }
             }
         }
-        .onDisappear { preview.stop(previewID) }
+        .onDisappear {
+            if style == .notification {
+                preview.stop(previewID)
+                NotificationEditorTrace.shared.end(previewID)
+            }
+        }
         .navigationTitle(style == .notification ? "通知位置与大小" : style.title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1329,7 +1369,7 @@ struct AppearanceView: View {
                         case .dispersion: opticalSlider(glassAdjustment.rawValue, \.dispersion, step: 0.05, format: "%.2f", unit: "")
                         }
                     }.id(glassAdjustment)
-                    IKSettingsLink("调整通知位置并在屏幕顶部预览") { CapsuleLayoutEditor(style: .notification) }
+                    NotificationLayoutLink(title: "调整通知位置与大小")
                     IKActionButton("恢复默认玻璃设置") {
                         var settings = store.s
                         settings.glassOptics = IKDefaultGlassOptics()
@@ -1631,10 +1671,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "刷新通知应用时保留列表和计数，批量停用前显示影响的应用数。",
-        "通知位置样例和顶部预览使用相同的覆盖边界规则。",
+        "功能开关在系统轨道内显示玻璃高光，浅色与深色分别适配。",
+        "通知位置先在页内调整，顶部预览每次默认关闭。编辑时若主线程停顿超过两秒，会保留诊断记录。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.53", "通知应用刷新保留行位置，批量停用前确认数量"),
         ("0.7.52", "通知位置在页内调整，可开启顶部预览。功能开关增加玻璃边缘"),
         ("0.7.51", "使用系统滑杆与取色器，连续编辑合并保存"),
         ("0.7.50", "设置采用系统分组与开关，山景壁纸预览逐字歌词"),

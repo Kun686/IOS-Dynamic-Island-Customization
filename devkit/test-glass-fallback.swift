@@ -1,10 +1,39 @@
 import UIKit
+import SwiftUI
 
 // Exercise the same UIKit controls and binding callbacks used by GlassAnchor
 // before a WKWebView exists. No render server or JavaScript is involved.
 @main
 struct GlassFallbackTest {
+    @MainActor static func checkSwitchRim() {
+        for scheme in [ColorScheme.light, .dark] {
+            for on in [false, true] {
+                let rim = IKSwitchRim(isOn: on).frame(width: 51, height: 31).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: rim)
+                renderer.scale = 3
+                guard let image = renderer.cgImage else { fatalError("no switch rim image") }
+                let w = image.width, h = image.height
+                var pixels = [UInt8](repeating: 0, count: w * h * 4)
+                pixels.withUnsafeMutableBytes { bytes in
+                    let ctx = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                        bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                }
+                var contrasted = 0
+                for i in stride(from: 0, to: pixels.count, by: 4) {
+                    // Premultiplied gray on black or white, compared with that same background.
+                    let delta = scheme == .dark ? Int(pixels[i]) : Int(pixels[i+3]) - Int(pixels[i])
+                    if delta >= 40 { contrasted += 1 }
+                }
+                precondition(contrasted > 500 && pixels[4 * ((h/2)*w + w/2) + 3] == 0)
+                print("Switch rim \(scheme) on=\(on): \(contrasted) contrasting pixels; center clear")
+            }
+        }
+    }
+
     @MainActor static func main() {
+        checkSwitchRim()
         var recovery = GlassProcessRecovery()
         precondition(!recovery.takeRetry(visible:false,active:true,now:1))
         precondition(!recovery.takeRetry(visible:true,active:false,now:2))

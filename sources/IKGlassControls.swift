@@ -1051,6 +1051,32 @@ enum IKSymbolImage {
 
 // MARK: - 玻璃控件
 
+// 两条窄边都画在轨道内，中心留给系统滑块；列表滚动时无需取样后方内容。
+@available(iOS 16.0, *)
+struct IKSwitchRim: View {
+    let isOn: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            Capsule().strokeBorder(
+                scheme == .dark ? Color.white.opacity(0.38) : Color.black.opacity(isOn ? 0.32 : 0.40),
+                lineWidth: 0.8)
+            Capsule().inset(by: 0.9).strokeBorder(
+                LinearGradient(stops: [
+                    .init(color: .white.opacity(0.94), location: 0),
+                    .init(color: .white.opacity(0.55), location: 0.18),
+                    .init(color: .clear, location: 0.47),
+                    .init(color: .black.opacity(isOn ? 0.32 : 0.24), location: 0.80),
+                    .init(color: .white.opacity(scheme == .dark ? 0.46 : 0.70), location: 1)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1.4)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 @available(iOS 16.0, *)
 struct IKSettingsToggle: View {
     let title: String
@@ -1064,6 +1090,10 @@ struct IKSettingsToggle: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var decorated: Bool { !reduceTransparency && contrast == .standard }
+
     private var control: some View {
         Toggle(title, isOn: $isOn)
             .toggleStyle(.switch)
@@ -1071,24 +1101,13 @@ struct IKSettingsToggle: View {
             .labelsHidden()
             .fixedSize()
             .background {
-                if !reduceTransparency && contrast == .standard {
-                    // 玻璃只沿系统轨道外缘绘制，滑块、拖动与状态始终由原生开关负责。
-                    if #available(iOS 26.0, *) {
-                        Color.clear.glassEffect(.regular, in: Capsule())
-                            .padding(-2)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                            .overlay {
-                                Capsule().strokeBorder(LinearGradient(
-                                    colors: [.white.opacity(0.85), .white.opacity(0.12), .black.opacity(0.16)],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-                            }
-                            .shadow(color: .black.opacity(0.14), radius: 1.5, y: 1)
-                            .padding(-2)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
+                if #available(iOS 26.0, *), decorated && !compact {
+                    Color.clear.glassEffect(.regular, in: Capsule())
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
+            }
+            .overlay {
+                if decorated { IKSwitchRim(isOn: isOn) }
             }
             .frame(minWidth: 44, minHeight: 44)
     }
@@ -1098,7 +1117,7 @@ struct IKSettingsToggle: View {
             control
         } else {
             HStack(spacing: 8) {
-                Button { isOn.toggle() } label: {
+                Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { isOn.toggle() } } label: {
                     Text(title)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())

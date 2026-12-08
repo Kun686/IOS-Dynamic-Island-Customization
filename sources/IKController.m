@@ -151,6 +151,8 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 - (void)updateIsland;
 - (void)playTransitionDemo;
 - (void)refreshNotificationPreviewLease;
+@property (nonatomic) NSUInteger previewReadRevision;
+@property (nonatomic) BOOL readingPreviewLease;
 @end
 
 static void IKPrefsChanged(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef i) {
@@ -182,16 +184,38 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)refreshNotificationPreviewLease {
-    NSString *file = [IKPrefsPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.islandkit.notification-preview.plist"];
-    NSNumber *expiry = [NSDictionary dictionaryWithContentsOfFile:file][@"expires"];
-    double remaining = [expiry isKindOfClass:NSNumber.class] ? expiry.doubleValue - NSDate.date.timeIntervalSince1970 : 0;
-    [self setNotificationPreviewForDuration:remaining];
+    NSUInteger revision = ++self.previewReadRevision;
+    if (self.readingPreviewLease) return;
+    self.readingPreviewLease = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *file = [IKPrefsPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.islandkit.notification-preview.plist"];
+        NSNumber *expiry = [NSDictionary dictionaryWithContentsOfFile:file][@"expires"];
+        dispatch_block_t apply = dispatch_block_create(0, ^{
+            if (self.previewReadRevision == revision) {
+                double remaining = [expiry isKindOfClass:NSNumber.class] ? expiry.doubleValue - NSDate.date.timeIntervalSince1970 : 0;
+                [self setNotificationPreviewForDuration:remaining];
+            }
+            self.readingPreviewLease = NO;
+            if (self.previewReadRevision != revision) [self refreshNotificationPreviewLease];
+        });
+        dispatch_async(dispatch_get_main_queue(), apply);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            if (dispatch_block_wait(apply, DISPATCH_TIME_NOW) != 0) {
+                [IKPrefs log:@"NotificationEditor process=hud stage=main.applyPreview mainWaitMs>=2000"];
+            }
+        });
+    });
 }
 
 - (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining {
+    BOOL active = !self.previewScreenLocked && remaining > 0 && remaining <= IKNotificationPreviewLeaseSeconds;
+    if (active && self.notificationPreviewLease.fireDate.timeIntervalSinceNow > 0) {
+        self.notificationPreviewLease.fireDate = [NSDate dateWithTimeIntervalSinceNow:remaining];
+        return;
+    }
     [self.notificationPreviewLease invalidate];
     self.notificationPreviewLease = nil;
-    if (!self.previewScreenLocked && remaining > 0 && remaining <= IKNotificationPreviewLeaseSeconds) {
+    if (active) {
         NSTimer *lease = [NSTimer timerWithTimeInterval:remaining repeats:NO block:^(NSTimer *timer) {
             if (timer == self.notificationPreviewLease) [self setNotificationPreviewForDuration:0];
         }];
@@ -281,6 +305,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [[IKMusicCenter shared] start];
     [[IKNotificationSource shared] start];
     [[IKSystemIslandMonitor shared] start];
+    [self update];
     [self refreshNotificationPreviewLease];
 }
 

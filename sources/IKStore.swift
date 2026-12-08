@@ -34,6 +34,136 @@ final class HUDRunStatus: ObservableObject {
     }
 }
 
+// 队列独立于主线程和配置写入队列。每次只投递一个主线程探针，每次卡顿只落一份报告。
+final class NotificationEditorTrace: @unchecked Sendable {
+    static let shared = NotificationEditorTrace()
+    private let queue = DispatchQueue(label: "com.islandkit.editor-watchdog", qos: .utility)
+    private let report: @Sendable (String) -> Void
+    private var owner: UUID?
+    private var entry: UInt = 0
+    private var timer: DispatchSourceTimer?
+    private var pending: DispatchTime?
+    private var foreground = true
+    private var reported = false
+    private var events: [String] = []
+    private var preferenceWrites = 0
+    private var leaseWrites = 0
+
+    init(report: @escaping @Sendable (String) -> Void = { NotificationEditorTrace.saveReport($0) }) {
+        self.report = report
+    }
+
+    static func saveReport(_ text: String) {
+        let name = "notification-editor-stall.log"
+        let fm = FileManager.default
+        let directories = [URL(fileURLWithPath: IKDataDir)] + fm.urls(for: .documentDirectory, in: .userDomainMask)
+        for dir in directories {
+            do {
+                try saveReport(text, to: dir.appendingPathComponent(name))
+                return
+            } catch { continue }
+        }
+        NSLog("%@", text)
+    }
+
+    static func saveReport(_ text: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func begin(_ id: UUID, stage: String) {
+        queue.async {
+            self.entry &+= 1
+            if self.owner != id {
+                self.cancelTimer()
+                self.owner = id
+                self.events = []
+                self.preferenceWrites = 0
+                self.leaseWrites = 0
+            }
+            self.append(stage)
+            self.arm()
+        }
+    }
+
+    func record(_ stage: String, id: UUID? = nil) {
+        queue.async {
+            guard let owner = self.owner, id == nil || id == owner else { return }
+            if stage == "prefs.write" { self.preferenceWrites += 1 }
+            if stage == "lease.write" { self.leaseWrites += 1 }
+            self.append(stage)
+        }
+    }
+
+    func setForeground(_ active: Bool) {
+        queue.async {
+            self.foreground = active
+            if active { self.arm() } else { self.cancelTimer() }
+        }
+    }
+
+    func end(_ id: UUID) {
+        queue.async {
+            guard self.owner == id else { return }
+            let entry = self.entry
+            self.append("editor.exit")
+            // 等主线程完成本轮返回。若返回时阻塞，后台仍能报告。
+            DispatchQueue.main.async {
+                self.queue.async {
+                    guard self.owner == id && self.entry == entry else { return }
+                    self.checkStall()
+                    self.cancelTimer()
+                    self.owner = nil
+                }
+            }
+        }
+    }
+
+    private func append(_ event: String) {
+        if events.count == 10 { events.removeFirst() }
+        events.append(event)
+    }
+
+    private func cancelTimer() {
+        timer?.cancel()
+        timer = nil
+        pending = nil
+        reported = false
+    }
+
+    private func arm() {
+        guard foreground, owner != nil, timer == nil else { return }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        timer = source
+        source.schedule(deadline: .now(), repeating: .milliseconds(250), leeway: .milliseconds(50))
+        source.setEventHandler { [weak self] in self?.probe() }
+        source.resume()
+    }
+
+    private func probe() {
+        guard foreground, owner != nil else { return }
+        guard pending == nil else { checkStall(); return }
+        let sent = DispatchTime.now()
+        pending = sent
+        DispatchQueue.main.async {
+            self.queue.async {
+                guard self.pending == sent else { return }
+                self.checkStall()
+                self.pending = nil
+                self.reported = false
+            }
+        }
+    }
+
+    private func checkStall() {
+        guard !reported, let sent = pending else { return }
+        let ms = (DispatchTime.now().uptimeNanoseconds - sent.uptimeNanoseconds) / 1_000_000
+        guard ms >= 2000 else { return }
+        reported = true
+        report("\(Date()) process=settings mainWaitMs=\(ms) prefsWriteAttempts=\(preferenceWrites) leaseWriteAttempts=\(leaseWrites) stages=\(events.joined(separator: " > "))\n")
+    }
+}
+
 // 同一设置窗口中的编辑页共用一个写入队列。返回、切换页面与续期按最新请求收敛。
 @MainActor
 final class NotificationPreviewSession: ObservableObject {
@@ -42,6 +172,7 @@ final class NotificationPreviewSession: ObservableObject {
     private let write: @Sendable (Bool) -> Bool
     private var owner: UUID?
     private var revision = 0
+    private var requestPage: UUID?
     private var writing = false
     private var leaseDeadline = DispatchTime.now()
 
@@ -52,22 +183,27 @@ final class NotificationPreviewSession: ObservableObject {
     func start(_ id: UUID) {
         guard owner != id else { return }
         owner = id
+        NotificationEditorTrace.shared.record("preview.start", id: id)
         if failed { failed = false }
-        request()
+        request(id)
     }
 
     func renew(_ id: UUID) {
-        if owner == id { request() }
+        guard owner == id else { return }
+        NotificationEditorTrace.shared.record("preview.renew", id: id)
+        request(id)
     }
 
     func stop(_ id: UUID) {
         guard owner == id else { return }
+        NotificationEditorTrace.shared.record("preview.stop", id: id)
         owner = nil
         if failed { failed = false }
-        request()
+        request(id)
     }
 
-    private func request() {
+    private func request(_ id: UUID) {
+        requestPage = id
         revision += 1
         if !writing { submit() }
     }
@@ -76,9 +212,12 @@ final class NotificationPreviewSession: ObservableObject {
         writing = true
         let version = revision
         let active = owner != nil
+        let id = requestPage
         queue.async { [write] in
             let deadline = DispatchTime.now() + IKNotificationPreviewLeaseSeconds
+            NotificationEditorTrace.shared.record("lease.write", id: id)
             let ok = write(active)
+            NotificationEditorTrace.shared.record(ok ? "lease.done" : "lease.failed", id: id)
             DispatchQueue.main.async {
                 self.writing = false
                 if active && ok { self.leaseDeadline = deadline }
@@ -520,6 +659,7 @@ final class Store: ObservableObject {
     }
 
     private func persist(_ snapshot: Settings, writeStyle: Bool) -> Bool {
+        NotificationEditorTrace.shared.record("prefs.write")
         var merged = NSDictionary(contentsOfFile: preferencesPath) as? [String: Any] ?? [:]
         for (key, value) in snapshot.dict {
             if key == "defaultMusicView", !writeStyle, merged[key] != nil { continue }

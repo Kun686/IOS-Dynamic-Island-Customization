@@ -53,6 +53,16 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             if let v = env["IK_defaultMusicView"], let i = Int(v) { store.s.defaultMusicView = i }
             let root: AnyView
             switch scenario {
+            case "switch-states":
+                root = AnyView(Form {
+                    IKSettingsToggle("开启", isOn: .constant(true))
+                    IKSettingsToggle("关闭", isOn: .constant(false))
+                    HStack {
+                        Text("应用通知")
+                        Spacer()
+                        IKSettingsToggle("应用通知", isOn: .constant(true), compact: true)
+                    }
+                })
             case "lyric": root = AnyView(NavigationStack { LyricView() })
             case "appearance": root = AnyView(NavigationStack { AppearanceView() })
             // “-bottom”/“-mid”：Form 不认 defaultScrollAnchor，等界面出来后直接把里面的滚动视图滚到指定位置（IK_SCROLL 是 0…1 的比例）

@@ -281,6 +281,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
           [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
           "enabling the live preview presents a test notification on the HUD");
+    NSTimer *beforeRenewal = [controller valueForKey:@"notificationPreviewLease"];
+    [controller setNotificationPreviewForDuration:7];
+    check(beforeRenewal == [controller valueForKey:@"notificationPreviewLease"] && beforeRenewal.fireDate.timeIntervalSinceNow > 6,
+          "a live preview renewal only extends its existing timer");
     UIImage *sampleImage = [island valueForKeyPath:@"iconView.image"];
     check(sampleImage != nil, "test sender has a visible image");
     for (NSNumber *placement in @[@0, @1]) {

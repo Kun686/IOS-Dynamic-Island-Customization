@@ -59,6 +59,39 @@ struct HUDStatusTest {
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
+        // 故意让真实主队列无法处理探针。报告必须在主线程恢复之前出现在磁盘上。
+        let stallURL = dir.appendingPathComponent("diagnostics/notification-editor-stall.log")
+        let persisted = DispatchSemaphore(value: 0)
+        let trace = NotificationEditorTrace { message in
+            try! NotificationEditorTrace.saveReport(message, to: stallURL)
+            persisted.signal()
+        }
+        trace.begin(page, stage: "navigation.open")
+        trace.record("preview.start", id: page)
+        trace.record("lease.write", id: page)
+        trace.record("prefs.write")
+        trace.record("ignored.old.page", id: nextPage)
+        let duringStall: String = await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                precondition(persisted.wait(timeout: .now() + 4) == .success, "watchdog needs a responsive independent queue")
+                let report = try! String(contentsOf: stallURL, encoding: .utf8)
+                precondition(persisted.wait(timeout: .now() + 0.4) == .timedOut, "one report per stall")
+                continuation.resume(returning: report)
+            }
+        }
+        precondition(duringStall.contains("process=settings") && duringStall.contains("prefsWriteAttempts=1 leaseWriteAttempts=1") &&
+            duringStall.contains("navigation.open > preview.start > lease.write > prefs.write") && !duringStall.contains("ignored.old.page"))
+        let ms = duringStall.components(separatedBy: "mainWaitMs=")[1].prefix { $0.isNumber }
+        precondition(Int(ms)! >= 2000)
+        trace.setForeground(false)
+        let quiet: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume(returning: persisted.wait(timeout: .now() + 2.4) == .timedOut)
+            }
+        }
+        precondition(quiet, "an inactive editor must not produce a stall report")
+        trace.end(page)
+        print("Editor watchdog: persisted during main stall at \(ms) ms; breadcrumbs, write counts, deduplication and inactive silence passed")
         let pidFile = dir.appendingPathComponent("hud.pid")
         let lease = dir.appendingPathComponent("lease.plist")
         var messages: [String] = []
