@@ -422,7 +422,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     if (self.fillTimes.count && [text isEqualToString:self.curveText] && fabs(D - self.curveDuration) < 1e-9 &&
         fabs(tw - self.curveWidth) < 0.5 && (self.words == self.curveWords || [self.words isEqual:self.curveWords])) return;
     NSMutableArray<NSNumber *> *times = [NSMutableArray arrayWithObject:@0], *values = [NSMutableArray arrayWithObject:@0];
-    if (D > 0.01 && self.words.count && tw > 0 && text.length) {
+    if (D > 0.01 && self.words != nil && tw > 0 && text.length) {
         NSDictionary *attrs = @{NSFontAttributeName: self.font};
         CGFloat (^fractionAt)(NSUInteger) = ^CGFloat(NSUInteger index) {
             if (index == 0) return 0;
@@ -451,9 +451,12 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
             add(s, from);
             add(e, to);
         }
-        // 最后一个字之后还有时间才把剩余文字补齐。
-        if (times.lastObject.doubleValue < D - 1e-6) { [times addObject:@(D)]; [values addObject:@1]; }
-        else if (times.lastObject.doubleValue <= D) values[values.count - 1] = @1;
+        // Source intervals can leave an untimed suffix. Hold at the last timed
+        // glyph instead of inventing a sweep through the remaining text.
+        if (times.lastObject.doubleValue < D - 1e-6) {
+            [times addObject:@(D)];
+            [values addObject:values.lastObject];
+        }
     } else {
         [times addObject:@(MAX(D, 0.001))];
         [values addObject:@1];
@@ -1482,7 +1485,8 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     for (UILabel *label in self.contextLabels) if (!label.hidden) neighbors++;
     geometry[@"contextRows"] = @(neighbors);
     if (line && self.textKind == IKTextKindLyric) {
-        NSString *timing = line.words.count && line.duration > 0 ? @"word" : line.duration > 0 ? @"line" : @"currentOnly";
+        NSString *timing = line.duration <= 0 ? @"currentOnly" : line.words == nil ? @"line" :
+            line.words.count ? @"word" : @"wordUnknown";
         geometry[@"lyricTiming"] = timing;
         geometry[@"fillEnabled"] = @(line.fill);
         geometry[@"wordCount"] = @(line.words.count);

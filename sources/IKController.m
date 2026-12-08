@@ -344,7 +344,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (m.lyricsBridgeActive) song = m.bridgeTitle ?: song;
     if (m.lyricsBridgeActive && m.bridgeLyric.length) {
         double speed = m.playbackSpeed > 0 ? m.playbackSpeed : 1;
-        NSMutableArray *words = nil;
+        NSMutableArray *words = m.bridgeLyricWords ? [NSMutableArray array] : nil;
         for (NSDictionary *w in m.bridgeLyricWords) {
             if (!words) words = [NSMutableArray array];
             [words addObject:@{@"start":@([w[@"start"] doubleValue] / speed), @"end":@([w[@"end"] doubleValue] / speed),

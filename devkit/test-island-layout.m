@@ -1244,6 +1244,13 @@ int main(void) { @autoreleasepool {
     [k setLyric:@"上句" title:@"歌名" words:overlap lineDuration:2 elapsed:1.6 playing:YES];
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];
     check(fill && near(fill.duration, 0.4, 0.02), "a 0.1 second manual adjustment rephases the active animation");
+    NSArray *partial = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1}];
+    [k setLyric:@"上句" title:@"歌名" words:partial lineDuration:3.5 elapsed:2 playing:NO];
+    check(near(kMask.transform.m11, 0.5, 0.06), "missing word times must not fabricate a sweep over the suffix");
+    [k setLyric:@"上句" title:@"歌名" words:@[] lineDuration:3.5 elapsed:2 playing:NO];
+    check(kMask.transform.m11 < 0.01, "explicit unknown word timing stays unfilled");
+    check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"wordUnknown"],
+          "diagnostics distinguish missing word times from line timing");
     [k setLyric:@"上句" title:@"歌名" lineDuration:3.5 elapsed:0 playing:YES];
     [k layoutIfNeeded];
     fill = (CAKeyframeAnimation *)[kMask animationForKey:@"ik.fill"];

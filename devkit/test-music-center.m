@@ -75,6 +75,73 @@ static NSDictionary *settingsTarget(void) {
     return result;
 }
 
+#import "qqmusic-link-fixture.h"
+
+static void testQQLink(IKMusicCenter *center) {
+    [center clearPlayerScope];
+    bundle = @"com.tencent.QQMusic";
+    playing = YES;
+    metadata = @{@"Title":@"本机联动样例", @"Artist":@"测试歌手", @"Duration":@30,
+                 @"ElapsedTime":@1.5, @"PlaybackRate":@1, @"ExternalContentIdentifier":@"qq-link-test"};
+    [center refresh];
+    [IKPrefs shared].lyricShift = 0;
+    NSDictionary *(^read)(double, double) = ^NSDictionary *(double position, double rate) {
+        NSDictionary *raw = QQFixture(NSProcessInfo.processInfo.systemUptime, position, rate);
+        NSData *json = [NSJSONSerialization dataWithJSONObject:raw options:0 error:nil];
+        return QLSReadSnapshot(json, nil);
+    };
+    NSDictionary *packet = read(1500, 1);
+    check(packet != nil, "reference QQ atomic snapshot passes wire validation");
+    [center receiveQQSnapshot:packet];
+    check([center.bridgeSource isEqual:@"qqLocal"] && [center.bridgeLyric isEqual:@"手机本机第一句"] &&
+          center.bridgeLyricWords.count == 3, "QQ source timings reach the normal HUD entry point");
+    check([center.bridgeLyricWords[2][@"length"] isEqual:@2] &&
+          fabs([center.bridgeLyricWords[2][@"end"] doubleValue] - 2.4) < 0.0001,
+          "shared word interval is preserved without invented individual times");
+    check(fabs(center.bridgeLyricElapsed - 1.5) < 0.1 && center.playbackSpeed == 1, "snapshot clock selects and fills the same line");
+    [center receiveQQSnapshot:read(7000, 0)];
+    check([center.bridgeLyric isEqual:@"下一句"] && center.playbackSpeed == 0 &&
+          fabs(center.bridgeLyricElapsed - 1) < 0.0001, "seek into the next line and pause");
+    [center refreshLyricTiming];
+    check(fabs(center.bridgeLyricElapsed - 1) < 0.0001, "paused position stays frozen");
+    NSMutableDictionary *doubleSpeed = [read(1500, 2) mutableCopy];
+    doubleSpeed[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime - 0.2);
+    center.systemDiscontinuity = 0;
+    [center receiveQQSnapshot:doubleSpeed];
+    check(center.playbackSpeed == 2 && center.bridgeLyricElapsed > 1.89 && center.bridgeLyricElapsed < 2.1,
+          "double speed uses monotonic transit time");
+    NSMutableDictionary *stale = [packet mutableCopy];
+    stale[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime - 5);
+    [center receiveQQSnapshot:stale];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "stale clocks drop QQ lyrics before fill can drift");
+    [center receiveQQSnapshot:read(5500, 1)];
+    check(center.lyricsBridgeActive && !center.bridgeLyric.length, "real QRC sentence gap stays empty");
+    [center receiveQQSnapshot:@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity"}];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "switching song invalidates prior QQ words");
+    NSMutableDictionary *wrong = [read(1500, 1) mutableCopy];
+    wrong[@"song"] = @{@"title":@"本机联动样例 (Live)", @"artist":@"测试歌手"};
+    [center receiveQQSnapshot:wrong];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "a different recording cannot borrow current words");
+    [center receiveQQSnapshot:read(1500, 1)];
+    center.systemDiscontinuity = NSProcessInfo.processInfo.systemUptime + 0.02;
+    [center advanceLyricsBridge];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "system seek invalidates the preceding QQ clock");
+    NSMutableDictionary *servedAfterSeek = [read(1500, 1) mutableCopy];
+    NSMutableDictionary *oldObservation = [servedAfterSeek[@"playback"] mutableCopy];
+    oldObservation[@"sample_age_ms"] = @1000;
+    servedAfterSeek[@"playback"] = oldObservation;
+    servedAfterSeek[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime + 0.03);
+    [center receiveQQSnapshot:servedAfterSeek];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "new HTTP reply cannot revive an observation from before the seek");
+    [center clearPlayerScope];
+    bundle = @"com.netease.cloudmusic";
+    [center refresh];
+    [center receiveQQSnapshot:read(1500, 1)];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "late QQ reply cannot attach to another player");
+    [center clearPlayerScope];
+    NSLog(@"QQ local linkage: validated snapshot, word group, seek, pause, rate, gap, stale and song/player switch passed");
+}
+
 // 0.7.1：带每个字时间的时间轴（QQ 音乐的 QRC）经插件文件送到悬浮窗后，当前句里每个字的时间相对句首给出
 static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     [center clearPlayerScope];
@@ -839,6 +906,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     testPublishedHandoff(m,@(argv[1]),@"com.tencent.QQMusic",@"qq");
     testPublishedHandoff(m,@(argv[1]),@"com.netease.cloudmusic",@"netease");
     testKaraokeBridge(m,@"com.tencent.QQMusic");
+    testQQLink(m);
     testLiveHandoff(m);
     testSampleFolder();
     IKLocalAvatar *avatars = [[IKLocalAvatar alloc] initWithDirectory:[NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"avatars"]]];

@@ -605,7 +605,7 @@ static double IKTime(NSDictionary *row, NSArray *keys, BOOL ms, double fallback)
 
 // 每个字的时间：和这一行同一个时间单位；位置和长度要落在文字里面；按起点排好。有一项不合格就整组不要
 static NSArray *IKNormalizedWords(id value, BOOL ms, NSUInteger textLength) {
-    if (![value isKindOfClass:NSArray.class] || ![value count] || [value count] > 400) return nil;
+    if (![value isKindOfClass:NSArray.class] || [value count] > 400) return nil;
     NSMutableArray *words = [NSMutableArray array];
     double last = -1;
     for (NSDictionary *w in value) {
@@ -646,7 +646,8 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
             double length = IKTime(item, @[@"durationMs",@"duration"], ms, 0);
             end = length > 0 ? start + length : HUGE_VAL;
         }
-        NSString *plain = IKLyricString(text, 2048) ?: @"";
+        // Word locations are UTF-16 offsets into the exact source text.
+        NSString *plain = [item[@"words"] isKindOfClass:NSArray.class] ? text : (IKLyricString(text, 2048) ?: @"");
         NSMutableDictionary *cue = [@{@"start":@(start), @"end":@(end), @"text":plain,
                                       @"clearAfter":@([item[@"clearAfter"] isEqual:@YES])} mutableCopy];
         NSArray *words = IKNormalizedWords(item[@"words"], ms, plain.length);
@@ -736,7 +737,7 @@ static NSString *IKKaraokeWords(NSString *line, NSRegularExpression *marker, dou
         if (length <= 0) continue;
         [words addObject:@{@"start":w[@"start"], @"end":w[@"end"], @"location":@(location), @"length":@(length)}];
     }
-    return plain;
+    return [plain stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
 NSArray<NSDictionary *> *IKParseTimedLyrics(NSString *input, double duration) {

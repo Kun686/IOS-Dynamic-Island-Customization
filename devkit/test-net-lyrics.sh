@@ -15,6 +15,6 @@ fi
 "$out/test-net-lyrics" "$PWD/devkit/fixtures/net-lyrics"
 
 cc -Idevkit/host-stubs -Wno-incomplete-implementation -Wno-objc-property-implementation -Wno-unused-property-ivar \
-    devkit/test-net-lyrics-center.m sources/IKNetLyrics.m sources/IKLyricsTimeline.m sources/IKPlaybackDiagnostic.m \
+    devkit/test-net-lyrics-center.m sources/QLSClient.m sources/QLSProtocol.m sources/IKQQMusicLink.m sources/IKNetLyrics.m sources/IKLyricsTimeline.m sources/IKPlaybackDiagnostic.m \
     -framework Foundation -o "$out/test-net-lyrics-center"
 "$out/test-net-lyrics-center" "$PWD/devkit/fixtures/net-lyrics" "$PWD/$out"
