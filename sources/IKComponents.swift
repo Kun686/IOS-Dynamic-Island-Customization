@@ -318,7 +318,8 @@ struct IslandPreview: View {
     private func stage(lineStart: Date) -> some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let cutout = CGRect(x: (width - 108) / 2, y: 12, width: 108, height: 31)
+            let cutoutY = state == .notif && s.placement == 1 ? 12 + s.coverOffsetY : 12
+            let cutout = CGRect(x: (width - 108) / 2, y: cutoutY, width: 108, height: 31)
             let frame = sampleFrame(width: width, cutout: cutout)
             ZStack(alignment: .topLeading) {
                 if state != .hidden {
@@ -339,6 +340,9 @@ struct IslandPreview: View {
     }
 
     private func sampleFrame(width: CGFloat, cutout: CGRect) -> CGRect {
+        if state == .notif {
+            return s.notificationSampleFrame(viewport: CGSize(width: width, height: 140), cutout: cutout)
+        }
         let cover = s.placement == 1
         let wide = max(1, min(width - 24, 360))
         let style: CapsuleStyle
@@ -348,8 +352,6 @@ struct IslandPreview: View {
             style = .compact; w = cover ? 240 : 84; h = cover ? cutout.height + s.coverExtraHeight : 34
         case .lyricHang:
             style = .hang; w = cover ? 240 : 300; h = cover ? cutout.height + 22 : 30
-        case .notif:
-            style = .notification; w = wide; h = cover ? cutout.height + 55 : 58
         default:
             style = .lyric; w = wide
             h = cover ? cutout.height + (s.lyricLines >= 2 ? 55 : 39) : (s.lyricLines >= 2 ? 58 : 46)

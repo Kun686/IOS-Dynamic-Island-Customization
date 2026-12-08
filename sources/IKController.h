@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "IKCoverLayout.h"
 
 extern NSString *const IKSystemIslandDidChangeNotification;
 // 一条横屏横幅不再显示（飞完、队满被丢、被清空）时发出，userInfo 里 token 是它的编号。通知源据此解除这条通知的补图关联

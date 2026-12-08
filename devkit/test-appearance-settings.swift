@@ -19,6 +19,53 @@ struct AppearanceSettingsTest {
         func inode() throws -> NSNumber? {
             try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber
         }
+        let position = store.adjustment(for: .notification, field: \.x)
+        let beforeEntry = try inode()
+        for _ in 0..<120 { position.wrappedValue = position.wrappedValue }
+        let afterEntry = try inode()
+        check(beforeEntry == afterEntry && store.s.capsuleLayouts["notification"] == nil,
+              "opening the editor does not save or materialize a zero adjustment")
+        position.wrappedValue = -13
+        check(position.wrappedValue == -13 && Settings(dict: saved() as? [String: Any] ?? [:]).capsuleLayouts["notification"]?.x == -13,
+              "notification position persists on an actual change")
+        print("Notification editor: 120 unchanged slider updates caused no plist write; real adjustment saved")
+        let viewport = CGSize(width: 320, height: 140)
+        let cutout = CGRect(x: 106, y: 12, width: 108, height: 31)
+        var sample = Settings(dict: [:])
+        sample.capsuleLayouts["notification"] = CapsuleAdjustment(["left": -80, "right": -80, "top": -80, "bottom": -80])
+        let minimum = sample.notificationSampleFrame(viewport: viewport, cutout: cutout)
+        check(minimum.size == CGSize(width: 200, height: 44), "minimum inline notification below the island matches HUD")
+        sample.placement = 1
+        for x in [-120, 0, 120] {
+            for y in [-120, 0, 120] {
+                sample.capsuleLayouts["notification"] = CapsuleAdjustment(["x": x, "y": y, "top": -80, "bottom": -80])
+                let frame = sample.notificationSampleFrame(viewport: viewport, cutout: cutout)
+                check(frame.contains(cutout.insetBy(dx: -32, dy: 0)) && frame.maxY >= cutout.maxY + 51
+                      && CGRect(origin: .zero, size: viewport).contains(frame), "inline cover at travel limits")
+            }
+        }
+        var list = NotificationAppList()
+        check(list.showsProgress, "first enumeration shows progress")
+        let apps = ["A", "C"].map { AppInfo(id: $0, name: $0, icon: nil) }
+        list.finish(apps)
+        list.phase = .loading
+        check(!list.showsProgress && list.apps.map(\.id) == ["A", "C"], "refresh keeps the existing rows and count")
+        list.finish([])
+        check(list.phase == .failed && list.apps.count == 2, "empty refresh preserves the last list for retry")
+        list.finish([apps[1]])
+        check(list.phase == .ready && list.apps.map(\.id) == ["C"], "retry replaces the snapshot on success")
+        store.s.notifApps = ["A", "B"]
+        let installed: Set<String> = ["A", "C"]
+        store.setNotifications(true, for: installed)
+        check(store.s.notifApps == ["A", "B", "C"], "enable all retains temporarily absent applications")
+        store.setNotifications(false, for: installed)
+        check(saved()?["notifApps"] as? [String] == ["B"], "disable all updates only enumerated applications on disk")
+        let afterBatch = try inode()
+        store.setNotifications(false, for: installed)
+        store.setNotifications(true, for: [])
+        let afterRepeat = try inode()
+        check(afterBatch == afterRepeat, "unchanged or empty selections do not write")
+        print("Notification cover and batch selection: travel limits, absent applications and repeated actions passed")
         let initial = try inode()
         store.setSliderEditing(true)
         for i in 1...120 { store.s.glassOptics.thickness = CGFloat(i % 24) }

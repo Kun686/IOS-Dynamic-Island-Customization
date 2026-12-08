@@ -10,6 +10,48 @@ static inline NSArray<NSNumber *> *IKDiagnosticFrame(CGRect frame) {
     return @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
 }
 
+static const CGFloat IKNotificationMinimumWidth = 200;
+static const CGFloat IKNotificationMinimumHeight = 44;
+
+// Resize first, then translate. At the minimum, restore space on the edge(s) that
+// moved inward, so dragging one edge cannot push the opposite edge past its anchor.
+typedef struct { CGFloat origin, length; } IKLayoutSpan;
+static inline IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, CGFloat far,
+                                 CGFloat move, CGFloat minimum, CGFloat limit) {
+    CGFloat start = MAX(0, origin - near);
+    CGFloat end = MIN(limit, origin + length + far);
+    CGFloat size = MIN(limit, MAX(minimum, end - start));
+    CGFloat shortfall = size - (end - start);
+    if (shortfall > 0) {
+        CGFloat inward = MAX(0, -near) + MAX(0, -far);
+        start -= shortfall * (inward > 0 ? MAX(0, -near) / inward : 0.5);
+    }
+    return (IKLayoutSpan){MIN(limit - size, MAX(0, start + move)), size};
+}
+
+// 胶囊的圆角大于系统岛圆头时，两侧预留圆角肩部的宽度。
+static inline CGFloat IKCoverWidth(CGFloat viewportWidth, CGFloat occupiedWidth, CGFloat cutoutHeight,
+                                   CGFloat extraHeight, CGFloat extraWidth, CGFloat height) {
+    CGFloat radiusDelta = MIN(height / 2, 36) - cutoutHeight / 2;
+    CGFloat dy = radiusDelta - MAX(0, extraHeight / 2);
+    CGFloat shoulder = dy > 0 ? 2 * (radiusDelta - sqrt(MAX(0, radiusDelta * radiusDelta - dy * dy))) : 0;
+    return MIN(viewportWidth - 12, occupiedWidth + shoulder + MAX(0, extraWidth));
+}
+
+// 覆盖模式的通知要包住开孔，并在其下保留标题和正文两行。设置样例与实际 HUD 共用。
+static inline CGRect IKNotificationCoverFrame(CGRect proposed, CGRect cutout, CGSize viewport, CGFloat occupiedWidth,
+                                              CGFloat extraHeight, CGFloat extraWidth) {
+    CGFloat y = MAX(0, MIN(proposed.origin.y, CGRectGetMinY(cutout)));
+    CGFloat height = MIN(viewport.height - y, MAX(proposed.size.height, CGRectGetMaxY(cutout) - y + 51));
+    CGFloat requiredWidth = IKCoverWidth(viewport.width, occupiedWidth, cutout.size.height, extraHeight, extraWidth, height);
+    CGFloat width = MIN(viewport.width, MAX(proposed.size.width, MAX(requiredWidth, cutout.size.width + 64)));
+    CGFloat cover = MIN(width, MAX(requiredWidth, cutout.size.width + 64));
+    CGFloat left = MAX(0, CGRectGetMidX(cutout) + cover / 2 - width);
+    CGFloat right = MIN(viewport.width - width, CGRectGetMidX(cutout) - cover / 2);
+    CGFloat x = MAX(left, MIN(right, CGRectGetMidX(proposed) - width / 2));
+    return CGRectMake(x, y, width, height);
+}
+
 static inline CGFloat IKHangCutoutBottom(CGRect cutout, CGRect native) {
     return MAX(CGRectGetMaxY(cutout), CGRectGetMaxY(native));
 }

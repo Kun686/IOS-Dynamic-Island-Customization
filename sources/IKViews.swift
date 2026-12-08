@@ -33,9 +33,11 @@ struct IKSettingsLifecycle: ViewModifier {
     @StateObject private var hud = HUDRunStatus(read: { IKReadHUDRunState() }, setEnabled: { SetHUDEnabled($0) })
     @State private var scenePhase = ScenePhase.inactive
     @State private var glassNotice: GlassRecoveryNotice?
+    @StateObject private var notificationPreview = NotificationPreviewSession()
 
     func body(content: Content) -> some View {
         content.environmentObject(hud)
+            .environmentObject(notificationPreview)
             .environment(\.scenePhase, scenePhase)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let notice = glassNotice, let code = notice.code {
@@ -354,14 +356,15 @@ struct NotifyView: View {
     @FocusState private var searching: Bool
     @EnvironmentObject var store: Store
     @State private var selectedApp: AppInfo?
-    @State private var apps: [AppInfo] = []
+    @State private var list = NotificationAppList()
+    @State private var retry = 0
+    @State private var pendingDisable: Set<String>?
     @State private var query = ""
-    @State private var loading = true
     // 已经自定义了通知图标或会话头像的应用（包名小写），列表里标出来
     @State private var customized: Set<String> = []
 
     private var shown: [AppInfo] {
-        query.isEmpty ? apps : apps.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        query.isEmpty ? list.apps : list.apps.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -403,23 +406,30 @@ struct NotifyView: View {
             }
 
             Section {
-                HStack(spacing: 10) {
-                    IKActionButton("全部启用", systemImage: "checkmark.circle.fill", kind: .primary) {
-                        store.s.notifApps = apps.map(\.id)
+                let selected = Set(store.s.notifApps)
+                let installed = Set(list.apps.map(\.id))
+                let enabledCount = installed.intersection(selected).count
+                LabeledContent {
+                    Menu {
+                        Section("对列表中的全部应用生效") {
+                            Button { store.setNotifications(true, for: installed) } label: {
+                                Label("全部启用", systemImage: "checkmark.circle")
+                            }.disabled(list.phase != .ready || enabledCount == installed.count)
+                            Button { pendingDisable = installed.intersection(selected) } label: {
+                                Label("全部停用", systemImage: "minus.circle")
+                            }.disabled(list.phase != .ready || enabledCount == 0)
+                        }
+                    } label: {
+                        Label("批量选择", systemImage: "checklist")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
                     }
-                    IKActionButton("全部停用", systemImage: "xmark.circle") {
-                        store.s.notifApps = []
-                    }
+                    .tint(Color(uiColor: .systemBlue))
+                    .disabled(list.apps.isEmpty)
+                } label: {
+                    Text(list.showsProgress ? "正在载入应用…" : "已启用 \(enabledCount) / \(installed.count) 个")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
-                .disabled(loading || apps.isEmpty)
-            } header: {
-                Text("使用灵动岛通知的应用（已选 \(store.s.notifApps.count) 个）")
-            } footer: {
-                Text("两个按钮作用于下面列表里的全部应用，不受搜索框影响。点一个应用进入它的详情，可以单独换通知图标、按会话设置头像。")
-            }
-
-            Section {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("搜索应用", text: $query)
@@ -434,10 +444,17 @@ struct NotifyView: View {
                         IKActionButton("取消", compact: true) { query = ""; searching = false }
                     }
                 }
-                if loading {
+                if list.showsProgress {
                     HStack { Spacer(); ProgressView(); Spacer() }
+                } else if list.phase == .failed {
+                    LabeledContent {
+                        Button("重新载入") { retry += 1 }.buttonStyle(.borderless)
+                    } label: {
+                        Text(list.apps.isEmpty ? "没有读到应用列表" : "刷新失败，显示上次的列表")
+                            .foregroundStyle(.secondary)
+                    }
                 } else if shown.isEmpty {
-                    Text(apps.isEmpty ? "没有读到应用列表。" : "没有匹配的应用").foregroundStyle(.secondary)
+                    Text("没有匹配的应用").foregroundStyle(.secondary)
                 }
                 ForEach(shown) { app in
                     HStack(spacing: 12) {
@@ -459,6 +476,8 @@ struct NotifyView: View {
                         IKSettingsToggle(app.name, isOn: store.notifEnabled(app.id), compact: true)
                     }
                 }
+            } header: {
+                Text("通知应用")
             }
         }
         .listStyle(.insetGrouped)
@@ -468,17 +487,26 @@ struct NotifyView: View {
         }
         .navigationTitle("应用通知")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: scenePhase) {
+        .confirmationDialog("停用所选的 \(pendingDisable?.count ?? 0) 个应用的通知？", isPresented: Binding(
+            get: { pendingDisable != nil },
+            set: { if !$0 { pendingDisable = nil } }
+        ), titleVisibility: .visible, presenting: pendingDisable) { ids in
+            Button("全部停用", role: .destructive) {
+                store.setNotifications(false, for: ids.intersection(list.apps.map(\.id)))
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .task(id: scenePhase == .active ? retry : nil) {
             guard scenePhase == .active else { return }
+            list.phase = .loading
             let cached = store.cachedNotificationApps
             let result = await Task.detached(priority: .utility) {
                 (cached ?? AppList.load(), Set(IKLocalAvatar.shared().bindings().compactMap { $0["bundleID"]?.lowercased() }))
             }.value
             guard !Task.isCancelled else { return }
             if !result.0.isEmpty { store.cachedNotificationApps = result.0 }
-            apps = result.0
+            list.finish(result.0)
             customized = result.1
-            loading = false
         }
     }
 }
@@ -1151,7 +1179,7 @@ private struct CapsuleLayoutSection: View {
     var body: some View {
         Section("胶囊位置与大小") {
             ForEach(styles, id: \.self) { style in
-                IKSettingsLink(style.title) { CapsuleLayoutEditor(style: style) }
+                IKSettingsLink(style == .notification ? "通知位置与大小" : style.title) { CapsuleLayoutEditor(style: style) }
             }
         }
     }
@@ -1163,48 +1191,39 @@ private struct CapsuleLayoutEditor: View {
     @EnvironmentObject private var hud: HUDRunStatus
     let style: CapsuleStyle
     @Environment(\.scenePhase) private var scenePhase
-    @State private var previewWriteFailed = false
-    private let renewPreview = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
-
-    private func postPreview(_ active: Bool) {
-        guard style == .notification else { return }
-        let file = URL(fileURLWithPath: Store.path).deletingLastPathComponent()
-            .appendingPathComponent("com.islandkit.notification-preview.plist")
-        if active {
-            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + IKNotificationPreviewLeaseSeconds]
-            previewWriteFailed = !lease.write(to: file, atomically: true)
-        } else {
-            try? FileManager.default.removeItem(at: file)
-        }
-        let name = active ? "com.islandkit.preview/notification" : "com.islandkit.preview/end"
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(name as CFString), nil, nil, true)
+    @EnvironmentObject private var preview: NotificationPreviewSession
+    @State private var wantsPreview = false
+    @State private var previewID = UUID()
+    private var livePreview: Bool {
+        style == .notification && wantsPreview && scenePhase == .active && hud.state == .running
     }
 
-    private func adjustment(_ field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
-        let key = style.rawValue
-        return Binding(get: {
-            (store.s.capsuleLayouts[key] ?? CapsuleAdjustment())[keyPath: field]
-        }, set: { value in
-            store.s.capsuleLayouts[key, default: CapsuleAdjustment()][keyPath: field] = value
-        })
+    private var sampleSettings: Settings {
+        var sample = store.s
+        sample.notif = true
+        return sample
     }
 
     var body: some View {
         Form {
             if style == .notification {
                 Section {
-                    if previewWriteFailed { Text("预览请求写入失败。") }
-                    else if hud.state == nil { Text("正在读取灵动岛运行状态…") }
-                    else if hud.state == .unavailable {
-                        IKActionButton("无法确认运行状态，重新读取") { Task { await hud.refresh() } }
-                    }
-                    else if hud.state == .stopped {
-                        IKActionButton(hud.switching ? "正在启动…" : "启动灵动岛并显示测试消息") {
+                    IslandPreview(mode: .notif, s: sampleSettings).ikStageRow()
+                    if hud.state == .running {
+                        IKSettingsToggle("在屏幕顶部预览", isOn: $wantsPreview)
+                        if preview.failed {
+                            Text(wantsPreview ? "暂时无法更新顶部预览，仍可在此调整。" : "顶部预览将在几秒后自动关闭。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if hud.state == .stopped {
+                        IKActionButton(hud.switching ? "正在启动…" : "启动灵动岛并在顶部预览") {
+                            wantsPreview = true
                             Task { await hud.setRunning(true) }
                         }.disabled(hud.switching)
+                    } else if hud.state == .unavailable {
+                        IKActionButton("重新读取灵动岛状态") { Task { await hud.refresh() } }
                     }
-                    else { Text("屏幕顶部的测试消息显示调整后的实际位置与大小。") }
+                } header: {
+                    Text("通知预览")
                 }
             }
             Section {
@@ -1218,26 +1237,31 @@ private struct CapsuleLayoutEditor: View {
                 Text("正值将该边向外扩，负值向内收。到达屏幕边缘、内容最小尺寸或覆盖模式的系统岛边界时会停住。")
             }
             Section("整体位置") {
-                SliderRow(title: "左右移动", value: adjustment(\.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
-                SliderRow(title: "上下移动", value: adjustment(\.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+                SliderRow(title: "左右移动", value: store.adjustment(for: style, field: \.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
+                SliderRow(title: "上下移动", value: store.adjustment(for: style, field: \.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
             }
-            IKActionButton("还原" + style.title) { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
+            IKActionButton("还原位置与大小") { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
         }
         .task(id: scenePhase) {
             guard style == .notification else { return }
-            postPreview(scenePhase == .active)
             await hud.refresh(for: scenePhase)
         }
-        .onReceive(renewPreview) { _ in
-            if scenePhase == .active { postPreview(true) }
+        .task(id: livePreview) {
+            guard !Task.isCancelled else { return }
+            guard livePreview else { preview.stop(previewID); return }
+            preview.start(previewID)
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+                if !Task.isCancelled { preview.renew(previewID) }
+            }
         }
-        .onDisappear { postPreview(false) }
-        .navigationTitle(style.title)
+        .onDisappear { preview.stop(previewID) }
+        .navigationTitle(style == .notification ? "通知位置与大小" : style.title)
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func edge(_ title: String, _ field: WritableKeyPath<CapsuleAdjustment, Double>) -> some View {
-        SliderRow(title: title, value: adjustment(field), range: -80...80, step: 1, format: "%.1f", unit: " pt")
+        SliderRow(title: title, value: store.adjustment(for: style, field: field), range: -80...80, step: 1, format: "%.1f", unit: " pt")
     }
 }
 
@@ -1607,10 +1631,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "设置滑杆采用系统样式，松手时保存最终数值。",
-        "颜色选择恢复 iOS 系统取色器，拖动选色时实时预览并合并保存。",
+        "刷新通知应用时保留列表和计数，批量停用前显示影响的应用数。",
+        "通知位置样例和顶部预览使用相同的覆盖边界规则。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.52", "通知位置在页内调整，可开启顶部预览。功能开关增加玻璃边缘"),
+        ("0.7.51", "使用系统滑杆与取色器，连续编辑合并保存"),
         ("0.7.50", "设置采用系统分组与开关，山景壁纸预览逐字歌词"),
         ("0.7.49", "玻璃行失去首帧时交还系统控件"),
         ("0.7.48", "设置页能按的东西都是玻璃，内容贴着两边排"),

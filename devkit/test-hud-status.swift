@@ -5,11 +5,112 @@ import SwiftUI
 struct HUDStatusTest {
     @MainActor
     static func main() async throws {
+        func awaitSignal(_ semaphore: DispatchSemaphore) async -> Bool {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: semaphore.wait(timeout: .now() + 2) == .success)
+                }
+            }
+        }
+        let began = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let stopped = DispatchSemaphore(value: 0)
+        let session = NotificationPreviewSession { active in
+            precondition(!Thread.isMainThread, "preview filesystem and delivery must run off the UI thread")
+            if active {
+                began.signal()
+                precondition(release.wait(timeout: .now() + 3) == .success, "main thread blocked by preview writer")
+            } else {
+                stopped.signal()
+            }
+            return true
+        }
+        let page = UUID(), nextPage = UUID()
+        session.stop(page)
+        precondition(stopped.wait(timeout: .now()) == .timedOut)
+        session.start(page)
+        let startedOffMain = await awaitSignal(began)
+        precondition(startedOffMain)
+        // The writer is still blocked. Main must process edit/exit/re-entry and coalesce renewals.
+        for _ in 0..<30 { session.renew(page) }
+        session.stop(page)
+        session.start(nextPage)
+        session.stop(page)
+        session.stop(nextPage)
+        release.signal()
+        let didStop = await awaitSignal(stopped)
+        precondition(didStop && began.wait(timeout: .now()) == .timedOut)
+        let attempts = DispatchSemaphore(value: 1)
+        let failure = NotificationPreviewSession { active in
+            !active || attempts.wait(timeout: .now()) != .success
+        }
+        failure.start(page)
+        let failureDeadline = Date().addingTimeInterval(2)
+        while !failure.failed && Date() < failureDeadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        precondition(failure.failed)
+        failure.renew(page)
+        let retryDeadline = Date().addingTimeInterval(2)
+        while failure.failed && Date() < retryDeadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        precondition(!failure.failed)
+        failure.stop(page)
+        attempts.signal()
+        print("Notification preview: slow writer leaves main responsive, latest stop wins, failed renewal recovers")
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
         let pidFile = dir.appendingPathComponent("hud.pid")
+        let lease = dir.appendingPathComponent("lease.plist")
+        var messages: [String] = []
+        precondition(NotificationPreviewSession.writeLease(true, at: lease) { messages.append($0) })
+        precondition((NSDictionary(contentsOf: lease)?["expires"] as? Double ?? 0) > Date().timeIntervalSince1970)
+        precondition(NotificationPreviewSession.writeLease(false, at: lease) { messages.append($0) })
+        precondition(!fm.fileExists(atPath: lease.path))
+        try fm.createDirectory(at: lease, withIntermediateDirectories: false)
+        let sentinel = lease.appendingPathComponent("keep")
+        try Data([1]).write(to: sentinel)
+        precondition(!NotificationPreviewSession.writeLease(false, at: lease) { messages.append($0) })
+        precondition(fm.fileExists(atPath: sentinel.path))
+        precondition(messages == ["com.islandkit.preview/notification", "com.islandkit.preview/end", "com.islandkit.preview/end"])
+
+        for scenario in ["recover", "exhaust", "reopen"] {
+            let starts = DispatchSemaphore(value: 0), stops = DispatchSemaphore(value: 0)
+            let recover = DispatchSemaphore(value: 0)
+            let cleanup = NotificationPreviewSession { active in
+                if active { starts.signal(); return true }
+                let ok = recover.wait(timeout: .now()) == .success
+                stops.signal()
+                return ok
+            }
+            cleanup.start(page)
+            let didStart = await awaitSignal(starts)
+            precondition(didStart)
+            cleanup.stop(page)
+            let first = await awaitSignal(stops)
+            precondition(first)
+            if scenario == "reopen" {
+                cleanup.start(nextPage)
+                let didReopen = await awaitSignal(starts)
+                precondition(didReopen)
+            } else {
+                if scenario == "recover" { recover.signal() }
+                let second = await awaitSignal(stops)
+                precondition(second)
+                if scenario == "exhaust" {
+                    let third = await awaitSignal(stops)
+                    precondition(third)
+                }
+            }
+            try await Task.sleep(nanoseconds: 350_000_000)
+            precondition(stops.wait(timeout: .now()) == .timedOut && cleanup.failed == (scenario == "exhaust"))
+            if scenario == "exhaust" {
+                let timeout = Date().addingTimeInterval(IKNotificationPreviewLeaseSeconds + 1)
+                while cleanup.failed && Date() < timeout { try await Task.sleep(nanoseconds: 50_000_000) }
+                cleanup.stop(nextPage)
+                precondition(!cleanup.failed, "a reopened editor must not show a cleanup error for an expired lease")
+            }
+        }
+        print("Preview cleanup: end delivered after deletion failure, retry recovers, bounded exhaustion and reopen passed")
         func write(_ value: String) throws {
             try value.write(to: pidFile, atomically: true, encoding: .utf8)
         }

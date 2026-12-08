@@ -34,6 +34,93 @@ final class HUDRunStatus: ObservableObject {
     }
 }
 
+// 同一设置窗口中的编辑页共用一个写入队列。返回、切换页面与续期按最新请求收敛。
+@MainActor
+final class NotificationPreviewSession: ObservableObject {
+    @Published private(set) var failed = false
+    private let queue = DispatchQueue(label: "com.islandkit.notification-preview", qos: .userInitiated)
+    private let write: @Sendable (Bool) -> Bool
+    private var owner: UUID?
+    private var revision = 0
+    private var writing = false
+    private var leaseDeadline = DispatchTime.now()
+
+    init(write: @escaping @Sendable (Bool) -> Bool = { NotificationPreviewSession.writeLease($0) }) {
+        self.write = write
+    }
+
+    func start(_ id: UUID) {
+        guard owner != id else { return }
+        owner = id
+        if failed { failed = false }
+        request()
+    }
+
+    func renew(_ id: UUID) {
+        if owner == id { request() }
+    }
+
+    func stop(_ id: UUID) {
+        guard owner == id else { return }
+        owner = nil
+        if failed { failed = false }
+        request()
+    }
+
+    private func request() {
+        revision += 1
+        if !writing { submit() }
+    }
+
+    private func submit(stopRetries: Int = 2) {
+        writing = true
+        let version = revision
+        let active = owner != nil
+        queue.async { [write] in
+            let deadline = DispatchTime.now() + IKNotificationPreviewLeaseSeconds
+            let ok = write(active)
+            DispatchQueue.main.async {
+                self.writing = false
+                if active && ok { self.leaseDeadline = deadline }
+                if self.revision != version {
+                    self.submit()
+                } else if !active && !ok && stopRetries > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        guard self.revision == version else { return }
+                        self.submit(stopRetries: stopRetries - 1)
+                    }
+                } else if !active && !ok {
+                    guard self.leaseDeadline > .now() else { return }
+                    self.failed = true
+                    DispatchQueue.main.asyncAfter(deadline: self.leaseDeadline) {
+                        if self.revision == version { self.failed = false }
+                    }
+                } else if self.failed != !ok {
+                    self.failed = !ok
+                }
+            }
+        }
+    }
+
+    nonisolated static func writeLease(_ active: Bool, at file: URL = URL(fileURLWithPath: Store.path)
+        .deletingLastPathComponent().appendingPathComponent("com.islandkit.notification-preview.plist"),
+        notify: (String) -> Void = { name in
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(name as CFString), nil, nil, true)
+        }) -> Bool {
+        if active {
+            let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + IKNotificationPreviewLeaseSeconds]
+            guard lease.write(to: file, atomically: true) else { return false }
+            notify("com.islandkit.preview/notification")
+            return true
+        }
+        defer { notify("com.islandkit.preview/end") }
+        if unlink(file.path) == 0 || errno == ENOENT { return true }
+        // 原子写入已过期的租约。迟到的通知只会让 HUD 重新读取最新文件。
+        return (["expires": 0] as NSDictionary).write(to: file, atomically: true)
+    }
+}
+
 enum CapsuleStyle: String, CaseIterable {
     case lyric, hang, compact, notification
     var title: String {
@@ -387,6 +474,20 @@ final class Store: ObservableObject {
         if !editing { flushPendingEdits() }
     }
 
+    func setNotifications(_ enabled: Bool, for installed: Set<String>) {
+        let selected = Set(s.notifApps)
+        let next = enabled ? selected.union(installed) : selected.subtracting(installed)
+        if next != selected { s.notifApps = next.sorted() }
+    }
+
+    func adjustment(for style: CapsuleStyle, field: WritableKeyPath<CapsuleAdjustment, Double>) -> Binding<Double> {
+        let key = style.rawValue
+        return Binding(get: { self.s.capsuleLayouts[key]?[keyPath: field] ?? 0 }, set: { value in
+            guard value.isFinite, (self.s.capsuleLayouts[key]?[keyPath: field] ?? 0) != value else { return }
+            self.s.capsuleLayouts[key, default: CapsuleAdjustment()][keyPath: field] = value
+        })
+    }
+
     func colorSelection(for field: WritableKeyPath<Settings, String>) -> Binding<Color> {
         Binding(get: { Color(hex: self.s[keyPath: field]) }, set: { color in
             let hex = color.hexString
@@ -433,10 +534,46 @@ final class Store: ObservableObject {
     }
 }
 
+extension Settings {
+    func notificationSampleFrame(viewport: CGSize, cutout: CGRect) -> CGRect {
+        guard viewport.width > 0 && viewport.height > 0 else { return .zero }
+        let cover = placement == 1
+        let baseHeight = cover ? max(20, cutout.height + coverExtraHeight) + 55 : 58
+        let wide = max(1, min(viewport.width - 40, 360))
+        // 页内壁纸上只有待机开孔。顶部悬浮窗按设备当前的系统岛占宽计算。
+        let coverWidth = IKCoverWidth(viewport.width, cutout.width, cutout.height, coverExtraHeight, coverExtraWidth, baseHeight)
+        let baseWidth = cover ? min(viewport.width - 12, max(wide, coverWidth)) : wide
+        let baseY = cover ? cutout.midY - (baseHeight - 55) / 2 : cutout.maxY + 7
+        let delta = capsuleLayouts[CapsuleStyle.notification.rawValue] ?? CapsuleAdjustment()
+        let x = IKAdjustSpan((viewport.width - baseWidth) / 2, baseWidth, delta.left, delta.right,
+                             delta.x, IKNotificationMinimumWidth, viewport.width)
+        let y = IKAdjustSpan(baseY, baseHeight, delta.top, delta.bottom, delta.y,
+                             IKNotificationMinimumHeight, viewport.height)
+        let frame = CGRect(x: x.origin, y: y.origin, width: x.length, height: y.length)
+        return cover ? IKNotificationCoverFrame(frame, cutout, viewport, cutout.width, coverExtraHeight, coverExtraWidth) : frame
+    }
+}
+
 struct AppInfo: Identifiable {
     let id: String
     let name: String
     let icon: UIImage?
+}
+
+struct NotificationAppList {
+    enum Phase { case loading, ready, failed }
+    private(set) var apps: [AppInfo] = []
+    var phase = Phase.loading
+    var showsProgress: Bool { phase == .loading && apps.isEmpty }
+
+    mutating func finish(_ result: [AppInfo]) {
+        if result.isEmpty {
+            phase = .failed
+        } else {
+            apps = result
+            phase = .ready
+        }
+    }
 }
 
 enum AppList {

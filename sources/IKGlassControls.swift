@@ -1061,12 +1061,53 @@ struct IKSettingsToggle: View {
         self.title = title; _isOn = isOn; self.compact = compact
     }
 
-    var body: some View {
-        let control = Toggle(title, isOn: $isOn)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var control: some View {
+        Toggle(title, isOn: $isOn)
             .toggleStyle(.switch)
             .tint(Color(uiColor: .systemGreen))
-        if compact { control.labelsHidden().fixedSize() }
-        else { control }
+            .labelsHidden()
+            .fixedSize()
+            .background {
+                if !reduceTransparency && contrast == .standard {
+                    // 玻璃只沿系统轨道外缘绘制，滑块、拖动与状态始终由原生开关负责。
+                    if #available(iOS 26.0, *) {
+                        Color.clear.glassEffect(.regular, in: Capsule())
+                            .padding(-2)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                            .overlay {
+                                Capsule().strokeBorder(LinearGradient(
+                                    colors: [.white.opacity(0.85), .white.opacity(0.12), .black.opacity(0.16)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                            }
+                            .shadow(color: .black.opacity(0.14), radius: 1.5, y: 1)
+                            .padding(-2)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+    }
+
+    var body: some View {
+        if compact {
+            control
+        } else {
+            HStack(spacing: 8) {
+                Button { isOn.toggle() } label: {
+                    Text(title)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+                control
+            }
+        }
     }
 }
 

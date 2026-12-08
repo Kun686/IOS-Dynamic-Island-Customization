@@ -241,6 +241,36 @@ int main(int argc, char **argv) { @autoreleasepool {
     CGRect covered = [controller frameForState:IKStateMusicCompact musicOn:YES];
     check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
           "narrowing or shifting a fitted compact capsule preserves both native edges");
+    [@{@"placement":@1, @"capsuleLayouts":@{@"notification":@{@"x":@120, @"y":@120, @"left":@(-80), @"right":@(-80)}}}
+        writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect shifted = [controller frameForState:IKStateNotif musicOn:YES];
+    check(CGRectContainsRect(shifted, native) && CGRectGetMaxY(shifted) >= CGRectGetMaxY(native) + 51,
+          "a shifted and narrowed notification still covers the island and fits both text rows");
+    for (NSNumber *y in @[@(-120), @0, @120]) {
+        [@{@"placement":@1, @"capsuleLayouts":@{@"notification":@{@"top":@(-80), @"bottom":@(-80), @"y":y}}}
+            writeToFile:IKPrefsPath atomically:YES];
+        [prefs reload];
+        CGRect f = [controller frameForState:IKStateNotif musicOn:NO];
+        check(CGRectContainsRect(f, native) && CGRectGetMaxY(f) >= CGRectGetMaxY(native) + 51,
+              "both travel limits keep the covered notification and its two lines on screen");
+    }
+    // Force the automatic layout above the viewport; even the first edit uses the same clamp.
+    CGRect start = CGRectZero;
+    for (NSNumber *dx in @[@0, @1]) {
+        [@{@"placement":@1, @"coverExtraHeight":@16, @"islandTop":@4,
+           @"capsuleLayouts":@{@"notification":@{@"x":dx}}} writeToFile:IKPrefsPath atomically:YES];
+        [prefs reload];
+        CGRect f = [controller frameForState:IKStateNotif musicOn:NO];
+        check(CGRectGetMinY(f) == 0, "cover uses the viewport at zero adjustment and at first edit");
+        if (dx.intValue == 0) start = f;
+        else check(fabs(f.origin.x - start.origin.x) <= 1 && CGSizeEqualToSize(f.size, start.size), "first 1pt move is continuous");
+    }
+    [@{@"placement":@0, @"capsuleLayouts":@{@"notification":@{@"top":@(-80), @"bottom":@(-80), @"left":@(-80), @"right":@(-80)}}}
+        writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect shrunk = [controller frameForState:IKStateNotif musicOn:YES];
+    check(shrunk.size.width == 200 && shrunk.size.height == 44, "minimum HUD notification below the island");
     [@{@"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES];
     [prefs reload];
     [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Dismissed" message:@"Body" avatar:portrait
@@ -250,7 +280,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller setNotificationPreviewForDuration:8];
     check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
           [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
-          "opening the editor immediately presents a test notification on the HUD");
+          "enabling the live preview presents a test notification on the HUD");
     UIImage *sampleImage = [island valueForKeyPath:@"iconView.image"];
     check(sampleImage != nil, "test sender has a visible image");
     for (NSNumber *placement in @[@0, @1]) {

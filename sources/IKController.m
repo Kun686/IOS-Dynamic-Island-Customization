@@ -839,19 +839,13 @@ static const CGFloat IKFitMargin = 4.5;
 // 系统岛紧凑态的上限是 屏宽 − 73.33（SBUISystemApertureLayoutMetrics 的 maximumCompactSize）
 - (CGFloat)coverWidthNeededForHeight:(CGFloat)height {
     IKPrefs *p = [IKPrefs shared];
-    CGFloat sw = [self screenWidth];
+    return IKCoverWidth([self screenWidth], [self occupiedSystemIslandWidth], p.cutoutHeight,
+                        p.coverExtraHeight, p.coverExtraWidth, height);
+}
+
+- (CGFloat)occupiedSystemIslandWidth {
     IKSystemIslandState sys = [self systemIslandState];
-    CGFloat w = sys.known ? 2 * sys.halfWidth : sw - 73.33;
-    // 胶囊的圆角比系统岛的大时（歌词、通知态的圆角是 36，系统岛是高度的一半 18.33），
-    // 只比系统岛宽一点点是不够的：系统岛圆头的“肩膀”会从胶囊的圆角外面露出来。
-    // 这里算出还要再宽多少，才能让系统岛的圆头整个落在胶囊的圆角以内
-    CGFloat R = MIN(height / 2, 36), r = p.cutoutHeight / 2, y0 = MAX(0, p.coverExtraHeight / 2);
-    CGFloat shoulder = 0;
-    if (R > r + y0) {
-        CGFloat dy = R - r - y0;
-        shoulder = 2 * ((R - r) - sqrt(MAX(0, (R - r) * (R - r) - dy * dy)));
-    }
-    return MIN(sw - 12, w + shoulder + MAX(0, p.coverExtraWidth));
+    return sys.known ? 2 * sys.halfWidth : [self screenWidth] - 73.33;
 }
 
 - (CGRect)automaticFrameForState:(IKState)state musicOn:(BOOL)musicOn {
@@ -921,22 +915,6 @@ static const CGFloat IKFitMargin = 4.5;
     }
 }
 
-// Resize first, then translate. At the minimum, restore space on the edge(s) that
-// moved inward, so dragging one edge cannot push the opposite edge past its anchor.
-typedef struct { CGFloat origin, length; } IKLayoutSpan;
-static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, CGFloat far,
-                                 CGFloat move, CGFloat minimum, CGFloat limit) {
-    CGFloat start = MAX(0, origin - near);
-    CGFloat end = MIN(limit, origin + length + far);
-    CGFloat size = MIN(limit, MAX(minimum, end - start));
-    CGFloat shortfall = size - (end - start);
-    if (shortfall > 0) {
-        CGFloat inward = MAX(0, -near) + MAX(0, -far);
-        start -= shortfall * (inward > 0 ? MAX(0, -near) / inward : 0.5);
-    }
-    return (IKLayoutSpan){MIN(limit - size, MAX(0, start + move)), size};
-}
-
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn {
     IKCapsuleAdjustment adjustment = {};
     NSValue *value = [self capsuleAdjustmentForState:state];
@@ -946,13 +924,13 @@ static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, C
 
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn adjustment:(IKCapsuleAdjustment)adjustment {
     CGRect base = [self automaticFrameForState:state musicOn:musicOn];
-    if (!(adjustment.left || adjustment.right || adjustment.top || adjustment.bottom || adjustment.x || adjustment.y)) return base;
+    if (state != IKStateNotif && !(adjustment.left || adjustment.right || adjustment.top || adjustment.bottom || adjustment.x || adjustment.y)) return base;
     IKPrefs *prefs = IKPrefs.shared;
     CGSize screen = self.container ? self.container.bounds.size : UIScreen.mainScreen.bounds.size;
     CGFloat sw = [self screenWidth], sh = self.container ? screen.height : MAX(screen.width, screen.height);
     if (sw <= 0 || sh <= 0) return base;
-    CGFloat minWidth = state == IKStateNotif ? 200 : state == IKStateMusicCompact ? 64 : 120;
-    CGFloat minHeight = state == IKStateNotif || (state == IKStateLyric && prefs.lyricLines >= 2) ? 44 : 28;
+    CGFloat minWidth = state == IKStateNotif ? IKNotificationMinimumWidth : state == IKStateMusicCompact ? 64 : 120;
+    CGFloat minHeight = state == IKStateNotif ? IKNotificationMinimumHeight : (state == IKStateLyric && prefs.lyricLines >= 2 ? 44 : 28);
     IKLayoutSpan horizontal = IKAdjustSpan(base.origin.x, base.size.width, adjustment.left, adjustment.right,
                                            adjustment.x, minWidth, sw);
     IKLayoutSpan vertical = IKAdjustSpan(base.origin.y, base.size.height, adjustment.top, adjustment.bottom,
@@ -960,14 +938,18 @@ static IKLayoutSpan IKAdjustSpan(CGFloat origin, CGFloat length, CGFloat near, C
     CGFloat x = horizontal.origin, w = horizontal.length, y = vertical.origin, h = vertical.length;
     CGFloat cx = x + w / 2;
     CGRect cutout = [self cutoutRect];
+    if (prefs.placement != 0 && state == IKStateNotif) {
+        return IKNotificationCoverFrame(CGRectMake(x, y, w, h), cutout, CGSizeMake(sw, sh),
+                                        [self occupiedSystemIslandWidth], prefs.coverExtraHeight, prefs.coverExtraWidth);
+    }
     if (prefs.placement != 0 && CGRectIntersectsRect(CGRectMake(x, y, w, h), cutout)) {
         CGFloat below = CGRectGetMaxY(cutout);
         CGFloat rows = 0;
         if (state == IKStateLyricHang) {
             if ([self fitsSystemIslandForState:state]) below = IKHangCutoutBottom(cutout, [self systemIslandState].frame);
             rows = 22;
-        } else if (state == IKStateNotif || state == IKStateLyric) {
-            rows = (state == IKStateNotif || prefs.lyricLines >= 2) ? 51 : 33;
+        } else if (state == IKStateLyric) {
+            rows = prefs.lyricLines >= 2 ? 51 : 33;
         }
         h = MIN(sh - y, MAX(h, below - y + rows));
         CGFloat cover = MIN(sw, MAX(cutout.size.width + 64, [self coverWidthNeededForHeight:h]));
