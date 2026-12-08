@@ -56,7 +56,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic, strong) UIColor *notifMessageColor;
 @property (nonatomic) NSInteger lyricEffect;   // 0 无；1 逐行填色；2 淡入
 @property (nonatomic) CGFloat lyricFontSize;
-@property (nonatomic) NSInteger lyricFontStyle; // 0 system, 1 light, 2 heavy, 3 serif
+@property (nonatomic) NSInteger lyricFontStyle; // 0 system, 1 light, 2 heavy, 3 outline
 
 // 通知：第一行标题，第二行正文。过长时截断
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message;

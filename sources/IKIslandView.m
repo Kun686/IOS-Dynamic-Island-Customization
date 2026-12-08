@@ -206,9 +206,27 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     IKLineChangePush,   // 旧的一行向上滑出，新的一行从下面滑入
 };
 
+// Stroke width is a percentage of the glyph's point size. UIKit applies it
+// to the actual fallback glyph too. It does not change the glyph advances.
+static void IKSetLyricLabelText(UILabel *label, NSString *text, CGFloat stroke) {
+    NSAttributedString *old = label.attributedText;
+    NSNumber *oldStroke = old.length ? [old attribute:NSStrokeWidthAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    if ([label.text isEqual:text] && oldStroke.doubleValue == stroke) return;
+    if (stroke && text.length) {
+        label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{
+            NSFontAttributeName:label.font, NSForegroundColorAttributeName:label.textColor ?: UIColor.whiteColor,
+            NSStrokeWidthAttributeName:@(stroke)
+        }];
+    } else {
+        if (oldStroke) label.attributedText = nil;
+        label.text = text;
+    }
+}
+
 // 一行文字。可以带一层从左到右铺开的高亮；文字比视图宽时不截断，而是跟着进度向左滚动
 @interface IKLineView : UIView
 @property (nonatomic, strong) UIFont *font;
+@property (nonatomic) CGFloat lyricStroke;
 @property (nonatomic, strong) UIColor *textColor;
 @property (nonatomic, strong) UIColor *highlightColor;   // nil：这一行没有高亮层
 @property (nonatomic) BOOL truncates;                    // YES：过长时截断并加省略号，不滚动
@@ -292,6 +310,13 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     self.baseLabel.textColor = textColor;
 }
 
+- (void)setLyricStroke:(CGFloat)stroke {
+    if (_lyricStroke == stroke) return;
+    _lyricStroke = stroke;
+    IKSetLyricLabelText(self.baseLabel, self.text, stroke);
+    IKSetLyricLabelText(self.topLabel, self.text, stroke);
+}
+
 - (void)setHighlightColor:(UIColor *)highlightColor {
     BOOL had = (_highlightColor != nil);
     _highlightColor = highlightColor;
@@ -360,9 +385,9 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         if (!ghost) {
             UILabel *label = [UILabel new];
             label.font = self.font;
-            label.text = self.text;
             label.lineBreakMode = self.baseLabel.lineBreakMode;
             label.textColor = self.fill ? self.textColor : (self.highlightColor ?: self.textColor);
+            IKSetLyricLabelText(label, self.text, self.lyricStroke);
             ghost = label;
         }
         CALayer *shown = self.track.layer.presentationLayer ?: self.track.layer;
@@ -377,8 +402,8 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
         } completion:^(BOOL finished) { [ghost removeFromSuperview]; }];
     }
     self.text = t;
-    self.baseLabel.text = t;
-    self.topLabel.text = t;
+    IKSetLyricLabelText(self.baseLabel, t, self.lyricStroke);
+    IKSetLyricLabelText(self.topLabel, t, self.lyricStroke);
     [self measure];
     if (animate) {
         CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
@@ -976,15 +1001,8 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 
 static UIFont *IKLyricFont(CGFloat size, UIFontWeight weight, NSInteger style) {
     if (style == 1) weight = UIFontWeightLight;
-    if (style == 2) weight = UIFontWeightHeavy;
-    UIFont *system = [UIFont systemFontOfSize:size weight:weight];
-    if (style == 3) {
-        UIFont *songti = [UIFont fontWithName:@"STSongti-SC-Regular" size:size];
-        if (songti) return songti;
-        UIFontDescriptor *serif = [system.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
-        if (serif) return [UIFont fontWithDescriptor:serif size:size];
-    }
-    return system;
+    if (style == 2 || style == 3) weight = UIFontWeightHeavy;
+    return [UIFont systemFontOfSize:size weight:weight];
 }
 
 - (void)applyFonts {
@@ -995,6 +1013,9 @@ static UIFont *IKLyricFont(CGFloat size, UIFontWeight weight, NSInteger style) {
     BOOL two = self.lyricLines >= 2;
     self.row1.font = IKLyricFont(first, hang ? UIFontWeightMedium : UIFontWeightBold, two ? 0 : style);
     self.row2.font = IKLyricFont(second, hang ? UIFontWeightMedium : UIFontWeightRegular, two ? style : 0);
+    CGFloat stroke = style == 2 ? -4.0 : style == 3 ? 3.0 : 0;
+    self.row1.lyricStroke = two ? 0 : stroke;
+    self.row2.lyricStroke = two ? stroke : 0;
     self.contextFont = IKLyricFont(two ? second : first, UIFontWeightRegular, style);
     [self setNeedsLayout];
 }
@@ -1576,7 +1597,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     [self setLyric:lyric title:title words:nil lineDuration:lineDuration elapsed:elapsed playing:playing];
 }
 
-- (UIView *)snapshotExpandedLyrics {
+- (UIImageView *)snapshotExpandedLyrics {
     UILabel *first = self.contextLabels.firstObject;
     BOOL hasNeighbors = (first && !first.hidden) || self.lyricsBefore.count || self.lyricsAfter.count;
     if (!hasNeighbors || _lyricViewport.hidden || CGRectIsEmpty(_lyricViewport.bounds) ||
@@ -1590,6 +1611,35 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     return [[UIImageView alloc] initWithImage:image];
 }
 
+// Offsets identify repeated phrases within a known one-cue step. Record only
+// neighbors which keep both their text and their non-current role.
+- (NSDictionary<NSNumber *, NSValue *> *)neighborFramesAfterStep:(NSInteger)step {
+    CALayer *shownBand = nil;
+    if (_outgoingLyrics) {
+        shownBand = _lyricViewport.layer.presentationLayer;
+        if (!shownBand || [_lyricContent.layer animationForKey:@"ik.lyricFade"]) return nil;
+    }
+    NSMutableDictionary *frames = [NSMutableDictionary dictionary];
+    for (UILabel *label in self.contextLabels) {
+        NSInteger offset = label.tag - step;
+        if (label.hidden || !offset) continue;
+        NSArray *lines = offset < 0 ? self.lyricsBefore : self.lyricsAfter;
+        NSUInteger index = (NSUInteger)labs(offset) - 1;
+        if (index >= lines.count || ![label.text isEqual:lines[index]]) continue;
+        CGRect frame = label.frame;
+        if (shownBand) {
+            // During a fast reversal only a fully visible live label can be
+            // separated from the composite. Keep other pixels in the snapshot.
+            CALayer *shown = label.layer.presentationLayer;
+            if (!shown || shown.opacity < 0.999 || [label.layer animationForKey:@"ik.lyricFade"]) continue;
+            frame = CGRectOffset([shown convertRect:shown.bounds toLayer:shownBand],
+                                 _lyricViewport.frame.origin.x, _lyricViewport.frame.origin.y);
+        }
+        frames[@(offset)] = [NSValue valueWithCGRect:frame];
+    }
+    return frames;
+}
+
 - (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
     BOOL two = self.lyricLines >= 2;
@@ -1598,9 +1648,10 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     _lyricContextChanged = NO;
     IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone :
         (self.lyricEffect == 2 || [self reduceGlassMotion] ? IKLineChangeFade : IKLineChangePush);
-    UIView *outgoing = newCue && change != IKLineChangeNone && self.textKind == IKTextKindLyric ? [self snapshotExpandedLyrics] : nil;
+    UIImageView *outgoing = newCue && change != IKLineChangeNone && self.textKind == IKTextKindLyric ? [self snapshotExpandedLyrics] : nil;
     CGRect oldViewport = _lyricViewport.frame;
     CGFloat fromY = NAN;
+    NSDictionary<NSNumber *, NSValue *> *neighborFrames = nil;
     if (outgoing) {
         if (change == IKLineChangePush) {
             NSInteger neighbor = [self.lyricsBefore.firstObject isEqual:lyricRow.text] ? 1 :
@@ -1612,6 +1663,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
                     fromY = [label.text isEqual:lyric] ? CGRectGetMidY(label.frame) : NAN;
                     break;
                 }
+                if (isfinite(fromY)) neighborFrames = [self neighborFramesAfterStep:neighbor];
             }
         }
         [self cancelLyricTransition];
@@ -1634,14 +1686,34 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         if (!_lyricViewport.hidden) {
             outgoing.frame = CGRectOffset(oldViewport, -_lyricViewport.frame.origin.x, -_lyricViewport.frame.origin.y);
             CGFloat distance = isfinite(fromY) ? fromY - CGRectGetMidY(lyricRow.frame) : 0;
-            [self transitionLyricContentFrom:outgoing distance:distance];
+            [self transitionLyricContentFrom:outgoing distance:distance neighbors:neighborFrames];
         }
     }
 }
 
-// Both layers are clipped by the same viewport. Only this incoming layer owns
-// a live fill mask; the outgoing image keeps its last visible word progress.
-- (void)transitionLyricContentFrom:(UIView *)outgoing distance:(CGFloat)distance {
+static void IKAnimateLyricLayer(CALayer *layer, BOOL incoming, BOOL fades, CGFloat distance, NSTimeInterval duration) {
+    if (!fades && fabs(distance) <= 0.1) return;
+    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    if (fades) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = incoming ? @0 : @1;
+        fade.toValue = incoming ? @1 : @0;
+        fade.duration = duration;
+        fade.timingFunction = ease;
+        IKAddTransition(layer, fade, @"ik.lyricFade");
+    }
+    if (fabs(distance) > 0.1) {
+        CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        move.fromValue = @(incoming ? distance : 0);
+        move.toValue = @(incoming ? 0 : -distance);
+        move.duration = duration;
+        move.timingFunction = ease;
+        IKAddTransition(layer, move, @"ik.lyricMove");
+    }
+}
+
+- (void)transitionLyricContentFrom:(UIImageView *)outgoing distance:(CGFloat)distance
+                         neighbors:(NSDictionary<NSNumber *, NSValue *> *)oldFrames {
     _outgoingLyrics = outgoing;
     outgoing.alpha = 0;
     [_lyricViewport addSubview:outgoing];
@@ -1651,21 +1723,34 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         if (self->_outgoingLyrics == outgoing) self->_outgoingLyrics = nil;
     }];
     NSTimeInterval duration = fabs(distance) > 0.1 ? 0.30 : 0.20;
-    for (UIView *view in @[_lyricContent, outgoing]) {
-        BOOL incoming = view == _lyricContent;
-        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fade.fromValue = incoming ? @0 : @1;
-        fade.toValue = incoming ? @1 : @0;
-        fade.duration = duration;
-        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        IKAddTransition(view.layer, fade, @"ik.lyricFade");
-        if (fabs(distance) > 0.1) {
-            CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-            move.fromValue = @(incoming ? distance : 0);
-            move.toValue = @(incoming ? 0 : -distance);
-            move.duration = duration;
-            move.timingFunction = fade.timingFunction;
-            IKAddTransition(view.layer, move, @"ik.lyricMove");
+    IKAnimateLyricLayer(outgoing.layer, NO, YES, distance, duration);
+    IKAnimateLyricLayer(_lyricContent.layer, YES, !oldFrames.count, distance, duration);
+    if (oldFrames.count) {
+        // Shared rows are drawn only by their live label. Cut their previous
+        // pixels out of the snapshot so translucent text keeps its original ink.
+        UIBezierPath *sharedRows = [UIBezierPath bezierPath];
+        CGFloat oldTop = CGRectGetMinY(_lyricViewport.frame) + CGRectGetMinY(outgoing.frame);
+        for (UIView *view in _lyricContent.subviews) {
+            if (view.hidden) continue;
+            NSValue *prior = oldFrames[@(view.tag)];
+            if (!prior) {
+                IKAnimateLyricLayer(view.layer, YES, YES, 0, duration);
+                continue;
+            }
+            CGRect old = prior.CGRectValue;
+            CGRect strip = CGRectMake(0, CGRectGetMinY(old) - oldTop, outgoing.bounds.size.width, old.size.height);
+            strip = CGRectIntersection(strip, outgoing.bounds);
+            if (!CGRectIsEmpty(strip)) [sharedRows appendPath:[UIBezierPath bezierPathWithRect:strip]];
+            CGFloat delta = CGRectGetMidY(old) - CGRectGetMidY(view.frame);
+            IKAnimateLyricLayer(view.layer, YES, NO, delta - distance, duration);
+        }
+        if (!sharedRows.empty) {
+            UIImage *previous = outgoing.image;
+            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:previous.size format:previous.imageRendererFormat];
+            outgoing.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                [previous drawAtPoint:CGPointZero];
+                [sharedRows fillWithBlendMode:kCGBlendModeClear alpha:1];
+            }];
         }
     }
     [CATransaction commit];
@@ -1674,6 +1759,10 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
 - (void)cancelLyricTransition {
     [_lyricContent.layer removeAnimationForKey:@"ik.lyricFade"];
     [_lyricContent.layer removeAnimationForKey:@"ik.lyricMove"];
+    for (UIView *view in _lyricContent.subviews) {
+        [view.layer removeAnimationForKey:@"ik.lyricFade"];
+        [view.layer removeAnimationForKey:@"ik.lyricMove"];
+    }
     [_outgoingLyrics removeFromSuperview];
     _outgoingLyrics = nil;
 }
@@ -1940,7 +2029,14 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     IKLineView *rows[] = {self.row1, self.row2};
     for (NSInteger i = 0; i < 2; i++) {
         IKLineView *row = rows[i];
-        if (!row.hidden && _startRowAlpha[i] > 0) row.frame = IKBlendRect(_startRows[i], row.frame, progress);
+        if (!row.hidden && _startRowAlpha[i] > 0) {
+            CGRect blend = IKBlendRect(_startRows[i], row.frame, progress);
+            if (row.superview == _lyricContent) {
+                CGRect band = _lyricViewport.frame;
+                blend.origin.y = MAX(CGRectGetMinY(band), MIN(blend.origin.y, CGRectGetMaxY(band) - blend.size.height));
+            }
+            row.frame = blend;
+        }
         row.alpha = progress;
     }
     for (UILabel *label in self.contextLabels) label.alpha = progress;
@@ -2308,7 +2404,7 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     after = MIN((NSInteger)self.lyricsAfter.count, slots - before);
     NSInteger count = before + after;
     for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
-    if (!slots) {
+    if (!count) {
         if (!_lyricViewport.hidden) {
             [self cancelLyricTransition];
             for (IKLineView *line in @[self.row1, self.row2])
@@ -2322,16 +2418,14 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     CGFloat offset = self.lyricAlignment == 3 ? self.lyricOffsetY : 0;
     CGFloat y = top + MAX(0, MIN(bottom - top - height, (bottom - top - height) / 2 + offset));
     CGRect row = current.frame;
-    if (two && count) {
+    if (two) {
         CGRect title = self.row1.frame;
         title.origin.y = y;
         self.row1.frame = title;
         y += heading;
     }
-    if (count) {
-        row.origin.y = y + before * pitch;
-        current.frame = row;
-    }
+    row.origin.y = y + before * pitch;
+    current.frame = row;
     // Children keep their capsule-local layout coordinates. Only the visible
     // lyric band moves during a cue change; nothing can cross into the heading or cutout.
     CGFloat clipTop = two ? MAX(top, CGRectGetMaxY(self.row1.frame)) : top;
@@ -2356,7 +2450,8 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         label.tag = i < before ? i - before : i - before + 1;
         label.font = self.contextFont;
         label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:0.68];
-        label.text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
+        NSString *text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
+        IKSetLyricLabelText(label, text, current.lyricStroke);
         CGFloat width = MIN(row.size.width, ceil(label.intrinsicContentSize.width));
         CGFloat x = IKTextOrigin(row.size.width, width, current.alignment, current.anchor);
         label.frame = CGRectMake(row.origin.x + x, y + i * pitch + (i >= before ? active : 0), width, pitch);

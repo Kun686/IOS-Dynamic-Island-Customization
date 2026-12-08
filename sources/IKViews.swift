@@ -1017,7 +1017,7 @@ struct LyricView: View {
         Section {
             IKSettingsChoice("动效", selection: $store.s.lyricEffect, [("逐字填色", 1), ("淡入", 2), ("无", 0)])
             IKSettingsChoice("歌词字体", selection: $store.s.lyricFontStyle,
-                             [("系统", 0), ("细体", 1), ("粗黑", 2), ("衬线", 3)], menu: true)
+                             [("系统", 0), ("细体", 1), ("粗黑", 2), ("描边", 3)], menu: true)
             SliderRow(title: "字号", value: $store.s.lyricFontSize, range: 13...18, step: 1)
             SliderRow(title: "时间微调", value: $store.s.lyricShift, range: -2...2, step: 0.1, format: "%+.1f", unit: " 秒")
         } header: {
@@ -1647,10 +1647,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "放大胶囊后，在播行与前后歌词一起移动换句。",
-        "歌词支持独立的未唱底色，并可选系统、细体、粗黑或衬线字体。",
+        "原「衬线」改为离线「描边」。粗黑会加厚实际笔画，单行中文歌词也能看出区别。",
+        "放大胶囊连续换句时，保留在画面里的前后句平移并保持原亮度。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.61", "多行歌词一起换句，支持独立未唱底色与歌词字体"),
         ("0.7.60", "无词时显示曲目信息，QQ 重新关联同一文档时复用逐字时间"),
         ("0.7.59", "区分 QQ 插件连接与歌词就绪状态，为当前句估算填色进度"),
         ("0.7.58", "核对 QQ 歌曲绑定后读取独立逐字文件"),
