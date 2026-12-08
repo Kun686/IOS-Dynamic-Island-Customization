@@ -59,6 +59,16 @@ struct AppearanceSettingsTest {
         check(positions.lyricOffsetX == 0 && positions.lyricOffsetY == 0 && positions.coverExtraWidth == 3 &&
               positions.coverExtraHeight == 3 && positions.coverOffsetY == 0 && positions.capsuleLayouts["hang"] == nil &&
               positions.capsuleLayouts["compact"]?.x == -4, "reset only the requested position")
+        // Returning the slider to its starting position leaves an explicit zero entry in older plists.
+        let hangX = resetStore.adjustment(for: .hang, field: \.x)
+        hangX.wrappedValue = 14
+        hangX.wrappedValue = 0
+        let zeroStore = Store(preferencesPath: resetURL.path)
+        check(zeroStore.s.capsuleLayouts["hang"] == CapsuleAdjustment(), "fixture reopens with an explicit zero layout")
+        let beforeZero = try FileManager.default.attributesOfItem(atPath: resetURL.path)[.systemFileNumber] as? NSNumber
+        check(zeroStore.restore(.capsule(.hang)) == .alreadyDefault, "zero layout reports already at defaults")
+        let afterZero = try FileManager.default.attributesOfItem(atPath: resetURL.path)[.systemFileNumber] as? NSNumber
+        check(beforeZero != nil && beforeZero == afterZero, "zero layout reset does not rewrite the plist")
         print("Reset feedback: default, durable restore, failed save, retry and scoped position resets passed")
         try (["fixtureKey": "preserved", "glassThickness": 7] as NSDictionary).write(to: url)
         let store = Store(preferencesPath: url.path)

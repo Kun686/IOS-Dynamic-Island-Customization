@@ -272,7 +272,7 @@ enum CapsuleStyle: String, CaseIterable {
     }
 }
 
-struct CapsuleAdjustment {
+struct CapsuleAdjustment: Equatable {
     var x: Double, y: Double, left: Double, right: Double, top: Double, bottom: Double
 
     init(_ values: [String: Any] = [:]) {
@@ -527,7 +527,9 @@ enum SettingsReset {
             settings.lyricOffsetX = defaults.lyricOffsetX
             settings.lyricOffsetY = defaults.lyricOffsetY
         case .capsule(let style):
-            return settings.capsuleLayouts.removeValue(forKey: style.rawValue) != nil
+            guard let adjustment = settings.capsuleLayouts[style.rawValue],
+                  adjustment != CapsuleAdjustment() else { return false }
+            settings.capsuleLayouts.removeValue(forKey: style.rawValue)
         }
         return true
     }

@@ -32,31 +32,12 @@ struct IKSettingsLifecycle: ViewModifier {
     @EnvironmentObject private var store: Store
     @StateObject private var hud = HUDRunStatus(read: { IKReadHUDRunState() }, setEnabled: { SetHUDEnabled($0) })
     @State private var scenePhase = ScenePhase.inactive
-    @State private var glassNotice: GlassRecoveryNotice?
     @StateObject private var notificationPreview = NotificationPreviewSession()
 
     func body(content: Content) -> some View {
         content.environmentObject(hud)
             .environmentObject(notificationPreview)
             .environment(\.scenePhase, scenePhase)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let notice = glassNotice, let code = notice.code {
-                    HStack {
-                        Text("正在使用系统控件（\(code)）").font(.footnote)
-                        Spacer()
-                        Button("重试玻璃", action: notice.retry)
-                        Button { glassNotice = nil } label: { Image(systemName: "xmark") }
-                            .accessibilityLabel("关闭提示")
-                    }
-                    .padding(.horizontal).padding(.vertical, 8).background(.bar)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: GlassRecoveryNotice.changed)) { event in
-                guard let notice = event.object as? GlassRecoveryNotice else { return }
-                if notice.code != nil || glassNotice?.page == notice.page {
-                    glassNotice = notice.code == nil ? nil : notice
-                }
-            }
             .onAppear {
                 switch UIApplication.shared.applicationState {
                 case .active: scenePhase = .active
@@ -1659,10 +1640,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "外观预览和歌词设置使用系统分段选择器，切换样式时文字和控件留在各自的设置行。",
-        "恢复默认设置后，按钮旁会显示结果。保存失败时可原地重试。",
+        "流光预设和行尾按钮随设置行一起移动。点色块或名称都能选择预设。",
+        "复位增加轻触反馈。位置已经归零时会提示当前已是默认值。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.55", "播放样式改用系统分段，恢复默认后显示保存结果"),
         ("0.7.54", "功能开关增加轨道高光，通知位置编辑页记录主线程停顿"),
         ("0.7.53", "通知应用刷新保留行位置，批量停用前确认数量"),
         ("0.7.52", "通知位置在页内调整，可开启顶部预览。功能开关增加玻璃边缘"),

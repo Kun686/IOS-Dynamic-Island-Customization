@@ -91,8 +91,6 @@ extension View {
     }
 }
 
-// 流光预设：一排小色块，选中的有勾。色块画的是这一套预设的整条渐变，
-// 上面盖一层 clear 玻璃——参考仓库说 clear 玻璃要有东西可折射，这里折射的就是这条渐变
 @available(iOS 16.0, *)
 struct IKGlowPresetPicker: View {
     @Binding var selection: Int
@@ -102,8 +100,8 @@ struct IKGlowPresetPicker: View {
         let columns = [GridItem(.adaptive(minimum: 100), spacing: 10)]
         LazyVGrid(columns: columns, spacing: 10) {
             ForEach(IKGlowPreset.all) { preset in
-                IKGlassSwatch(title: preset.name,
-                              colors: preset.colors(accent: accent).map { $0.hexString },
+                IKPresetSwatch(title: preset.name,
+                              colors: preset.colors(accent: accent),
                               selected: selection == preset.id) { selection = preset.id }
             }
         }

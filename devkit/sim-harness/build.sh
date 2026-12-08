@@ -19,11 +19,12 @@ GLASS_SWIFT=""
 WINDOW_PROOF=""
 if [ -f "$SRC/sources/IKGlassControls.swift" ]; then
   GLASS_SWIFT="$SRC/sources/IKGlassControls.swift"
-  if [ -f "$SRC/devkit/sim-harness/GlassWindowProof.swift" ]; then
+  # Older sources can still run the archived WebKit scenarios.
+  if [ -f "$SRC/devkit/sim-harness/GlassWindowProof.swift" ] && grep -q 'class GlassMarker:' "$GLASS_SWIFT"; then
     EXTRA_S="$EXTRA_S -DIK_GLASS_WINDOW"
     WINDOW_PROOF="$SRC/devkit/sim-harness/GlassWindowProof.swift"
+    cp -R "$SRC/Resources/GlassSettings" "$OUT/IKHarness.app/"
   fi
-  cp -R "$SRC/Resources/GlassSettings" "$OUT/IKHarness.app/"
 fi
 xcrun -sdk iphonesimulator swiftc -target $TARGET -module-cache-path "$OUT/modules" -parse-as-library -Onone $EXTRA_S -module-name IKHarness \
   -import-objc-header "$HERE/harness-bridge.h" -I "$SRC/sources" -I "$SRC/headers" -I "$SRC/supports" -I "$HERE" \

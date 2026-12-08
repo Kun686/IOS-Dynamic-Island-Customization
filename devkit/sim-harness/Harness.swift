@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 // 仅用于模拟器里的验证，不进入产品
 @main
@@ -82,13 +83,12 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(env["IK_LIGHT"] == "1" ? .light : .dark))
             w.makeKeyAndVisible()
-#if IK_GLASS_WINDOW
             if checkingStyles {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     self.verifyLyricStyles(in: w, store: store, prefs: prefs)
                 }
             }
-#endif
+#if IK_GLASS_WINDOW
             // IK_TAP=<行标题>：界面出来后找到这一行，按它，再看导航栈有没有多一层。
             // 玻璃已经接管这一行时，原生按钮按下去本来就不该有反应（输入归网页），
             // 所以这里走读屏的激活入口——它和网页按下去调用的是同一个闭包
@@ -122,7 +122,6 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             // 先用网页自己的 elementFromPoint 按坐标找到按钮（走一遍坐标命中），
             // 按下去停一会儿（这段时间外面截图，能看到按住时涨出来的样子），再抬起来并点击。
             // 事件经官方组件 → 消息桥 → GlassCanvas.receive → marker.activated，不是读屏那条近路（审查 #647 建议 1）
-#if IK_GLASS_WINDOW
             if let wanted = env["IK_WEBTAP"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
                     func find(_ v: UIView) -> GlassMarker? {
@@ -212,16 +211,14 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
-#if IK_GLASS_WINDOW && !IK_OLD
+#if !IK_OLD
     private func verifyLyricStyles(in window: UIWindow, store: Store, prefs: String) {
         let titles = ["歌词态", "悬挂歌词", "紧凑态"]
         let values = [0, 2, 1]
         func picker() -> UISegmentedControl {
             var matches: [UISegmentedControl] = []
             func visit(_ view: UIView) {
-                if let marker = view as? GlassMarker {
-                    precondition(marker.item["type"] as? String != "tabs", "segmented overlay still attached")
-                }
+                precondition(!(view is WKWebView), "web view attached to the lyric page")
                 if let control = view as? UISegmentedControl,
                    (0..<control.numberOfSegments).map({ control.titleForSegment(at: $0) }) == titles {
                     matches.append(control)
