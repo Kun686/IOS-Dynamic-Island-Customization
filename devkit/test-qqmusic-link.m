@@ -43,6 +43,18 @@ int main(int argc, const char **argv) { @autoreleasepool {
     file[@"lyrics"] = NSNull.null; file[@"timing"] = NSNull.null;
     check(!IKQQMusicTimelineWithCharacters(fixture, encode()), @"pending file is retried, not accepted as complete");
 
+    file = [[NSJSONSerialization JSONObjectWithData:characters options:NSJSONReadingMutableContainers error:nil] mutableCopy];
+    NSMutableArray *backward = [NSMutableArray array];
+    NSString *second = file[@"lyrics"][1];
+    [second enumerateSubstringsInRange:NSMakeRange(0,second.length) options:NSStringEnumerationByComposedCharacterSequences
+        usingBlock:^(NSString *piece, NSRange range, NSRange enclosing, BOOL *stop) {
+            NSUInteger ms = range.location == 0 ? 7000 : 6000 + range.location * 10;
+            [backward addObject:@[piece, @(ms), @(ms + 10)]];
+        }];
+    file[@"timing"][1] = @{@"characters":backward};
+    NSDictionary *partial = IKQQMusicTimelineWithCharacters(fixture, encode());
+    check([partial[@"lines"][0][@"words"] count] == 3 && !partial[@"lines"][1][@"words"],
+          @"backwards timings fall back on just that line");
     NSMutableDictionary *packet = [fixture mutableCopy];
     NSMutableDictionary *document = [fixture[@"lyrics"][0][@"document"] mutableCopy];
     NSMutableArray *lines = [document[@"lines"] mutableCopy];

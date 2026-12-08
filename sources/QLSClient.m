@@ -83,7 +83,7 @@
         if (_httpStatus==401 || _httpStatus==404) message=@"请将 QQ 音乐内的歌词插件更新到 0.6.7 或更高版本";
         if (_httpStatus==503) message=@"QQ 音乐暂时无法提供当前歌曲文件";
         _task=nil;_body=nil;_failure=nil;_lyricsCompletion=nil;_fetchingLyrics=NO;_nextPoll=0;
-        finish(data,data ? nil : QLSError(message));
+        finish(data,data ? nil : [NSError errorWithDomain:@"QQLyricSync" code:_httpStatus userInfo:@{NSLocalizedDescriptionKey:message}]);
         return;
     }
     NSError *validation=nil;

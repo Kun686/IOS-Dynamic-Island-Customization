@@ -10,6 +10,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 
 @interface IKMusicCenter ()
 @property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSDictionary *reportedLyricCue;
 @property (nonatomic, copy) NSString *artist;
 @property (nonatomic, copy) NSString *album;
 @property (nonatomic, strong) UIImage *artwork;
@@ -38,6 +39,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (NSDictionary *)recording { return self.tracker.recording; }
 - (NSString *)reportedLyric { return self.tracker.carLyric; }
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before { return @[]; }
+- (double)playbackSpeed { return self.isPlaying ? 1 : 0; }
 - (NSString *)recentReportedLyric { return self.reportedLyric; }
 - (BOOL)hasTrack { return self.title.length > 0; }
 - (double)currentElapsed { return self.isPlaying ? CFAbsoluteTimeGetCurrent() - self.startedAt + 60 : 60; }

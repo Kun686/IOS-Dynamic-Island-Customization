@@ -240,7 +240,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @property (nonatomic) BOOL applied;                 // 当前参数已经变成动画了
 @property (nonatomic) CGFloat appliedWidth;
 @property (nonatomic) BOOL followsStyleMorph;
-@property (nonatomic, weak) UILabel *ghost;         // 换句时正在滑出去的旧的一句
+@property (nonatomic, weak) UIView *ghost;         // 换句时正在滑出去的旧的一句
 @property (nonatomic) BOOL marqueeRunning;          // 正在跑“没有时间信息”的来回滚动
 @property (nonatomic, copy) NSArray<NSDictionary *> *words;
 // 填色前沿随时间走的折线：fillTimes（秒，相对行开始）→ fillValues（已填的宽度占文字宽度的比例）。按 curve* 记的参数算出来的
@@ -347,11 +347,16 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     CGFloat travel = MAX(5, MIN(self.bounds.size.height * 0.5, 11));
     [self.ghost removeFromSuperview];
     if (animate && self.text.length) {
-        UILabel *ghost = [UILabel new];
-        ghost.font = self.font;
-        ghost.text = self.text;
-        ghost.lineBreakMode = self.baseLabel.lineBreakMode;
-        ghost.textColor = self.highlightColor ?: self.textColor;
+        // Preserve the departing line's visible fill, including a partially sung word.
+        UIView *ghost = self.fill ? [self.track snapshotViewAfterScreenUpdates:NO] : nil;
+        if (!ghost) {
+            UILabel *label = [UILabel new];
+            label.font = self.font;
+            label.text = self.text;
+            label.lineBreakMode = self.baseLabel.lineBreakMode;
+            label.textColor = self.fill ? self.textColor : (self.highlightColor ?: self.textColor);
+            ghost = label;
+        }
         CALayer *shown = self.track.layer.presentationLayer ?: self.track.layer;
         CGFloat dx = [[shown valueForKeyPath:@"transform.translation.x"] doubleValue];
         CGSize size = self.track.bounds.size;
@@ -528,8 +533,12 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     [self.fillMask removeAnimationForKey:@"ik.fill"];
 
     BOOL highlight = (self.highlightColor != nil);
-    self.topLabel.hidden = !highlight;
-    if (W <= 0 || H <= 0) { self.applied = NO; return; }
+    if (W <= 0 || H <= 0) {
+        self.topLabel.hidden = YES;
+        self.applied = NO;
+        return;
+    }
+    self.topLabel.hidden = !highlight || (self.fill && self.duration <= 0);
     self.applied = YES;
     self.appliedWidth = W;
 

@@ -838,6 +838,7 @@ struct LyricView: View {
     @State private var selectingSamples = false
     @State private var sampleReport: String?
     @State private var pluginStatus: [String] = []
+    @State private var refreshingSource = false
 
     // 生成诊断文本 → 写到数据目录 → 复制到剪贴板 → 弹出分享面板。
     // 写文件失败时照样复制和分享，状态行写明没保存成的原因
@@ -891,18 +892,19 @@ struct LyricView: View {
         }
     }
 
-    // 只刷新“当前歌曲的数据来源”一行，不动状态行。进入本页、从播放器切回来、改了联网匹配开关时调用。
-    // 正在选文件或正在执行操作时不刷新，免得中途把要绑定的那首歌换掉
-    private func refreshSource() {
-        Task {
-            // 读播放器容器里插件写的状态文件，放到后台线程
-            pluginStatus = await Task.detached { IKMusicCenter.playerPluginStatus() }.value
+    @MainActor
+    private func refreshSource() async {
+        guard !refreshingSource, !choosingLyrics, !queryingTrack else { return }
+        refreshingSource = true
+        defer { refreshingSource = false }
+        let status = await Task.detached { IKMusicCenter.playerPluginStatus() }.value
+        guard !Task.isCancelled, !choosingLyrics, !queryingTrack else { return }
+        pluginStatus = status ?? []
+        let track: [AnyHashable: Any]? = await withCheckedContinuation { continuation in
+            IKMusicCenter.importTarget { continuation.resume(returning: $0) }
         }
-        guard !choosingLyrics, !queryingTrack else { return }
-        IKMusicCenter.importTarget { track in
-            guard !choosingLyrics, !queryingTrack else { return }
-            target = track ?? [:]
-        }
+        guard !Task.isCancelled, !choosingLyrics, !queryingTrack else { return }
+        target = track ?? [:]
     }
 
     private var sourceMode: String? { target["mode"] as? String }
@@ -942,9 +944,13 @@ struct LyricView: View {
         }
         .navigationTitle("歌词")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { refreshSource() }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active { refreshSource() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await refreshSource()
+                do { try await Task.sleep(nanoseconds: 3_000_000_000) }
+                catch { return }
+            }
         }
         .fileImporter(isPresented: $choosingLyrics, allowedContentTypes: selectingSamples ? [.folder] : [.data]) { result in
             do {
@@ -1054,7 +1060,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("QQ 音乐请加载随本版提供的 QMLyricProbe 0.6.7 联动插件，在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页后，灵动岛会自动接收原文、字词时间与播放进度。连接成功时，上方显示“QQ 音乐本机逐字时间轴”。\n同一套源区间可能覆盖多个字，缺少字词时间的片段不会补造独立字时间。暂停时填色停止，拖动后从新位置继续。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
+            Text("QQ 音乐请加载随本版提供的 QMLyricProbe 0.6.7 联动插件，在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页后，灵动岛会自动接收原文、字词时间与播放进度。插件连接后，上方会显示当前关联状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
         }
     }
 
@@ -1108,10 +1114,8 @@ struct LyricView: View {
     private var networkSection: some View {
         Section {
             IKSettingsToggle("缺少本机歌词时联网补全", isOn: $store.s.netLyrics)
-                .onChange(of: store.s.netLyrics) { on in
-                    // 悬浮窗收到开关后马上处理当前这首；联网结果一般几秒内回来，再刷新一次数据来源
-                    refreshSource()
-                    if on { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { refreshSource() } }
+                .onChange(of: store.s.netLyrics) { _ in
+                    Task { await refreshSource() }
                 }
         } header: {
             Text("歌词联动来源")
@@ -1640,11 +1644,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修复 QQ 音乐联动接通后，歌词逐字填色不动的问题。",
-        "没有字词时间的行使用整句填色，短暂断连时保留有效进度。",
-        "句尾标点随最后一个有时间的字填满。",
+        "QQ 音乐等待歌词关联时也会显示插件的连接状态。",
+        "换句时保留歌词行。只有当前句时，填色从该句首次出现的位置开始。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.58", "核对 QQ 歌曲绑定后读取独立逐字文件"),
         ("0.7.57", "接入 QQ 音乐本机接口；逐字文件读取问题在 0.7.58 修复"),
         ("0.7.56", "流光预设与行尾按钮使用原生设置行，复位增加触感"),
         ("0.7.55", "播放样式改用系统分段，恢复默认后显示保存结果"),

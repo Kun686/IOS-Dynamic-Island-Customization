@@ -12,6 +12,7 @@ static NSString *fixtureDirectory;
 #import "../sources/IKPrefs.m"
 
 @interface IKController (TapFixture)
+- (void)refreshLyricText;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
@@ -157,6 +158,36 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller refresh];
     IKIslandView *island = [controller valueForKey:@"island"];
     check(island.state == IKStateLyric, "start playback in lyrics view");
+    // Drive the production controller and read the actual highlighter at a fixed playhead.
+    [IKMusicCenter.shared setValue:@NO forKey:@"isPlaying"]; // harness clock is 60 when paused
+    // The first appearance is animated; measure at the normal expanded geometry.
+    [island cancelGlassMorph];
+    island.frame = CGRectMake(35, 8, 360, 96);
+    [island endFollowingShell];
+    [island layoutIfNeeded];
+    island.lyricColor = UIColor.systemGreenColor;
+    island.lyricEffect = 1;
+    for (NSNumber *lines in @[@1, @2]) {
+        island.lyricLines = lines.integerValue;
+        id row = [island valueForKey:lines.integerValue == 1 ? @"row1" : @"row2"];
+        [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+        [controller refreshLyricText];
+        check(![[row valueForKey:@"text"] length], "a gap reserves the lyric row without displaying the song title");
+        [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@60, @"duration":@4} forKey:@"reportedLyricCue"];
+        [controller refreshLyricText];
+        [island layoutIfNeeded];
+        [row layoutIfNeeded];
+        CALayer *mask = [row valueForKey:@"fillMask"];
+        if (!mask || mask.transform.m11 >= 0.02) NSLog(@"fill at onset: rows=%@ frame=%@ duration=%@ width=%@ scale=%.3f",
+            lines, NSStringFromCGRect([row frame]), [row valueForKey:@"duration"], [row valueForKey:@"textWidth"], mask.transform.m11);
+        check([[row valueForKey:@"text"] isEqual:@"下一句"] && mask && mask.transform.m11 < 0.02,
+              "new current-only lyric starts unfilled through the controller");
+        [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@58, @"duration":@4} forKey:@"reportedLyricCue"];
+        [controller refreshLyricText];
+        check(fabs(mask.transform.m11 - 0.5) < 0.02, "halfway through an estimated line the mask covers half its width");
+    }
+    [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+    [IKMusicCenter.shared setValue:@YES forKey:@"isPlaying"];
     island.frame = CGRectMake(60, 45, 240, 54);
     island.alpha = 1;
     [island layoutIfNeeded];

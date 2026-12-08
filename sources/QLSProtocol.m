@@ -208,13 +208,13 @@ NSString *QLSTime(double milliseconds) {
     return [NSString stringWithFormat:@"%02lld:%02lld.%03lld",ms/60000,(ms/1000)%60,ms%1000];
 }
 NSString *QLSStateMessage(NSString *state) {
-    return @{@"connecting":@"正在自动连接 QQ 音乐",@"client_stopped":@"接收已暂停",
+    return @{@"reconnecting":@"刚收到插件响应 · 正在重连", @"active":@"已连接 · 正在同步歌词", @"gap":@"已连接 · 句间空档", @"connecting":@"正在连接 QQ 音乐",@"client_stopped":@"接收已暂停",
         @"connection_error":@"未连接 · 请确认 QQ 音乐和外部联动已开启",@"authorization_error":@"接口验证失败",
-        @"plugin_upgrade_required":@"请更新 QQ 音乐采集插件到 0.6.3 或更高版本",
+        @"plugin_upgrade_required":@"请更新 QQ 音乐采集插件到 0.6.7 或更高版本",
         @"waiting_for_song_identity":@"已连接 · 等待新歌歌词关联",
         @"waiting_for_lyrics_or_clock":@"已连接 · 等待新歌词或播放回调",
         @"waiting_for_document":@"已连接 · 等待歌词解析完成",
-        @"stale":@"时钟已过期 · 等待 QQ 音乐新回调",@"preview":@"拖动预览中 · 等待播放位置确认",
+        @"stale":@"已连接 · 等待新的播放进度",@"preview":@"已连接 · 拖动后等待播放位置确认",
         @"recording_paused":@"QQ 音乐插件已暂停采集",@"invalid_response":@"响应校验失败 · 已清空歌词",
         @"background":@"测试 App 已退到后台",@"external_disabled":@"QQ 音乐外部联动已关闭"}[state] ?: @"等待歌曲身份、歌词或播放时钟";
 }

@@ -339,32 +339,25 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)refreshLyricText {
     IKMusicCenter *m = [IKMusicCenter shared];
     NSString *song = IKLyricString(m.recording[@"title"],512) ?: m.title;
-    NSString *artist = IKLyricString(m.recording[@"artist"],512) ?: m.artist;
     [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]];
-    if (m.lyricsBridgeActive) song = m.bridgeTitle ?: song;
-    if (m.lyricsBridgeActive && m.bridgeLyric.length) {
-        double speed = m.playbackSpeed > 0 ? m.playbackSpeed : 1;
-        NSMutableArray *words = m.bridgeLyricWords ? [NSMutableArray array] : nil;
-        for (NSDictionary *w in m.bridgeLyricWords) {
-            if (!words) words = [NSMutableArray array];
-            [words addObject:@{@"start":@([w[@"start"] doubleValue] / speed), @"end":@([w[@"end"] doubleValue] / speed),
-                               @"location":w[@"location"], @"length":w[@"length"]}];
-        }
-        [self.island setLyric:m.bridgeLyric
-                         title:(m.bridgeTitle ?: song)
-                         words:words
-                  lineDuration:m.bridgeLyricDuration / speed
-                       elapsed:m.bridgeLyricElapsed / speed
-                       playing:(m.isPlaying && m.playbackSpeed > 0)];
+    BOOL timed = m.lyricsBridgeActive && m.bridgeLyric.length;
+    NSDictionary *cue = timed ? nil : m.reportedLyricCue;
+    if (!timed && !cue && [m.recording[@"live"] boolValue]) {
+        [self.island setTitle:song subtitle:m.artist playing:m.isPlaying];
         return;
     }
-    NSString *lyric = m.lyricsBridgeActive ? m.recentReportedLyric : m.reportedLyric;
-    if (!lyric.length) {
-        [self.island setTitle:song subtitle:artist playing:m.isPlaying];
-        return;
+    double rate = m.playbackSpeed;
+    double speed = rate > 0 ? rate : 1;
+    double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];
+    double elapsed = timed ? m.bridgeLyricElapsed : (cue ? MAX(0, m.currentElapsed - [cue[@"start"] doubleValue]) : 0);
+    NSArray *sourceWords = timed ? m.bridgeLyricWords : nil;
+    NSMutableArray *words = sourceWords.count ? [NSMutableArray arrayWithCapacity:sourceWords.count] : nil;
+    for (NSDictionary *w in sourceWords) {
+        [words addObject:@{@"start":@([w[@"start"] doubleValue] / speed), @"end":@([w[@"end"] doubleValue] / speed),
+                           @"location":w[@"location"], @"length":w[@"length"]}];
     }
-    // A reported current line has no duration or word boundaries.
-    [self.island setLyric:lyric title:(song ?: @"") lineDuration:0 elapsed:0 playing:m.isPlaying];
+    [self.island setLyric:(timed ? m.bridgeLyric : cue[@"text"]) ?: @"" title:m.bridgeTitle ?: song
+                    words:words lineDuration:duration / speed elapsed:elapsed / speed playing:m.isPlaying && rate > 0];
 }
 
 // 从封面里取一个醒目的主色，用于歌词和进度环

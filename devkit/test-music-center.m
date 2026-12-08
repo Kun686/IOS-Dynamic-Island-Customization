@@ -110,11 +110,17 @@ static void testQQLink(IKMusicCenter *center) {
     [IKPrefs shared].lyricShift = 0;
     QQFileClient *client = [QQFileClient new];
     center.qqClient = client;
+    __block NSString *binding = @"fixture-binding";
     NSDictionary *(^read)(double, double) = ^NSDictionary *(double position, double rate) {
-        NSDictionary *raw = QQFixture(NSProcessInfo.processInfo.systemUptime, position, rate);
+        NSMutableDictionary *raw = QQFixture(NSProcessInfo.processInfo.systemUptime, position, rate);
+        raw[@"binding_id"] = binding;
         NSData *json = [NSJSONSerialization dataWithJSONObject:raw options:0 error:nil];
         return QLSReadSnapshot(json, nil);
     };
+    [center receiveQQSnapshot:@{@"available":@NO, @"state":@"waiting_for_song_identity"}];
+    NSString *waiting = [IKMusicCenter playerPluginStatus].firstObject;
+    check([waiting containsString:@"已连接"] && [waiting containsString:@"等待"] && ![waiting containsString:@"启动记录"],
+          "connected QQ plugin waiting for a song must not report a missing launch record");
     NSDictionary *packet = read(1500, 1);
     check(packet != nil, "reference QQ atomic snapshot passes wire validation");
     [center receiveQQSnapshot:packet];
@@ -135,6 +141,8 @@ static void testQQLink(IKMusicCenter *center) {
     [center receiveQQSnapshot:@{@"available":@NO,@"state":@"connection_error",@"transport_error":@{}}];
     check([center.bridgeSource isEqual:@"qqLocal"] && center.qqSnapshot == lastGood && updates == 0,
           "one failed poll retains the original clock and timeline without a refresh");
+    check([[IKMusicCenter playerPluginStatus].firstObject containsString:@"重连"],
+          "a missed poll shortly after a real reply shows reconnecting while its clock remains usable");
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     check([center.bridgeSource isEqual:@"qqLocal"] && [center.bridgeLyric isEqual:@"手机本机第一句"] &&
           center.bridgeLyricWords.count == 3, "QQ source timings reach the normal HUD entry point");
@@ -157,14 +165,48 @@ static void testQQLink(IKMusicCenter *center) {
     NSMutableDictionary *stale = [packet mutableCopy];
     stale[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime - 5);
     center.qqSnapshot = stale;
+    center.qqLastResponseAt = NSProcessInfo.processInfo.systemUptime - 5;
     [center receiveQQSnapshot:@{@"available":@NO,@"state":@"connection_error",@"transport_error":@{}}];
     check(![center.bridgeSource isEqual:@"qqLocal"], "stale clocks drop QQ lyrics before fill can drift");
+    check([[IKMusicCenter playerPluginStatus].firstObject containsString:@"未连接"],
+          "expired connection state is distinct from waiting for song identity");
+    NSDictionary *originalMetadata = metadata;
+    metadata = @{@"Title":@"手机本机第一句", @"Artist":@"手机联动测试 — 自编测试", @"Duration":@30,
+                 @"ElapsedTime":@1.5, @"PlaybackRate":@1, @"ExternalContentIdentifier":@"qq-link-test"};
+    [center refresh];
+    check(center.bridgeLyricWords.count == 3 && [center playbackReading].source == IKPlaybackClockSystem,
+          "disconnected plugin can use confirmed score when the system clock and current lyric both corroborate the row");
+    metadata = originalMetadata;
+    [center refresh];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "losing the independent lyric evidence withdraws the offline score");
     [center receiveQQSnapshot:read(5500, 1)];
     check(center.lyricsBridgeActive && !center.bridgeLyric.length, "real QRC sentence gap stays empty");
     [center receiveQQSnapshot:@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity"}];
     check(![center.bridgeSource isEqual:@"qqLocal"], "switching song invalidates prior QQ words");
+    NSDictionary *(^waitingFor)(NSString *) = ^NSDictionary *(NSString *title) {
+        NSDictionary *waiting = @{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity",
+            @"capture_session":@"fixture-session", @"server_uptime_seconds":@(NSProcessInfo.processInfo.systemUptime),
+            @"observed_song":@{@"title":title, @"artist":@"自编测试"},
+            @"observed_playback":@{@"position_ms":@1500, @"duration_ms":@30000, @"rate":@1, @"playing":@YES,
+                @"sample_age_ms":@0, @"clock_source":@"published_metadata_estimate"},
+            @"observed_lyric":@{@"text":@"发布的当前句", @"source":@"now_playing", @"reported_position_ms":@1500}};
+        return QLSReadSnapshot([NSJSONSerialization dataWithJSONObject:waiting options:0 error:nil], nil);
+    };
+    [center receiveQQSnapshot:waitingFor(@"手机联动测试")];
+    check([center.bridgeSource isEqual:@"qqLocal"] && center.bridgeLyricWords.count == 3 &&
+          [center playbackReading].source == IKPlaybackClockSystem, "confirmed score with waiting song and independent clock keeps real word timing");
+    [center receiveQQSnapshot:waitingFor(@"另一首")];
+    check(![center.bridgeSource isEqual:@"qqLocal"] && !center.reportedLyricCue,
+          "waiting on a different recording cannot borrow a cached score or published line");
+    NSUInteger cachedRequests = client.requests;
+    [center receiveQQSnapshot:read(1500, 1)];
+    check(center.bridgeLyricWords.count == 3 && client.requests == cachedRequests,
+          "same confirmed document returns from waiting with words on its first frame");
+    [center receiveQQSnapshot:@{@"available":@NO, @"state":@"waiting_for_song_identity"}];
+
     // Completion after a newer binding, session or document must be discarded.
     for (NSString *field in @[@"capture_session", @"binding_id", @"primary_document_id"]) {
+        binding = [@"request-" stringByAppendingString:field];
         [center receiveQQSnapshot:read(1500, 1)];
         void (^late)(NSData *, NSError *) = client.reply;
         [client complete:QQCharacterFixture()];
@@ -184,6 +226,7 @@ static void testQQLink(IKMusicCenter *center) {
         check(center.bridgeLyricWords.count == 3, "new association is confirmed by its own post-request snapshot");
         [center receiveQQSnapshot:@{@"available":@NO,@"state":@"waiting_for_song_identity"}];
     }
+    binding = @"mismatched-file";
     [center receiveQQSnapshot:read(1500, 1)];
     NSMutableDictionary *badFile = [[NSJSONSerialization JSONObjectWithData:QQCharacterFixture() options:NSJSONReadingMutableContainers error:nil] mutableCopy];
     badFile[@"lyrics"][1] = @"别的歌词";
@@ -203,6 +246,7 @@ static void testQQLink(IKMusicCenter *center) {
     [center receiveQQSnapshot:read(1500, 1)];
     check(center.bridgeLyricWords.count == 3, "retry supplies actual word times");
 
+    binding = @"line-only-export";
     // A valid LRC-only export is complete, but must not create empty word arrays.
     [center receiveQQSnapshot:@{@"available":@NO,@"state":@"waiting_for_song_identity"}];
     [center receiveQQSnapshot:read(1500, 1)];
@@ -230,6 +274,32 @@ static void testQQLink(IKMusicCenter *center) {
     [center receiveQQSnapshot:servedAfterSeek];
     check(![center.bridgeSource isEqual:@"qqLocal"], "new HTTP reply cannot revive an observation from before the seek");
     [center receiveQQSnapshot:@{@"available":@NO,@"state":@"waiting_for_song_identity"}];
+    // A waiting plugin can publish a real line before the score exists.
+    center.systemDiscontinuity = 0;
+    NSMutableDictionary *publishedOnly = [waitingFor(@"手机联动测试") mutableCopy];
+    publishedOnly[@"capture_session"] = @"another-capture";
+    [center receiveQQSnapshot:publishedOnly];
+    check([center.reportedLyricCue[@"text"] isEqual:@"发布的当前句"] && [center.reportedLyricCue[@"duration"] doubleValue] > 0,
+          "fresh same-recording waiting publication supplies a sentence cue without a word file");
+    [center publishHUDPlaybackSnapshot];
+    NSString *report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"已连接"] && ![report containsString:@"com.tencent.QQMusic 适配器最后记录=未读到"] &&
+          ![report containsString:@"发布的当前句"], "external QQ diagnostic reports waiting without leaking the line or a missing legacy launch");
+    // Real log median gap is 60 ms. Test the final frame of a cue and the onset of the next.
+    for (NSNumber *at in @[@5970, @6000]) {
+        NSMutableDictionary *brief = [read(at.doubleValue, 1) mutableCopy];
+        NSMutableDictionary *doc = [brief[@"lyrics"][0][@"document"] mutableCopy];
+        NSMutableArray *rows = [doc[@"lines"] mutableCopy];
+        NSMutableDictionary *firstRow = [rows[0] mutableCopy];
+        firstRow[@"end_ms"] = @5940; rows[0] = firstRow; doc[@"lines"] = rows;
+        brief[@"lyrics"] = @[@{@"role":@"original", @"document":doc}];
+        [center receiveQQSnapshot:brief];
+        if (at.intValue == 5970) check([center.bridgeLyric isEqual:@"手机本机第一句"] &&
+            center.bridgeLyricElapsed == center.bridgeLyricDuration, "brief inter-line breath holds the completed real cue");
+        else check([center.bridgeLyric isEqual:@"第二句随进度出现"] && center.bridgeLyricElapsed < 0.05,
+            "next real sentence starts at zero after the brief hold");
+    }
+    binding = @"stopped-request";
     center.systemDiscontinuity = 0;
     [center receiveQQSnapshot:read(1500, 1)];
     void (^stoppedReply)(NSData *, NSError *) = client.reply;
@@ -242,6 +312,52 @@ static void testQQLink(IKMusicCenter *center) {
     check(![center.bridgeSource isEqual:@"qqLocal"], "late QQ reply cannot attach to another player");
     [center clearPlayerScope];
     NSLog(@"QQ local linkage: real two-endpoint contract, pre/post binding, stale completions, fallback, retry, coalescing, seek, pause, rate and stop passed");
+}
+
+// Reproduce #727: no stable IDs, composite title/artist, temporary plain metadata.
+static void testReportedFill(IKMusicCenter *m) {
+    [m clearPlayerScope];
+    bundle = @"com.tencent.QQMusic";
+    NSString *song = @"联动样例", *singer = @"原唱", *composite = @"联动样例 — 原唱";
+    void (^sample)(NSString *, NSString *, double, double) = ^(NSString *title, NSString *artist, double pos, double rate) {
+        metadata = @{@"Title":title, @"Artist":artist, @"Duration":@240, @"ElapsedTime":@(pos), @"PlaybackRate":@(rate)};
+        playing = rate > 0;
+        [m refresh];
+    };
+    sample(@"第一句", composite, 46.541, 1);
+    NSString *session = m.recording[@"playSession"];
+    NSDictionary *first = m.reportedLyricCue;
+    check([m.recording[@"title"] isEqual:song] && [first[@"text"] isEqual:@"第一句"] &&
+          fabs([first[@"start"] doubleValue] - 46.541) < 0.05 && [first[@"duration"] doubleValue] > 1,
+          "mid-song composite publication anchors a real sentence sweep at first observation");
+    sample(composite, @"第一句", 47.141, 1);
+    check([session isEqual:m.recording[@"playSession"]] && [m.reportedLyricCue isEqual:first],
+          "same lyric moving between title and artist does not restart");
+    sample(song, singer, 47.341, 1);
+    check([m.reportedLyricCue isEqual:first], "one plain metadata callback holds the lyric briefly");
+    sample(composite, @"第二句", 48.041, 1);
+    NSDictionary *second = m.reportedLyricCue;
+    check([second[@"text"] isEqual:@"第二句"] && fabs(m.currentElapsed - [second[@"start"] doubleValue]) < 0.05 &&
+          fabs([second[@"duration"] doubleValue] - 1.5) < 0.05, "new line starts at zero and uses observed cadence");
+    sample(composite, @"第二句", 48.541, 0);
+    double paused = m.currentElapsed - [m.reportedLyricCue[@"start"] doubleValue];
+    [m advanceLyricsBridge];
+    check(fabs(paused - 0.5) < 0.05 && [second isEqual:m.reportedLyricCue] && m.playbackSpeed == 0,
+          "single-line fill freezes at the paused song position");
+    sample(composite, @"第二句", 48.541, 2);
+    check(m.playbackSpeed == 2 && [second isEqual:m.reportedLyricCue], "resume at double speed preserves the line anchor");
+    sample(composite, @"第二句", 90, 1);
+    check(!m.reportedLyricCue, "seek suppresses old lyrics still present in metadata");
+    sample(@"跳转后", composite, 90.1, 1);
+    check([m.reportedLyricCue[@"text"] isEqual:@"跳转后"] && fabs([m.reportedLyricCue[@"start"] doubleValue] - 90.1) < 0.05,
+          "first publication after a seek starts a fresh line");
+    sample(song, singer, 90.2, 1);
+    sample(song, singer, 91.2, 1);
+    check(!m.reportedLyricCue, "sustained absence clears the lyric without inventing text");
+    sample(@"另一首", @"另一位", 0, 1);
+    check(!m.reportedLyricCue && ![session isEqual:m.recording[@"playSession"]], "track boundary clears all fallback progress");
+    [m clearPlayerScope];
+    NSLog(@"Reported line fill: composite swap, zero start, grace, cadence, pause, speed, seek, gap and song change passed");
 }
 
 // 0.7.1：带每个字时间的时间轴（QQ 音乐的 QRC）经插件文件送到悬浮窗后，当前句里每个字的时间相对句首给出
@@ -820,7 +936,7 @@ static void testNativeSync(void) {
     [@{@"bundleID":qq, @"phase":@"sampling", @"version":@"15.2.3", @"wall":@1000} writeToFile:launchFile atomically:YES];
     chmod(launchFile.fileSystemRepresentation, 0);
     report = [IKMusicCenter playbackDiagnosticReport];
-    check([report containsString:@"com.tencent.QQMusic 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
+    check([report containsString:@"com.tencent.QQMusic 旧版 IslandKit 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
     chmod(nativeFile.fileSystemRepresentation, 0644);
     chmod(launchFile.fileSystemRepresentation, 0644);
     [fm removeItemAtPath:nativeFile error:nil];
@@ -864,8 +980,62 @@ static void testNativeSync(void) {
           [report containsString:@"thermal reason=thermalCritical"], "export distinguishes reduced live refraction from a critical stop");
 }
 
+// Optional local replay. Only event counts are printed; the device's lyrics stay in the input file.
+static void replayQQExport(NSString *path, IKMusicCenter *m) {
+    NSString *input = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    check(input.length && input.length < 32 * 1024 * 1024, "bounded QQ export readable");
+    __block NSString *capture = nil;
+    __block double previousUptime = 0, previousPosition = 0, previousRate = 0;
+    __block NSUInteger observations = 0, composite = 0, newCues = 0, retained = 0, titleEchoes = 0;
+    [input enumerateLinesUsingBlock:^(NSString *json, BOOL *stop) { @autoreleasepool {
+        NSDictionary *event = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if (![event[@"event"] isEqual:@"now_playing"]) return;
+        NSDictionary *fields = event[@"payload"][@"fields"];
+        if (!fields[@"title"] || !fields[@"artist"] || !fields[@"elapsed_seconds"] || !fields[@"duration_seconds"]) return;
+        double eventUptime = [event[@"uptime_seconds"] doubleValue];
+        if (![capture isEqual:event[@"session"]]) { [m clearPlayerScope]; capture = event[@"session"]; }
+        else if (previousUptime > 0 && eventUptime >= previousUptime) {
+            // Advance the previous MediaRemote clock by the recorded interval without wall-clock sleeps.
+            [m.clock updatePosition:@(previousPosition) stamp:nil playing:previousRate > 0 rate:previousRate sameTrack:NO
+                               wall:NSDate.date uptime:NSProcessInfo.processInfo.systemUptime - (eventUptime - previousUptime)];
+        }
+        NSDictionary *previous = m.reportedLyricCue;
+        metadata = @{@"Title":fields[@"title"], @"Artist":fields[@"artist"], @"Duration":fields[@"duration_seconds"],
+                     @"ElapsedTime":fields[@"elapsed_seconds"], @"PlaybackRate":fields[@"playback_rate"] ?: @1,
+                     @"Album":fields[@"album"] ?: @""};
+        playing = [metadata[@"PlaybackRate"] doubleValue] > 0;
+        [m refresh]; observations++;
+        previousUptime = eventUptime;
+        previousPosition = m.currentElapsed;
+        previousRate = m.playbackSpeed;
+        NSString *explicit = m.qqSystemLine;
+        if (!explicit.length) return;
+        composite++;
+        NSDictionary *cue = m.reportedLyricCue;
+        NSString *pair = [fields[@"artist"] containsString:@" — "] ? fields[@"artist"] : fields[@"title"];
+        NSString *name = [[pair componentsSeparatedByString:@" — "].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([explicit isEqual:name]) {
+            titleEchoes++;
+            check(!cue || (cue == previous && ![cue[@"text"] isEqual:name] && m.currentElapsed - m.missingReportAt <= 0.66),
+                  "title echoed in the published lyric field is never drawn as the next line");
+            return;
+        }
+        if (!cue) return; // a seek invalidates an old line still present in metadata
+        check([cue[@"text"] isEqual:explicit], "displayed cue matches the composite lyric field in the export");
+        if (previous == cue) { retained++; return; }
+        check([cue[@"duration"] doubleValue] > 0 && fabs(m.currentElapsed - [cue[@"start"] doubleValue]) < 0.2,
+              "new exported single line starts at the current song position");
+        newCues++;
+    }}];
+    check(composite && newCues && retained, "export includes new and repeated current lines");
+    printf("QQ device metadata replay: %lu observations, %lu composite publications, %lu new line anchors, %lu retained anchors, %lu title echoes suppressed\n",
+           (unsigned long)observations, (unsigned long)composite, (unsigned long)newCues, (unsigned long)retained, (unsigned long)titleEchoes);
+    [m clearPlayerScope];
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
-    if (argc != 2) return 2;
+    BOOL replay = argc == 3 && strcmp(argv[1], "--qq-export") == 0;
+    if (!replay && argc != 2) return 2;
     char scratch[] = "/tmp/ik-hud.XXXXXX";
     const char *directory = mkdtemp(scratch);
     if (!directory) return 2;
@@ -876,6 +1046,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     metadata = @{@"Title":@"歌曲", @"Artist":@"歌手", @"Duration":@180, @"ElapsedTime":@42,
                  @"QueueIndex":@1, @"ArtworkData":[@"cover" dataUsingEncoding:NSUTF8StringEncoding]};
     IKMusicCenter *m = IKMusicCenter.shared;
+    if (replay) {
+        replayQQExport(@(argv[2]), m);
+        [NSFileManager.defaultManager removeItemAtPath:store error:nil];
+        return 0;
+    }
     NSString *emptyExport = [IKMusicCenter playbackDiagnosticReport];
     check([emptyExport containsString:@"未读到启动记录"] && [emptyExport containsString:@"悬浮窗尚无可导出"],
           "empty first launch can export the absence of each source");
@@ -1009,6 +1184,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     testPublishedHandoff(m,@(argv[1]),@"com.netease.cloudmusic",@"netease");
     testKaraokeBridge(m,@"com.tencent.QQMusic");
     testQQLink(m);
+    testReportedFill(m);
     testLiveHandoff(m);
     testSampleFolder();
     IKLocalAvatar *avatars = [[IKLocalAvatar alloc] initWithDirectory:[NSURL fileURLWithPath:[store stringByAppendingPathComponent:@"avatars"]]];

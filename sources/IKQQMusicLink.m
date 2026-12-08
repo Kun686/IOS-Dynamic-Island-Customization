@@ -32,20 +32,31 @@ NSArray *IKQQMusicDocumentKey(NSDictionary *snapshot) {
              snapshot[@"song"], snapshot[@"duration_ms"], document];
 }
 
-static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file) {
+static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file, NSString **reason) {
     NSDictionary *document = IKQQOriginal(snapshot);
     if (!document) return nil;
     NSArray *lines = document[@"lines"];
     NSDictionary *song = snapshot[@"song"];
-    if (file && (![file[@"title"] isEqual:song[@"title"]] ||
-                 ![file[@"artist"] isEqual:song[@"artist"] ?: @""] ||
-                 ![file[@"lyrics"] isKindOfClass:NSArray.class] ||
-                 [file[@"lyrics"] count] != lines.count)) return nil;
+    if (file && (![file[@"title"] isEqual:song[@"title"]] || ![file[@"artist"] isEqual:song[@"artist"] ?: @""])) {
+        if (reason) *reason = @"identity";
+        return nil;
+    }
+    if (file && ![file[@"lyrics"] isKindOfClass:NSArray.class]) {
+        if (reason) *reason = @"pending";
+        return nil;
+    }
+    if (file && [file[@"lyrics"] count] != lines.count) {
+        if (reason) *reason = @"count";
+        return nil;
+    }
     NSMutableArray *rows = [NSMutableArray array];
     for (NSUInteger index = 0; index < lines.count; index++) {
         NSDictionary *line = lines[index];
         NSString *text = line[@"text"];
-        if (text.length > 2048 || (file && ![file[@"lyrics"][index] isEqual:text])) return nil;
+        if (text.length > 2048 || (file && ![file[@"lyrics"][index] isEqual:text])) {
+            if (reason) *reason = @"line";
+            return nil;
+        }
         NSMutableDictionary *row = [@{@"text":text, @"startMs":line[@"start_ms"], @"clearAfter":@YES} mutableCopy];
         if (line[@"end_ms"] != NSNull.null) row[@"endMs"] = line[@"end_ms"];
         id timing = file ? file[@"timing"][index] : NSNull.null;
@@ -72,10 +83,12 @@ static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file) {
                 return [a[@"location"] compare:b[@"location"]];
             }];
             double previousStart = -1;
+            BOOL ordered = YES;
             for (NSDictionary *word in words) {
-                if ([word[@"startMs"] doubleValue] < previousStart) return nil;
+                if ([word[@"startMs"] doubleValue] < previousStart) { ordered = NO; break; }
                 previousStart = [word[@"startMs"] doubleValue];
             }
+            if (!ordered) [words removeAllObjects];
         }
         // Missing or wholly untimed rows must take the existing sentence-fill path.
         if (words.count) row[@"words"] = words;
@@ -89,11 +102,18 @@ static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file) {
 }
 
 NSDictionary *IKQQMusicTimeline(NSDictionary *snapshot) {
-    return IKQQTimeline(snapshot, nil);
+    return IKQQTimeline(snapshot, nil, NULL);
 }
 
 NSDictionary *IKQQMusicTimelineWithCharacters(NSDictionary *snapshot, NSData *data) {
-    if (!QLSValidateCharacterFile(data, nil)) return nil;
+    return IKQQMusicReadCharacters(snapshot, data, NULL);
+}
+
+NSDictionary *IKQQMusicReadCharacters(NSDictionary *snapshot, NSData *data, NSString **reason) {
+    if (!QLSValidateCharacterFile(data, nil)) {
+        if (reason) *reason = @"format";
+        return nil;
+    }
     NSDictionary *file = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    return IKQQTimeline(snapshot, file);
+    return IKQQTimeline(snapshot, file, reason);
 }
