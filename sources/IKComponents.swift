@@ -72,7 +72,7 @@ struct ColorModeRow: View {
     var allowsDefault = false
 
     var body: some View {
-        IKGlassChoice(title, selection: $mode,
+        IKSettingsChoice(title, selection: $mode,
                       (allowsDefault ? [("默认（白色）", 3)] : []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
                       menu: true)
         if mode == 2 {
@@ -271,7 +271,7 @@ struct GlassOpticsPreview: View {
             }
             .frame(height: 104)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            IKGlassChoice("预览播放样式", selection: $playbackStyle, [("紧凑", 0), ("歌词", 1), ("悬挂", 2)])
+            IKSettingsChoice("预览播放样式", selection: $playbackStyle, [("紧凑", 0), ("歌词", 1), ("悬挂", 2)])
             .disabled(!showGlass)
             IKSettingsToggle("调试用折射条纹", isOn: $testPattern)
             IKSettingsToggle("显示玻璃", isOn: $showGlass)

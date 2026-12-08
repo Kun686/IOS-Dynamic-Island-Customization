@@ -13,6 +13,53 @@ struct AppearanceSettingsTest {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("preferences.plist")
+        let resetFolder = folder.appendingPathComponent("reset")
+        let resetURL = resetFolder.appendingPathComponent("prefs.plist")
+        let resetStore = Store(preferencesPath: resetURL.path)
+        let defaults = Settings()
+        check(resetStore.restore(.glass) == .alreadyDefault && !FileManager.default.fileExists(atPath: resetURL.path),
+              "defaults need no write")
+        resetStore.s.glassOptics.thickness = 19
+        check(resetStore.restore(.glass) == .saveFailed, "restore reports a failed write")
+        try FileManager.default.createDirectory(at: resetFolder, withIntermediateDirectories: false)
+        check(resetStore.restore(.glass) == .restored && !resetStore.saveFailed, "retry writes in-memory defaults")
+        var edit = resetStore.s
+        edit.glassOptics = IKMaximumGlassOptics()
+        edit.glassTintPercent = 53
+        edit.landscapeGlassTintPercent = 7
+        edit.liquidGlass = true
+        edit.lyricOffsetX = -20
+        edit.lyricOffsetY = 8
+        edit.coverExtraWidth = 17
+        edit.coverExtraHeight = 9
+        edit.coverOffsetY = 2
+        edit.capsuleLayouts = ["hang": CapsuleAdjustment(["left": 9]), "compact": CapsuleAdjustment(["x": -4])]
+        resetStore.s = edit
+        let externalReset = NSMutableDictionary(contentsOf: resetURL)!
+        externalReset["defaultMusicView"] = 2
+        externalReset["olderKey"] = "keep"
+        try externalReset.write(to: resetURL)
+        resetStore.setSliderEditing(true)
+        resetStore.s.glassTintPercent = 42
+        check(resetStore.restore(.glass) == .restored, "restore commits through a pending drag")
+        resetStore.setSliderEditing(false)
+        let disk = Store(preferencesPath: resetURL.path).s
+        check(IKEqualGlassOptics(disk.glassOptics, defaults.glassOptics) && disk.glassTintPercent == defaults.glassTintPercent,
+              "all five optics and tint reopen at defaults")
+        check(disk.liquidGlass && disk.landscapeGlassTintPercent == 7 && disk.defaultMusicView == 2 &&
+              disk.coverExtraWidth == 17 && disk.lyricOffsetX == -20 &&
+              NSDictionary(contentsOf: resetURL)?["olderKey"] as? String == "keep", "restore is scoped")
+        let fileNumber = try FileManager.default.attributesOfItem(atPath: resetURL.path)[.systemFileNumber] as? NSNumber
+        check(resetStore.restore(.glass) == .alreadyDefault, "repeat reports already at defaults")
+        let afterGlassReset = try FileManager.default.attributesOfItem(atPath: resetURL.path)[.systemFileNumber] as? NSNumber
+        check(fileNumber != nil && fileNumber == afterGlassReset, "repeat does not replace the file")
+        check(resetStore.restore(.lyricPosition) == .restored && resetStore.restore(.cover) == .restored &&
+              resetStore.restore(.capsule(.hang)) == .restored, "position resets report saved")
+        let positions = Store(preferencesPath: resetURL.path).s
+        check(positions.lyricOffsetX == 0 && positions.lyricOffsetY == 0 && positions.coverExtraWidth == 3 &&
+              positions.coverExtraHeight == 3 && positions.coverOffsetY == 0 && positions.capsuleLayouts["hang"] == nil &&
+              positions.capsuleLayouts["compact"]?.x == -4, "reset only the requested position")
+        print("Reset feedback: default, durable restore, failed save, retry and scoped position resets passed")
         try (["fixtureKey": "preserved", "glassThickness": 7] as NSDictionary).write(to: url)
         let store = Store(preferencesPath: url.path)
         func saved() -> NSDictionary? { NSDictionary(contentsOf: url) }

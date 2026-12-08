@@ -1132,7 +1132,7 @@ struct IKSettingsToggle: View {
 
 // 选项：少数几项并排（分段），多项收进选择器。选择器那一行同样是“标题贴行首、取值贴行尾”
 @available(iOS 16.0, *)
-struct IKGlassChoice<Value: Hashable>: View {
+struct IKSettingsChoice<Value: Hashable>: View {
     var title: String
     @Binding var choice: Value
     var options: [(String,Value)]
@@ -1140,33 +1140,26 @@ struct IKGlassChoice<Value: Hashable>: View {
     init(_ title: String, selection: Binding<Value>, _ options: [(String,Value)], menu: Bool = false) {
         self.title = title; _choice = selection; self.options = options; self.menu = menu
     }
-    private var control: some View {
-        GlassAnchor(["type":"tabs","label":title,
-                     "value":String(options.firstIndex { $0.1 == choice } ?? -1),"choices":options.map { $0.0 }]) { event, raw in
-            if event == "change", let str = raw as? String, let i = Int(str), options.indices.contains(i) {
-                choice = options[i].1
+    private var picker: some View {
+        Picker(title, selection: $choice) {
+            ForEach(options.indices, id: \.self) { index in
+                Text(options[index].0).tag(options[index].1)
             }
         }
     }
     var body: some View {
         if menu {
-            Picker(title, selection: $choice) {
-                ForEach(options.indices, id: \.self) { index in
-                    Text(options[index].0).tag(options[index].1)
-                }
-            }
-            .pickerStyle(.menu)
-            .tint(.secondary)
+            picker.pickerStyle(.menu).tint(.secondary)
         } else {
-            control.frame(maxWidth: .infinity).frame(height: IKGlassMetrics.row)
+            picker.pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 }
 
-// 参考仓库给了固定的行高档位（40 / 48 pt）和控件宽度，这里统一从一处取
 @available(iOS 16.0, *)
 enum IKGlassMetrics {
-    static let row: CGFloat = 48          // 一行里所有控件同一个高度
     // 行尾的小按钮按自己的字定宽，不用一个固定值，否则“复制”“检查”这种会被截成“复…”
     static func compactWidth(_ title: String, icon: Bool) -> CGFloat {
         min(168, max(68, ceil(textWidth([title])) + (icon ? 30 : 0) + 34))
@@ -1177,7 +1170,56 @@ enum IKGlassMetrics {
     }
 }
 
-// 动作按钮：玻璃。文字居中是按钮本来的样子（参考仓库的 GlassButton 就是这样）
+@available(iOS 16.0, *)
+struct IKResetButton: View {
+    let title: String
+    let scope: SettingsReset
+    @EnvironmentObject private var store: Store
+    @State private var result: SettingsResetResult?
+    @State private var tapCount = 0
+
+    private var message: String? {
+        switch result {
+        case .restored: return "已恢复默认值"
+        case .alreadyDefault: return "当前已是默认值"
+        case .saveFailed: return "保存失败，点按重试"
+        case nil: return nil
+        }
+    }
+
+    var body: some View {
+        Button {
+            result = store.restore(scope)
+            tapCount += 1
+            if let message { UIAccessibility.post(notification: .announcement, argument: title + "，" + message) }
+        } label: {
+            HStack {
+                Text(title)
+                if let message {
+                    Spacer(minLength: 8)
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(result == .saveFailed ? Color(uiColor: .systemRed) : .secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .tint(Color(uiColor: .systemBlue))
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(message ?? ""))
+        .task(id: tapCount) {
+            guard result != nil, result != .saveFailed else { return }
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            result = nil
+        }
+        .onDisappear { result = nil }
+    }
+}
+
+// 整行动作使用系统按钮，紧凑动作使用玻璃按钮。
 @available(iOS 16.0, *)
 struct IKActionButton: View {
     enum Kind { case primary, secondary, destructive }

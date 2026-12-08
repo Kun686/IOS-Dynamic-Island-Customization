@@ -43,7 +43,11 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
 #if !IK_OLD
             // IK_PREFS 给一个可写的配置文件：默认路径在设备上写不进去，首页会一直挂着
             // “保存失败：没有写入配置文件的权限”，也就验证不了保存链路（审查 #643 建议 3）
-            let store = Store(preferencesPath: env["IK_PREFS"] ?? Store.path)
+            let checkingStyles = scenario == "lyric-style-check"
+            let prefs = checkingStyles
+                ? FileManager.default.temporaryDirectory.appendingPathComponent("style-\(UUID()).plist").path
+                : env["IK_PREFS"] ?? Store.path
+            let store = Store(preferencesPath: prefs)
             if let v = env["IK_placement"], let i = Int(v) { store.s.placement = i }
             if let v = env["IK_titleColorMode"], let i = Int(v) { store.s.titleColorMode = i }
             if let v = env["IK_titleColor"] { store.s.titleColor = v }
@@ -63,7 +67,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                         IKSettingsToggle("应用通知", isOn: .constant(true), compact: true)
                     }
                 })
-            case "lyric": root = AnyView(NavigationStack { LyricView() })
+            case "lyric", "lyric-style-check": root = AnyView(NavigationStack { LyricView() })
             case "appearance": root = AnyView(NavigationStack { AppearanceView() })
             // “-bottom”/“-mid”：Form 不认 defaultScrollAnchor，等界面出来后直接把里面的滚动视图滚到指定位置（IK_SCROLL 是 0…1 的比例）
             case "appearance-bottom": root = AnyView(NavigationStack { AppearanceView() })
@@ -78,6 +82,13 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(env["IK_LIGHT"] == "1" ? .light : .dark))
             w.makeKeyAndVisible()
+#if IK_GLASS_WINDOW
+            if checkingStyles {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.verifyLyricStyles(in: w, store: store, prefs: prefs)
+                }
+            }
+#endif
             // IK_TAP=<行标题>：界面出来后找到这一行，按它，再看导航栈有没有多一层。
             // 玻璃已经接管这一行时，原生按钮按下去本来就不该有反应（输入归网页），
             // 所以这里走读屏的激活入口——它和网页按下去调用的是同一个闭包
@@ -200,6 +211,45 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         }
         return true
     }
+
+#if IK_GLASS_WINDOW && !IK_OLD
+    private func verifyLyricStyles(in window: UIWindow, store: Store, prefs: String) {
+        let titles = ["歌词态", "悬挂歌词", "紧凑态"]
+        let values = [0, 2, 1]
+        func picker() -> UISegmentedControl {
+            var matches: [UISegmentedControl] = []
+            func visit(_ view: UIView) {
+                if let marker = view as? GlassMarker {
+                    precondition(marker.item["type"] as? String != "tabs", "segmented overlay still attached")
+                }
+                if let control = view as? UISegmentedControl,
+                   (0..<control.numberOfSegments).map({ control.titleForSegment(at: $0) }) == titles {
+                    matches.append(control)
+                }
+                view.subviews.forEach(visit)
+            }
+            visit(window)
+            precondition(matches.count == 1, "expected one native playback picker")
+            return matches[0]
+        }
+        func select(_ index: Int) {
+            let control = picker()
+            control.selectedSegmentIndex = index
+            control.sendActions(for: .valueChanged)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                precondition(picker().selectedSegmentIndex == index && store.s.defaultMusicView == values[index])
+                precondition(NSDictionary(contentsOfFile: prefs)?["defaultMusicView"] as? Int == values[index])
+                if index == 0 {
+                    self.log("lyric-style-check passed: three selections persisted without scrolling")
+                    try? FileManager.default.removeItem(atPath: prefs)
+                } else {
+                    select(index == 1 ? 2 : 0)
+                }
+            }
+        }
+        select(1)
+    }
+#endif
 
     func at(_ t: Double, _ what: String, _ block: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in

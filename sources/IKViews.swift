@@ -383,12 +383,12 @@ struct NotifyView: View {
             CapsuleLayoutSection(styles: [.notification])
 
             Section {
-                IKGlassChoice("停留时长", selection: $store.s.notifDuration, [("3 秒", 3.0), ("5 秒", 5.0), ("8 秒", 8.0)], menu: true)
+                IKSettingsChoice("停留时长", selection: $store.s.notifDuration, [("3 秒", 3.0), ("5 秒", 5.0), ("8 秒", 8.0)], menu: true)
                 IKSettingsColor("标题和应用名颜色", color: \.notifTitleColor)
                 IKSettingsColor("正文颜色", color: \.notifMessageColor)
                 IKSettingsToggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
                 if store.s.landscapeFly {
-                    IKGlassChoice("飞过时的动画", selection: $store.s.landscapeFlyStyle, [("彗星", 1), ("纸飞机", 2), ("跳跳", 3), ("声波", 5), ("每条随机", 4), ("简洁", 0)], menu: true)
+                    IKSettingsChoice("飞过时的动画", selection: $store.s.landscapeFlyStyle, [("彗星", 1), ("纸飞机", 2), ("跳跳", 3), ("声波", 5), ("每条随机", 4), ("简洁", 0)], menu: true)
                     SliderRow(title: "横幅不透明度", value: $store.s.landscapeFlyOpacity,
                               range: 0...100, step: 5, unit: "%")
                     if store.s.liquidGlass {
@@ -943,7 +943,7 @@ struct LyricView: View {
             }
 
             Section {
-                IKGlassChoice("默认播放样式", selection: $store.s.defaultMusicView, [("歌词态", 0), ("悬挂歌词", 2), ("紧凑态", 1)])
+                IKSettingsChoice("默认播放样式", selection: $store.s.defaultMusicView, [("歌词态", 0), ("悬挂歌词", 2), ("紧凑态", 1)])
                 .disabled(!store.s.lyric)
             } header: {
                 Text("默认播放样式")
@@ -1001,7 +1001,7 @@ struct LyricView: View {
     // 行数和文字位置
     @ViewBuilder private var layoutSection: some View {
         Section {
-            IKGlassChoice("行数", selection: $store.s.lyricLines, [("单行", 1), ("双行", 2)])
+            IKSettingsChoice("行数", selection: $store.s.lyricLines, [("单行", 1), ("双行", 2)])
         } header: {
             Text("行数")
         } footer: {
@@ -1009,15 +1009,12 @@ struct LyricView: View {
         }
 
         Section {
-            IKGlassChoice("文字位置", selection: $store.s.lyricAlignment, [("靠左", 0), ("居中", 1), ("靠右", 2), ("自定义", 3)])
+            IKSettingsChoice("文字位置", selection: $store.s.lyricAlignment, [("靠左", 0), ("居中", 1), ("靠右", 2), ("自定义", 3)])
             if store.s.lyricAlignment == 3 {
                 SliderRow(title: "左右位置", value: $store.s.lyricOffsetX, range: -100...100, step: 1)
                 SliderRow(title: "上下位置", value: $store.s.lyricOffsetY, range: -10...10, step: 0.5, format: "%.1f")
-                IKActionButton("回到正中", systemImage: "scope") {
-                    store.s.lyricOffsetX = 0
-                    store.s.lyricOffsetY = 0
-                }
-                .padding(.vertical, 4)
+                IKResetButton(title: "回到正中", scope: .lyricPosition)
+                    .padding(.vertical, 4)
             }
         } header: {
             Text("文字位置")
@@ -1031,7 +1028,7 @@ struct LyricView: View {
     // 动效和字号
     private var effectSection: some View {
         Section {
-            IKGlassChoice("动效", selection: $store.s.lyricEffect, [("逐字填色", 1), ("淡入", 2), ("无", 0)])
+            IKSettingsChoice("动效", selection: $store.s.lyricEffect, [("逐字填色", 1), ("淡入", 2), ("无", 0)])
             SliderRow(title: "字号", value: $store.s.lyricFontSize, range: 13...18, step: 1)
             SliderRow(title: "时间微调", value: $store.s.lyricShift, range: -2...2, step: 0.1, format: "%+.1f", unit: " 秒")
         } header: {
@@ -1269,7 +1266,7 @@ private struct CapsuleLayoutEditor: View {
                 SliderRow(title: "左右移动", value: store.adjustment(for: style, field: \.x), range: -120...120, step: 1, format: "%.0f", unit: " pt")
                 SliderRow(title: "上下移动", value: store.adjustment(for: style, field: \.y), range: -120...120, step: 1, format: "%.0f", unit: " pt")
             }
-            IKActionButton("还原位置与大小") { store.s.capsuleLayouts.removeValue(forKey: style.rawValue) }
+            IKResetButton(title: "还原位置与大小", scope: .capsule(style))
         }
         .onAppear {
             if style == .notification { NotificationEditorTrace.shared.begin(previewID, stage: "editor.appear") }
@@ -1353,10 +1350,10 @@ struct AppearanceView: View {
     var body: some View {
         Form {
             Section("灵动岛主题") {
-                IKGlassChoice("主题", selection: $store.s.liquidGlass, [("经典黑", false), ("液态玻璃", true)])
+                IKSettingsChoice("主题", selection: $store.s.liquidGlass, [("经典黑", false), ("液态玻璃", true)])
                 if store.s.liquidGlass {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
-                    IKGlassChoice("调节项目", selection: $glassAdjustment,
+                    IKSettingsChoice("调节项目", selection: $glassAdjustment,
                                   GlassAdjustment.allCases.map { ($0.rawValue, $0) }, menu: true)
                     Group {
                         switch glassAdjustment {
@@ -1370,12 +1367,7 @@ struct AppearanceView: View {
                         }
                     }.id(glassAdjustment)
                     NotificationLayoutLink(title: "调整通知位置与大小")
-                    IKActionButton("恢复默认玻璃设置") {
-                        var settings = store.s
-                        settings.glassOptics = IKDefaultGlassOptics()
-                        settings.glassTintPercent = Settings().glassTintPercent
-                        store.s = settings
-                    }
+                    IKResetButton(title: "恢复默认玻璃设置", scope: .glass)
                     Text("支持原生玻璃的系统在默认光学参数下优先使用系统材质。厚度、强度为零或折射率为 1 时，背景不发生弯折。加宽边缘可扩大折射范围，上限为胶囊短边的一半。系统缺少色散滤镜时，色散滑杆调整冷暖高光。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -1466,7 +1458,7 @@ struct AppearanceView: View {
 
     private var placementSection: some View {
         Section {
-            IKGlassChoice("显示位置", selection: $store.s.placement, [("系统岛下方", 0), ("覆盖系统岛", 1)])
+            IKSettingsChoice("显示位置", selection: $store.s.placement, [("系统岛下方", 0), ("覆盖系统岛", 1)])
         } header: {
             Text("显示位置")
         } footer: {
@@ -1483,12 +1475,8 @@ struct AppearanceView: View {
             SliderRow(title: "上下位置", value: $store.s.coverOffsetY, range: -8...8, step: 0.5, format: "%.1f")
             IKSettingsToggle("贴合原生岛", isOn: $store.s.fitSystemIsland)
             IKSettingsToggle("显示校准描边", isOn: Binding(get: { calibrating }, set: { setCalibrating($0) }))
-            IKActionButton("恢复默认", systemImage: "arrow.counterclockwise") {
-                store.s.coverExtraWidth = 3
-                store.s.coverExtraHeight = 3
-                store.s.coverOffsetY = 0
-            }
-            .padding(.vertical, 4)
+            IKResetButton(title: "恢复默认", scope: .cover)
+                .padding(.vertical, 4)
         } header: {
             Text("覆盖范围")
         } footer: {
@@ -1498,7 +1486,7 @@ struct AppearanceView: View {
 
     private var levelSection: some View {
         Section {
-            IKGlassChoice("悬浮窗层级", selection: $store.s.windowLevelBoost, [("自动", 0), ("更高", 1), ("最高", 2)])
+            IKSettingsChoice("悬浮窗层级", selection: $store.s.windowLevelBoost, [("自动", 0), ("更高", 1), ("最高", 2)])
         } header: {
             Text("悬浮窗层级")
         } footer: {
@@ -1671,10 +1659,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "功能开关在系统轨道内显示玻璃高光，浅色与深色分别适配。",
-        "通知位置先在页内调整，顶部预览每次默认关闭。编辑时若主线程停顿超过两秒，会保留诊断记录。",
+        "外观预览和歌词设置使用系统分段选择器，切换样式时文字和控件留在各自的设置行。",
+        "恢复默认设置后，按钮旁会显示结果。保存失败时可原地重试。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.54", "功能开关增加轨道高光，通知位置编辑页记录主线程停顿"),
         ("0.7.53", "通知应用刷新保留行位置，批量停用前确认数量"),
         ("0.7.52", "通知位置在页内调整，可开启顶部预览。功能开关增加玻璃边缘"),
         ("0.7.51", "使用系统滑杆与取色器，连续编辑合并保存"),

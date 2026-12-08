@@ -502,6 +502,41 @@ struct IKGlowPreset: Identifiable {
     }
 }
 
+enum SettingsReset {
+    case glass, cover, lyricPosition, capsule(CapsuleStyle)
+
+    /// Change only the fields owned by this button. A default configuration needs no write.
+    func apply(to settings: inout Settings) -> Bool {
+        let defaults = Settings()
+        switch self {
+        case .glass:
+            guard settings.glassTintPercent != defaults.glassTintPercent ||
+                    !IKEqualGlassOptics(settings.glassOptics, defaults.glassOptics) else { return false }
+            settings.glassTintPercent = defaults.glassTintPercent
+            settings.glassOptics = defaults.glassOptics
+        case .cover:
+            guard settings.coverExtraWidth != defaults.coverExtraWidth ||
+                    settings.coverExtraHeight != defaults.coverExtraHeight ||
+                    settings.coverOffsetY != defaults.coverOffsetY else { return false }
+            settings.coverExtraWidth = defaults.coverExtraWidth
+            settings.coverExtraHeight = defaults.coverExtraHeight
+            settings.coverOffsetY = defaults.coverOffsetY
+        case .lyricPosition:
+            guard settings.lyricOffsetX != defaults.lyricOffsetX ||
+                    settings.lyricOffsetY != defaults.lyricOffsetY else { return false }
+            settings.lyricOffsetX = defaults.lyricOffsetX
+            settings.lyricOffsetY = defaults.lyricOffsetY
+        case .capsule(let style):
+            return settings.capsuleLayouts.removeValue(forKey: style.rawValue) != nil
+        }
+        return true
+    }
+}
+
+enum SettingsResetResult {
+    case restored, alreadyDefault, saveFailed
+}
+
 final class Store: ObservableObject {
     static let path = "/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
     static let darwinName = "com.islandkit.prefs/changed"
@@ -640,6 +675,21 @@ final class Store: ObservableObject {
 
     func flushPendingEdits() {
         if pendingEdits || writingEdits { save() }
+    }
+
+    func restore(_ scope: SettingsReset) -> SettingsResetResult {
+        let retrying = saveFailed
+        var next = s
+        let changed = scope.apply(to: &next)
+        if changed {
+            s = next
+            // A drag can still be active when a second finger taps Restore.
+            if pendingEdits { save() }
+        } else if retrying || pendingEdits || writingEdits {
+            save()
+        }
+        if saveFailed { return .saveFailed }
+        return changed || retrying ? .restored : .alreadyDefault
     }
 
     private func reportSave(_ ok: Bool) {
