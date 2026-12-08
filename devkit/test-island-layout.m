@@ -1247,6 +1247,10 @@ int main(void) { @autoreleasepool {
     NSArray *partial = @[@{@"start":@0, @"end":@1, @"location":@0, @"length":@1}];
     [k setLyric:@"上句" title:@"歌名" words:partial lineDuration:3.5 elapsed:2 playing:NO];
     check(near(kMask.transform.m11, 0.5, 0.06), "missing word times must not fabricate a sweep over the suffix");
+    [k setLyric:@"上，！ " title:@"歌名" words:partial lineDuration:3.5 elapsed:1 playing:NO];
+    check(near(kMask.transform.m11, 1, 0.01), "untimed punctuation and whitespace tail finishes with the last timed word");
+    [k setLyric:@"上，句 " title:@"歌名" words:partial lineDuration:3.5 elapsed:2 playing:NO];
+    check(kMask.transform.m11 < 0.6, "a tail containing sung text still holds without invented timing");
     [k setLyric:@"上句" title:@"歌名" words:@[] lineDuration:3.5 elapsed:2 playing:NO];
     check(kMask.transform.m11 < 0.01, "explicit unknown word timing stays unfilled");
     check([[[k playbackGeometryForLyricRow:1] objectForKey:@"lyricTiming"] isEqual:@"wordUnknown"],

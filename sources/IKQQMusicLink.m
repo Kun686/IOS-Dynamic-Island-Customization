@@ -2,12 +2,6 @@
 #import "IKLyricsTimeline.h"
 #import "QLSProtocol.h"
 
-static BOOL IKQQInteger(id value, NSUInteger limit) {
-    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
-        isfinite([value doubleValue]) && [value doubleValue] >= 0 && [value doubleValue] <= limit &&
-        [value doubleValue] == floor([value doubleValue]);
-}
-
 BOOL IKQQMusicMatchesTrack(NSDictionary *snapshot, NSDictionary *track, NSString *bundleID) {
     if (![bundleID.lowercaseString isEqual:@"com.tencent.qqmusic"] || [track[@"live"] isEqual:@YES]) return NO;
     NSDictionary *song = snapshot[@"song"];
@@ -23,52 +17,83 @@ BOOL IKQQMusicMatchesTrack(NSDictionary *snapshot, NSDictionary *track, NSString
     return YES;
 }
 
-NSDictionary *IKQQMusicTimeline(NSDictionary *snapshot) {
+static NSDictionary *IKQQOriginal(NSDictionary *snapshot) {
     if (![snapshot[@"available"] isEqual:@YES]) return nil;
-    NSDictionary *document = nil;
     for (NSDictionary *entry in snapshot[@"lyrics"])
         if ([entry[@"role"] isEqual:@"original"] && [entry[@"document"][@"document_id"] isEqual:snapshot[@"primary_document_id"]])
-            document = entry[@"document"];
+            return entry[@"document"];
+    return nil;
+}
+
+NSArray *IKQQMusicDocumentKey(NSDictionary *snapshot) {
+    NSDictionary *document = IKQQOriginal(snapshot);
     if (!document) return nil;
-    NSArray *spans = document[@"word_spans"];
+    return @[snapshot[@"capture_session"], snapshot[@"binding_id"], snapshot[@"primary_document_id"],
+             snapshot[@"song"], snapshot[@"duration_ms"], document];
+}
+
+static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file) {
+    NSDictionary *document = IKQQOriginal(snapshot);
+    if (!document) return nil;
     NSArray *lines = document[@"lines"];
-    if (spans && (![spans isKindOfClass:NSArray.class] || spans.count != lines.count)) return nil;
-    BOOL wordTimed = [document[@"format"] isEqual:@"qrc"] || spans != nil;
+    NSDictionary *song = snapshot[@"song"];
+    if (file && (![file[@"title"] isEqual:song[@"title"]] ||
+                 ![file[@"artist"] isEqual:song[@"artist"] ?: @""] ||
+                 ![file[@"lyrics"] isKindOfClass:NSArray.class] ||
+                 [file[@"lyrics"] count] != lines.count)) return nil;
     NSMutableArray *rows = [NSMutableArray array];
     for (NSUInteger index = 0; index < lines.count; index++) {
         NSDictionary *line = lines[index];
         NSString *text = line[@"text"];
-        if (text.length > 2048) return nil;
+        if (text.length > 2048 || (file && ![file[@"lyrics"][index] isEqual:text])) return nil;
         NSMutableDictionary *row = [@{@"text":text, @"startMs":line[@"start_ms"], @"clearAfter":@YES} mutableCopy];
         if (line[@"end_ms"] != NSNull.null) row[@"endMs"] = line[@"end_ms"];
-        id timing = spans ? spans[index] : NSNull.null;
+        id timing = file ? file[@"timing"][index] : NSNull.null;
         NSMutableArray *words = [NSMutableArray array];
         if (timing != NSNull.null) {
-            if (![timing isKindOfClass:NSArray.class] || [timing count] > 400) return nil;
-            NSUInteger previousEnd = 0;
+            NSArray *pieces = timing[@"characters"];
+            NSMutableArray *offsets = [NSMutableArray array];
+            NSUInteger offset = 0;
+            for (NSArray *piece in pieces) {
+                [offsets addObject:@(offset)];
+                if (piece[1] != NSNull.null && [piece[2] doubleValue] > [piece[1] doubleValue])
+                    [words addObject:@{@"location":@(offset), @"length":@([piece[0] length]),
+                                       @"startMs":piece[1], @"endMs":piece[2]}];
+                offset += [piece[0] length];
+            }
+            for (NSDictionary *group in timing[@"groups"]) {
+                if ([group[@"end_ms"] doubleValue] <= [group[@"start_ms"] doubleValue]) continue;
+                // first_character counts composed glyphs; the HUD uses UTF-16 offsets.
+                [words addObject:@{@"location":offsets[[group[@"first_character"] unsignedIntegerValue]],
+                                   @"length":@([group[@"text"] length]),
+                                   @"startMs":group[@"start_ms"], @"endMs":group[@"end_ms"]}];
+            }
+            [words sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                return [a[@"location"] compare:b[@"location"]];
+            }];
             double previousStart = -1;
-            for (NSArray *span in timing) {
-                if (![span isKindOfClass:NSArray.class] || span.count != 4 ||
-                    !IKQQInteger(span[0], text.length) || !IKQQInteger(span[1], text.length) ||
-                    !IKQQInteger(span[2], 86400000) || !IKQQInteger(span[3], 86400000)) return nil;
-                NSUInteger location = [span[0] unsignedIntegerValue], length = [span[1] unsignedIntegerValue];
-                double start = [span[2] doubleValue], end = [span[3] doubleValue];
-                if (!length || location < previousEnd || length > text.length - location || end < start || start < previousStart) return nil;
-                NSRange range = NSMakeRange(location, length);
-                if (!NSEqualRanges(range, [text rangeOfComposedCharacterSequencesForRange:range])) return nil;
-                previousEnd = NSMaxRange(range);
-                previousStart = start;
-                if (end == start) continue;
-                [words addObject:@{@"location":@(location), @"length":@(length), @"startMs":@(start), @"endMs":@(end)}];
+            for (NSDictionary *word in words) {
+                if ([word[@"startMs"] doubleValue] < previousStart) return nil;
+                previousStart = [word[@"startMs"] doubleValue];
             }
         }
-        if (wordTimed) row[@"words"] = words;
+        // Missing or wholly untimed rows must take the existing sentence-fill path.
+        if (words.count) row[@"words"] = words;
         [rows addObject:row];
     }
-    NSDictionary *song = snapshot[@"song"];
     double duration = [snapshot[@"duration_ms"] doubleValue] / 1000;
     NSArray *normalized = IKNormalizeLyricLines(rows, NO, duration);
     return @{@"bundleID":@"com.tencent.QQMusic", @"source":@"qqLocal", @"active":@YES,
              @"title":song[@"title"], @"artist":song[@"artist"] ?: @"", @"duration":@(duration),
-             @"lines":normalized, @"revision":@[snapshot[@"capture_session"], snapshot[@"binding_id"], document]};
+             @"lines":normalized, @"revision":@[IKQQMusicDocumentKey(snapshot), file ?: NSNull.null]};
+}
+
+NSDictionary *IKQQMusicTimeline(NSDictionary *snapshot) {
+    return IKQQTimeline(snapshot, nil);
+}
+
+NSDictionary *IKQQMusicTimelineWithCharacters(NSDictionary *snapshot, NSData *data) {
+    if (!QLSValidateCharacterFile(data, nil)) return nil;
+    NSDictionary *file = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return IKQQTimeline(snapshot, file);
 }

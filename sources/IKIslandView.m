@@ -446,7 +446,14 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
             NSUInteger loc = [w[@"location"] unsignedIntegerValue], len = [w[@"length"] unsignedIntegerValue];
             double s = [w[@"start"] doubleValue], e = [w[@"end"] doubleValue];
             if (!isfinite(s) || !isfinite(e) || e <= s || loc >= text.length || !len) continue;
-            double from = fractionAt(loc), to = fractionAt(loc + MIN(text.length - loc, len));
+            NSUInteger end = loc + MIN(text.length - loc, len);
+            if (w == self.words.lastObject && end < text.length) {
+                NSMutableCharacterSet *tail = [NSCharacterSet.punctuationCharacterSet mutableCopy];
+                [tail formUnionWithCharacterSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if ([[text substringFromIndex:end] rangeOfCharacterFromSet:tail.invertedSet].location == NSNotFound)
+                    end = text.length;
+            }
+            double from = fractionAt(loc), to = fractionAt(end);
             if (s < 0 && e > 0) from += (to - from) * (-s / (e - s));
             add(s, from);
             add(e, to);

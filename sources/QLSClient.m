@@ -12,11 +12,12 @@
     NSInteger _httpStatus;
     double _nextPoll,_requestStarted;
     BOOL _fetchingLyrics;
+    NSUInteger _pollFailures;
     void (^_lyricsCompletion)(NSData *,NSError *);
 }
 - (void)start:(NSDictionary *)profile {
     NSAssert(NSThread.isMainThread,@"Client runs on main queue");[self stop];
-    _profile=[profile copy];_running=YES;_nextPoll=0;
+    _profile=[profile copy];_running=YES;_nextPoll=0;_pollFailures=0;
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.URLCache=nil;config.HTTPCookieStorage=nil;config.URLCredentialStorage=nil;
     config.timeoutIntervalForRequest=1.5;config.timeoutIntervalForResource=1.5;
@@ -100,7 +101,9 @@
     _task=nil;_body=nil;_failure=nil;
     BOOL connected=![snapshot[@"state"] isEqual:@"connection_error"] && ![snapshot[@"state"] isEqual:@"invalid_response"] &&
         ![snapshot[@"state"] isEqual:@"plugin_upgrade_required"] && ![snapshot[@"state"] isEqual:@"authorization_error"];
-    _nextPoll=NSProcessInfo.processInfo.systemUptime+(connected ? 0.2 : 0.9);
+    _pollFailures=connected ? 0 : MIN(_pollFailures+1,5U);
+    double retry=connected ? 0.2 : MIN(8.0,0.9*(1U<<(_pollFailures-1)));
+    _nextPoll=NSProcessInfo.processInfo.systemUptime+retry;
     if (self.onSnapshot) self.onSnapshot(snapshot);
     if (_lyricsCompletion) [self poll];
 }

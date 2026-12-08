@@ -180,6 +180,13 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 @property(nonatomic, strong) QLSClient *qqClient;
 @property(nonatomic, copy) NSDictionary *qqSnapshot, *qqTimeline;
 @property(nonatomic) BOOL qqLinkEnabled;
+@property(nonatomic, copy) NSArray *qqDocumentKey;
+@property(nonatomic, copy) NSDictionary *qqPendingTimeline;
+@property(nonatomic) NSUInteger qqRequestGeneration, qqFetchFailures;
+@property(nonatomic) BOOL qqFetching, qqCharactersLoaded, qqWasReady;
+@property(nonatomic) double qqFetchAfter;
+- (void)requestQQCharacters;
+- (void)resetQQCharacters;
 - (void)receiveQQSnapshot:(NSDictionary *)snapshot;
 - (NSDictionary *)qqPresentation;
 - (void)updateQQLink;
@@ -334,18 +341,76 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     return [value[@"available"] isEqual:@YES] ? value : nil;
 }
 
+- (void)resetQQCharacters {
+    self.qqRequestGeneration++;
+    self.qqFetching = NO;
+    self.qqCharactersLoaded = NO;
+    self.qqPendingTimeline = nil;
+    self.qqFetchAfter = 0;
+    self.qqFetchFailures = 0;
+}
+
+- (void)requestQQCharacters {
+    if (!self.qqClient || ![self qqPresentation] || self.qqFetching || self.qqCharactersLoaded ||
+        self.qqPendingTimeline || NSProcessInfo.processInfo.systemUptime < self.qqFetchAfter) return;
+    NSDictionary *requestedSnapshot = self.qqSnapshot;
+    NSArray *key = self.qqDocumentKey;
+    NSUInteger generation = ++self.qqRequestGeneration;
+    self.qqFetching = YES;
+    __weak IKMusicCenter *weakSelf = self;
+    [self.qqClient fetchCurrentLyrics:^(NSData *data, NSError *error) {
+        IKMusicCenter *self = weakSelf;
+        if (!self || generation != self.qqRequestGeneration || ![key isEqual:self.qqDocumentKey]) return;
+        self.qqFetching = NO;
+        NSDictionary *timeline = error ? nil : IKQQMusicTimelineWithCharacters(requestedSnapshot, data);
+        if (timeline) {
+            // Never publish directly from the file response: the next snapshot must
+            // confirm session, binding, document, song and every original line.
+            self.qqPendingTimeline = timeline;
+            self.qqFetchFailures = 0;
+        } else {
+            self.qqFetchFailures = MIN(self.qqFetchFailures + 1, 4U);
+            self.qqFetchAfter = NSProcessInfo.processInfo.systemUptime + (1U << self.qqFetchFailures);
+        }
+    }];
+}
+
 - (void)receiveQQSnapshot:(NSDictionary *)snapshot {
-    NSDictionary *previous = self.qqSnapshot;
-    self.qqSnapshot = snapshot;
-    BOOL sameDocument = [snapshot[@"available"] isEqual:@YES] && [previous[@"available"] isEqual:@YES] &&
-        [snapshot[@"capture_session"] isEqual:previous[@"capture_session"]] &&
-        [snapshot[@"binding_id"] isEqual:previous[@"binding_id"]] &&
-        [snapshot[@"primary_document_id"] isEqual:previous[@"primary_document_id"]] &&
-        [snapshot[@"lyrics"] isEqual:previous[@"lyrics"]] && [snapshot[@"song"] isEqual:previous[@"song"]] &&
-        [snapshot[@"duration_ms"] isEqual:previous[@"duration_ms"]];
-    if (!sameDocument) self.qqTimeline = IKQQMusicTimeline(snapshot);
-    [self refreshLyricsBridge];
-    [[NSNotificationCenter defaultCenter] postNotificationName:IKMusicDidChangeNotification object:self];
+    if (![self.mediaApplicationID.lowercaseString isEqual:@"com.tencent.qqmusic"]) return;
+    NSDictionary *before = [self qqPresentation];
+    NSDictionary *oldTimeline = self.qqTimeline;
+    double oldRate = [self.qqSnapshot[@"playback"][@"rate"] doubleValue];
+    BOOL transportFailure = snapshot[@"transport_error"] != nil;
+    // A failed request is not a new source clock. Retain the last good sample only
+    // for its original four-second lifetime; authoritative unavailable states clear it.
+    if (!transportFailure) {
+        NSArray *key = IKQQMusicDocumentKey(snapshot);
+        BOOL sameDocument = key && [key isEqual:self.qqDocumentKey];
+        self.qqSnapshot = snapshot;
+        if (!sameDocument) {
+            [self resetQQCharacters];
+            self.qqDocumentKey = key;
+            self.qqTimeline = IKQQMusicTimeline(snapshot);
+        } else if (self.qqPendingTimeline) {
+            self.qqTimeline = self.qqPendingTimeline;
+            self.qqPendingTimeline = nil;
+            self.qqCharactersLoaded = YES;
+        }
+    }
+    NSDictionary *after = [self qqPresentation];
+    BOOL ready = after != nil;
+    BOOL changed = oldTimeline != self.qqTimeline || ready != self.qqWasReady ||
+        ![before[@"current_sentence"] ?: NSNull.null isEqual:after[@"current_sentence"] ?: NSNull.null] ||
+        ![before[@"playing"] ?: NSNull.null isEqual:after[@"playing"] ?: NSNull.null] ||
+        (before && after && fabs([before[@"position_ms"] doubleValue] - [after[@"position_ms"] doubleValue]) > 150);
+    // Rate changes can keep playing=true (e.g. 1x -> 2x); rephase the fill too.
+    if (ready && fabs(oldRate - [self.qqSnapshot[@"playback"][@"rate"] doubleValue]) > 0.001) changed = YES;
+    self.qqWasReady = ready;
+    if (changed) {
+        [self refreshLyricsBridge];
+        [NSNotificationCenter.defaultCenter postNotificationName:IKMusicDidChangeNotification object:self];
+    }
+    if (!transportFailure) [self requestQQCharacters];
 }
 
 - (BOOL)hasTrack { return self.title.length > 0; }
@@ -1039,6 +1104,9 @@ static NSURL *IKActiveRecordingDirectory(void) {
 }
 
 - (void)clearPlayerScope {
+    [self resetQQCharacters];
+    self.qqDocumentKey = nil;
+    self.qqWasReady = NO;
     [self.qqClient stop];
     self.qqClient = nil;
     self.qqSnapshot = nil;
@@ -1155,7 +1223,7 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
     if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"net"])
         target[@"mode"] = @"联网时间轴（QQ 音乐/网易云）";
     if (sameHUD && [hud[@"source"] isEqual:@"qqLocal"])
-        target[@"mode"] = @"QQ 音乐本机逐字时间轴";
+        target[@"mode"] = [hud[@"qqWordLines"] unsignedIntegerValue] > 0 ? @"QQ 音乐本机逐字时间轴" : @"QQ 音乐本机逐句时间轴";
     // A manual binding points to the source file; it also accepts legacy imported timelines.
     BOOL hasBinding = NO, readableBinding = NO;
     for (NSURL *url in IKImportURLs(bid,target)) {
