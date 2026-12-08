@@ -39,14 +39,22 @@ struct SliderRow: View {
     var unit = ""
 
     var body: some View {
-        let shown = String(format: format, value) + unit
+        // 老配置的值可能越过当前滑杆边界。打开页面时只限制显示值，用户拖动后再保存。
+        let selection = Binding(get: {
+            value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : range.lowerBound
+        }, set: { value = $0 })
+        let shown = String(format: format, selection.wrappedValue) + unit
         VStack(alignment: .leading, spacing: 2) {
             LabeledContent(title) { Text(shown).monospacedDigit() }
-            IKGlassSlider(title: title, value: $value, range: range, step: step, displayValue: shown) { active in
+            Slider(value: selection, in: range, step: step) {
+                Text(title)
+            } onEditingChanged: { active in
                 editing = active
                 store.setSliderEditing(active)
             }
-                .accessibilityValue(shown)
+            .labelsHidden()
+            .tint(Color(uiColor: .systemBlue))
+            .accessibilityValue(shown)
         }
         .onDisappear {
             if editing { editing = false; store.setSliderEditing(false) }
@@ -60,25 +68,15 @@ struct SliderRow: View {
 struct ColorModeRow: View {
     var title: String
     @Binding var mode: Int
-    @Binding var hex: String
+    var color: WritableKeyPath<Settings, String>
     var allowsDefault = false
-    @State private var choosingCustom = false
 
     var body: some View {
-        let source = Binding(get: { mode }, set: { next in
-            if next == 2 { choosingCustom = true } else { mode = next }
-        })
-        IKGlassChoice(title, selection: source,
+        IKGlassChoice(title, selection: $mode,
                       (allowsDefault ? [("默认（白色）", 3)] : []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
                       menu: true)
-            .sheet(isPresented: $choosingCustom) {
-                IKColorDrawer(title: "自定义" + title, initial: hex) { selected in
-                    hex = selected
-                    mode = 2
-                }
-            }
         if mode == 2 {
-            IKSettingsColor("自定义\(title)", hex: $hex)
+            IKSettingsColor("自定义\(title)", color: color)
         }
     }
 }

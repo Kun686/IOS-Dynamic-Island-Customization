@@ -5,26 +5,6 @@ import UIKit
 @main
 struct GlassFallbackTest {
     @MainActor static func main() {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let path = directory.appendingPathComponent("prefs.plist").path
-        let store = Store(preferencesPath: path)
-        store.s.lyricColorMode = 2
-        store.s.lyricColor = "#112233"
-        var draft = IKColorDraft(store.s.lyricColor)
-        draft[.red] = 256
-        draft[.green] = 126.8
-        draft[.blue] = -1
-        draft[.green] = .nan
-        precondition(draft.hex == "#FF7F00" && draft[.green] == 127)
-        precondition(Store(preferencesPath: path).s.lyricColor == "#112233")
-        let drawer = IKColorDrawer(title: "自定义歌词颜色", initial: store.s.lyricColor) { store.s.lyricColor = $0 }
-        drawer.save(draft.hex)
-        let reopened = Store(preferencesPath: path).s
-        precondition(reopened.lyricColorMode == 2 && IKColorDraft(reopened.lyricColor).hex == draft.hex)
-        precondition(reopened.titleColor == "#FFFFFF" && !store.saveFailed)
-        print("Color draft passed: RGB edits stay local, confirmation persists one color, custom mode survives reopen")
         var recovery = GlassProcessRecovery()
         precondition(!recovery.takeRetry(visible:false,active:true,now:1))
         precondition(!recovery.takeRetry(visible:true,active:false,now:2))

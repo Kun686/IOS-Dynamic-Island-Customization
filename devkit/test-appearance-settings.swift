@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 @main
 struct AppearanceSettingsTest {
@@ -39,6 +40,42 @@ struct AppearanceSettingsTest {
         check(saved()?["glassThickness"] as? Double == 12 && saved()?["fixtureKey"] as? String == "preserved" &&
               saved()?["defaultMusicView"] as? Int == 2, "old work cannot overwrite a later edit or unrelated HUD preference")
         print("Slider persistence: 120 changes, intermediate save and final flush passed")
+        store.s.lyricColorMode = 2
+        store.s.lyricColor = "#112233"
+        let lyric = store.colorSelection(for: \.lyricColor)
+        check(lyric.wrappedValue.hexString == "#112233", "picker starts with the persisted color")
+        let beforeColor = try inode()
+        for byte in 0..<120 {
+            lyric.wrappedValue = Color(hex: String(format: "#%02X3355", byte))
+        }
+        let afterColor = try inode()
+        check(store.s.lyricColor == "#773355", "each selection updates the live preview")
+        check(beforeColor == afterColor && saved()?["lyricColor"] as? String == "#112233",
+              "120 selections do not synchronously rewrite the plist")
+        let colorDeadline = Date().addingTimeInterval(2)
+        while saved()?["lyricColor"] as? String != "#773355" && Date() < colorDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        check(saved()?["lyricColor"] as? String == "#773355", "color persists while picker stays open")
+
+        let fields: [(WritableKeyPath<Settings, String>, String)] = [
+            (\.lyricColor, "#334455"), (\.titleColor, "#EEEEEE"), (\.ringColor, "#808080"),
+            (\.notifTitleColor, "#294F80"), (\.notifMessageColor, "#000000"), (\.accent, "#CC2460")
+        ]
+        for (field, hex) in fields {
+            store.colorSelection(for: field).wrappedValue = Color(hex: hex)
+        }
+        store.flushPendingEdits()
+        let reopened = Store(preferencesPath: url.path)
+        for (field, hex) in fields {
+            check(reopened.colorSelection(for: field).wrappedValue.hexString == hex, "picker reopens at " + hex)
+        }
+        check(reopened.s.lyricColorMode == 2 && !store.saveFailed, "custom source survives reopening")
+        lyric.wrappedValue = .white
+        store.s.notif = false
+        check(saved()?["lyricColor"] as? String == "#FFFFFF" && saved()?["notif"] as? Bool == false,
+              "an ordinary toggle commits its value and the pending color")
+        print("System color binding: 120 selections coalesced, live save, six colors flushed and reopened")
         let old = Settings(dict: ["landscapeFlyStyle": 4])
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")

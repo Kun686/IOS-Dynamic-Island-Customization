@@ -983,24 +983,25 @@ struct IKChoiceRow: View {
 @available(iOS 16.0, *)
 struct IKSettingsColor: View {
     let title: String
-    @Binding var hex: String
-    @State private var open = false
-    init(_ title: String, hex: Binding<String>) { self.title = title; _hex = hex }
+    let color: WritableKeyPath<Settings, String>
+    @EnvironmentObject private var store: Store
+
+    init(_ title: String, color: WritableKeyPath<Settings, String>) {
+        self.title = title
+        self.color = color
+    }
 
     var body: some View {
-        Button { open = true } label: {
-            LabeledContent(title) {
-                Text(hex.uppercased()).font(.subheadline.monospacedDigit())
-                Circle().fill(Color(hex: hex)).frame(width: 24, height: 24)
-                    .overlay(Circle().strokeBorder(.secondary.opacity(0.35)))
+        ColorPicker(selection: store.colorSelection(for: color), supportsOpacity: false) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 6)
+                Text(store.s[keyPath: color].uppercased())
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
-            .frame(minHeight: 36)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .sheet(isPresented: $open) {
-            IKColorDrawer(title: title, initial: hex) { hex = $0 }
-        }
+        .onDisappear { store.flushPendingEdits() }
     }
 }
 
@@ -1102,30 +1103,6 @@ struct IKGlassChoice<Value: Hashable>: View {
     }
 }
 
-@available(iOS 16.0, *)
-struct IKGlassSlider: View {
-    var title: String
-    @Binding var value: Double
-    var range: ClosedRange<Double>
-    var step: Double
-    var displayValue: String
-    var edit: (Bool) -> Void
-    var body: some View {
-        GlassAnchor(["type":"slider","label":title,"value":value,"min":range.lowerBound,"max":range.upperBound,"step":step,"displayValue":displayValue]) { event, raw in
-            switch event {
-            case "begin": edit(true)
-            case "end": edit(false)
-            case "change":
-                guard let number = raw as? Double, number.isFinite, range.contains(number) else { return }
-                let snapped = range.lowerBound + ((number-range.lowerBound)/step).rounded()*step
-                let next = min(range.upperBound,max(range.lowerBound,snapped))
-                if next != value { value = next }
-            default: break
-            }
-        }.frame(height: 40)
-    }
-}
-
 // 参考仓库给了固定的行高档位（40 / 48 pt）和控件宽度，这里统一从一处取
 @available(iOS 16.0, *)
 enum IKGlassMetrics {
@@ -1180,101 +1157,5 @@ struct IKActionButton: View {
         if let systemImage { item["icon"] = IKSymbolImage.dataURI(systemImage, tint: iconColor ?? (scheme == .dark ? .white : .black)) }
         return GlassAnchor(item) { event, _ in if event == "press" { action() } }
             .frame(width: IKGlassMetrics.compactWidth(title, icon: systemImage != nil), height: 44)
-    }
-}
-
-// 设置文件使用 24 位 sRGB，拖动期间只更新抽屉内的草稿。
-struct IKColorDraft {
-    private var rgb: UInt32
-    init(_ hex: String) {
-        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        rgb = digits.count == 6 ? UInt32(digits, radix: 16) ?? 0 : 0
-    }
-    var hex: String { String(format: "#%06X", rgb) }
-
-    enum Channel: Int, CaseIterable {
-        case red = 16, green = 8, blue = 0
-        var label: String {
-            switch self { case .red: return "红"; case .green: return "绿"; case .blue: return "蓝" }
-        }
-    }
-
-    subscript(channel: Channel) -> Double {
-        get { Double((rgb >> channel.rawValue) & 255) }
-        set {
-            guard newValue.isFinite else { return }
-            let byte = UInt32(min(255, max(0, newValue.rounded())))
-            rgb = (rgb & ~(255 << channel.rawValue)) | (byte << channel.rawValue)
-        }
-    }
-}
-
-@available(iOS 16.0, *)
-struct IKColorDrawer: View {
-    let title: String
-    let save: (String) -> Void
-    @State private var draft: IKColorDraft
-    @Environment(\.dismiss) private var dismiss
-
-    init(title: String, initial: String, save: @escaping (String) -> Void) {
-        self.title = title
-        self.save = save
-        _draft = State(initialValue: IKColorDraft(initial))
-    }
-
-    private let palette = [("红", "#FF453A"), ("橙", "#FF9F0A"), ("黄", "#FFD60A"), ("绿", "#34C759"),
-                           ("青", "#30B0C7"), ("蓝", "#007AFF"), ("紫", "#AF52DE"), ("粉", "#FF375F"),
-                           ("白", "#FFFFFF"), ("黑", "#000000")]
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Circle().fill(Color(hex: draft.hex)).frame(width: 28, height: 28)
-                            .overlay(Circle().strokeBorder(.secondary.opacity(0.4)))
-                        Text(draft.hex).font(.body.monospacedDigit())
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 2)], spacing: 0) {
-                        ForEach(palette, id: \.1) { name, hex in
-                            let color = Color(hex: hex)
-                            Button { draft = IKColorDraft(hex) } label: {
-                                Circle().fill(color)
-                                    .overlay(Circle().strokeBorder(.secondary.opacity(0.35)))
-                                    .overlay { if hex == draft.hex {
-                                        Image(systemName: "checkmark").foregroundStyle(color.ikOnColor)
-                                    } }
-                                    .frame(width: 30, height: 30)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(name + "色")
-                            .accessibilityAddTraits(hex == draft.hex ? .isSelected : [])
-                        }
-                    }
-                    ForEach(IKColorDraft.Channel.allCases, id: \.self) { channel in
-                        let name = channel.label
-                        let value = Binding(get: { draft[channel] }, set: { draft[channel] = $0 })
-                        HStack(spacing: 12) {
-                            Text(name)
-                            Slider(value: value, in: 0...255, step: 1) { Text(name) }
-                                .accessibilityValue(String(Int(value.wrappedValue)))
-                            Text(String(Int(value.wrappedValue))).monospacedDigit().frame(minWidth: 32, alignment: .trailing)
-                        }.frame(minHeight: 44)
-                    }
-                }
-                .padding(.horizontal, 20).padding(.vertical, 8)
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { save(draft.hex); dismiss() } }
-            }
-        }
-        .tint(Color(uiColor: .systemBlue))
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }

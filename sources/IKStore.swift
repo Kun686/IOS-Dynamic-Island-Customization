@@ -286,8 +286,9 @@ final class Store: ObservableObject {
     private let preferencesPath: String
     private let writer = DispatchQueue(label: "com.islandkit.settings-write", qos: .userInitiated)
     private var editingSlider = false
-    private var sliderDirty = false
-    private var sliderWriting = false
+    private var applyingPickerColor = false
+    private var pendingEdits = false
+    private var writingEdits = false
     private var pendingSave: DispatchWorkItem?
     private var writeVersion: UInt = 0
     var cachedNotificationApps: [AppInfo]?
@@ -295,9 +296,9 @@ final class Store: ObservableObject {
     @Published var s = Settings() {
         didSet {
             let styleChanged = oldValue.defaultMusicView != s.defaultMusicView
-            if editingSlider && !styleChanged {
-                sliderDirty = true
-                scheduleSliderSave()
+            if (editingSlider || applyingPickerColor) && !styleChanged {
+                pendingEdits = true
+                scheduleEditSave()
             } else {
                 save(writeStyle: styleChanged)
             }
@@ -359,21 +360,21 @@ final class Store: ObservableObject {
         s.calibrateUntil = on ? Date().timeIntervalSince1970 + 90 : 0
     }
 
-    private func scheduleSliderSave() {
-        guard sliderDirty, !sliderWriting, pendingSave == nil else { return }
+    private func scheduleEditSave() {
+        guard pendingEdits, !writingEdits, pendingSave == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.pendingSave = nil
-            self.sliderDirty = false
-            self.sliderWriting = true
+            self.pendingEdits = false
+            self.writingEdits = true
             self.writeVersion &+= 1
             let version = self.writeVersion, snapshot = self.s
             self.writer.async {
                 let ok = self.persist(snapshot, writeStyle: false)
                 DispatchQueue.main.async {
-                    self.sliderWriting = false
+                    self.writingEdits = false
                     if version == self.writeVersion { self.reportSave(ok) }
-                    self.scheduleSliderSave()
+                    self.scheduleEditSave()
                 }
             }
         }
@@ -383,7 +384,22 @@ final class Store: ObservableObject {
 
     func setSliderEditing(_ editing: Bool) {
         editingSlider = editing
-        if !editing && (sliderDirty || sliderWriting) { save() }
+        if !editing { flushPendingEdits() }
+    }
+
+    func colorSelection(for field: WritableKeyPath<Settings, String>) -> Binding<Color> {
+        Binding(get: { Color(hex: self.s[keyPath: field]) }, set: { color in
+            let hex = color.hexString
+            guard self.s[keyPath: field].caseInsensitiveCompare(hex) != .orderedSame else { return }
+            // ColorPicker 连续回调且没有拖动结束事件。每次更新预览，写盘由共享队列限频。
+            self.applyingPickerColor = true
+            defer { self.applyingPickerColor = false }
+            self.s[keyPath: field] = hex
+        })
+    }
+
+    func flushPendingEdits() {
+        if pendingEdits || writingEdits { save() }
     }
 
     private func reportSave(_ ok: Bool) {
@@ -396,7 +412,7 @@ final class Store: ObservableObject {
     private func save(writeStyle: Bool = false) {
         pendingSave?.cancel()
         pendingSave = nil
-        sliderDirty = false
+        pendingEdits = false
         writeVersion &+= 1
         let snapshot = s
         reportSave(writer.sync { persist(snapshot, writeStyle: writeStyle) })
@@ -477,16 +493,5 @@ extension Color {
         guard UIColor(self).getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return self }
         return Color(hue: Double(h), saturation: Double(max(0, min(1, s * saturation))),
                      brightness: Double(max(0, min(1, b * brightness))))
-    }
-    // 压在这个颜色上的文字用黑还是白：按相对亮度选，亮的底色（默认的青柠色、黄、橙）配黑字，暗的配白字
-    var ikOnColor: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
-        let linear: (CGFloat) -> Double = { v in
-            let c = Double(max(0, min(1, v)))
-            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-        return luminance > 0.3 ? .black : .white
     }
 }

@@ -376,8 +376,8 @@ struct NotifyView: View {
 
             Section {
                 IKGlassChoice("停留时长", selection: $store.s.notifDuration, [("3 秒", 3.0), ("5 秒", 5.0), ("8 秒", 8.0)], menu: true)
-                IKSettingsColor("标题和应用名颜色", hex: $store.s.notifTitleColor)
-                IKSettingsColor("正文颜色", hex: $store.s.notifMessageColor)
+                IKSettingsColor("标题和应用名颜色", color: \.notifTitleColor)
+                IKSettingsColor("正文颜色", color: \.notifMessageColor)
                 IKSettingsToggle("横屏时消息飞过屏幕", isOn: $store.s.landscapeFly)
                 if store.s.landscapeFly {
                     IKGlassChoice("飞过时的动画", selection: $store.s.landscapeFlyStyle, [("彗星", 1), ("纸飞机", 2), ("跳跳", 3), ("声波", 5), ("每条随机", 4), ("简洁", 0)], menu: true)
@@ -1015,8 +1015,8 @@ struct LyricView: View {
 
     private var colorSection: some View {
         Section {
-            ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, hex: $store.s.lyricColor)
-            ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, hex: $store.s.titleColor, allowsDefault: true)
+            ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, color: \.lyricColor)
+            ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, color: \.titleColor, allowsDefault: true)
         } header: {
             Text("颜色")
         } footer: {
@@ -1132,7 +1132,7 @@ struct CoverView: View {
 
             Section {
                 IKSettingsToggle("播放进度环", isOn: $store.s.progressRing)
-                ColorModeRow(title: "进度环颜色", mode: $store.s.ringColorMode, hex: $store.s.ringColor)
+                ColorModeRow(title: "进度环颜色", mode: $store.s.ringColorMode, color: \.ringColor)
             } footer: {
                 Text("进度沿胶囊边缘从顶部顺时针走，走满一圈表示这首歌播完。")
             }
@@ -1330,7 +1330,7 @@ struct AppearanceView: View {
             }
 
             Section {
-                IKSettingsColor("强调色", hex: $store.s.accent)
+                IKSettingsColor("强调色", color: \.accent)
             } footer: {
                 Text("强调色用于岛上的音柱、默认歌词颜色及部分设置控件。")
             }
@@ -1607,11 +1607,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "首页和子菜单使用系统分组列表与开关。",
-        "岛形和逐字歌词在山景壁纸上预览，折射测试条纹可在外观页单独打开。",
-        "自定义颜色在半屏抽屉内试色，点完成保存。",
+        "设置滑杆采用系统样式，松手时保存最终数值。",
+        "颜色选择恢复 iOS 系统取色器，拖动选色时实时预览并合并保存。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.50", "设置采用系统分组与开关，山景壁纸预览逐字歌词"),
         ("0.7.49", "玻璃行失去首帧时交还系统控件"),
         ("0.7.48", "设置页能按的东西都是玻璃，内容贴着两边排"),
         ("0.7.47", "设置页改用系统列表排版，玻璃留给控件"),
