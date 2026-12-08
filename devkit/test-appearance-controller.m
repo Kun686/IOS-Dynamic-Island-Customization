@@ -151,13 +151,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(direct < IKFlyTokenBase && [controller isCurrentNotificationToken:direct], "direct island presentations preserve the actual route in the token");
     [controller dismissNotification];
     controller.orientation = UIInterfaceOrientationPortrait;
-    check([@{@"liquidGlass":@YES, @"defaultMusicView":@0, @"placement":@0} writeToFile:IKPrefsPath atomically:YES],
+    check([@{@"liquidGlass":@YES, @"defaultMusicView":@0, @"placement":@0,
+             @"lyricBaseColorMode":@2, @"lyricBaseColor":@"#EC9842", @"lyricFontStyle":@2} writeToFile:IKPrefsPath atomically:YES],
           "prepare the music style cycle");
     [prefs reload];
     [IKMusicCenter.shared h_setTitle:@"Fixture" artist:@"Artist" album:@"Album" duration:185 playing:YES];
     [controller refresh];
     IKIslandView *island = [controller valueForKey:@"island"];
     check(island.state == IKStateLyric, "start playback in lyrics view");
+    check(island.lyricFontStyle == 2 && prefs.lyricBaseColorMode == 2 && [island.lyricBaseColor isEqual:prefs.lyricBaseColor],
+          "persisted unsung color and face reach the shipping controller");
     // Drive the production controller and read the actual highlighter at a fixed playhead.
     [IKMusicCenter.shared setValue:@NO forKey:@"isPlaying"]; // harness clock is 60 when paused
     // The first appearance is animated; measure at the normal expanded geometry.

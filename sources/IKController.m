@@ -1393,12 +1393,14 @@ static NSInteger IKStateKind(IKState state) {
         self.artworkColor = [self dominantColorOfImage:m.artwork];
     }
     self.island.lyricColor = [self colorForMode:p.lyricColorMode custom:p.lyricColor];
+    self.island.lyricBaseColor = p.lyricBaseColorMode == 3 ? nil : [self colorForMode:p.lyricBaseColorMode custom:p.lyricBaseColor];
     self.island.titleColor = [self colorForMode:p.titleColorMode custom:p.titleColor];
     self.island.ringColor = [self colorForMode:p.ringColorMode custom:p.ringColor];
     self.island.notifTitleColor = p.notifTitleColor;
     self.island.notifMessageColor = p.notifMessageColor;
     self.island.lyricEffect = p.lyricEffect;
     self.island.lyricFontSize = p.lyricFontSize;
+    self.island.lyricFontStyle = p.lyricFontStyle;
 
     BOOL playing = m.isPlaying || (demo && !musicOn);
     BOOL spin = p.spinEnabled && (playing || !p.pauseStopsSpin);

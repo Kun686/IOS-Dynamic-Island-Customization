@@ -164,8 +164,11 @@ struct AppearanceSettingsTest {
 
         let fields: [(WritableKeyPath<Settings, String>, String)] = [
             (\.lyricColor, "#334455"), (\.titleColor, "#EEEEEE"), (\.ringColor, "#808080"),
-            (\.notifTitleColor, "#294F80"), (\.notifMessageColor, "#000000"), (\.accent, "#CC2460")
+            (\.notifTitleColor, "#294F80"), (\.notifMessageColor, "#000000"), (\.accent, "#CC2460"),
+            (\.lyricBaseColor, "#F6AD67")
         ]
+        store.s.lyricBaseColorMode = 2
+        store.s.lyricFontStyle = 3
         for (field, hex) in fields {
             store.colorSelection(for: field).wrappedValue = Color(hex: hex)
         }
@@ -175,11 +178,17 @@ struct AppearanceSettingsTest {
             check(reopened.colorSelection(for: field).wrappedValue.hexString == hex, "picker reopens at " + hex)
         }
         check(reopened.s.lyricColorMode == 2 && !store.saveFailed, "custom source survives reopening")
+        check(reopened.s.lyricBaseColorMode == 2 && reopened.s.lyricFontStyle == 3, "unsung color and lyric face survive reopening")
+        let legacyLyrics = Settings(dict: ["lyricColorMode": 2, "lyricColor": "#123456"])
+        check(legacyLyrics.lyricBaseColorMode == 3 && legacyLyrics.lyricFontStyle == 0 && legacyLyrics.lyricColor == "#123456",
+              "older preferences keep their sung color and theme defaults")
+        let invalidLyrics = Settings(dict: ["lyricBaseColorMode": -1, "lyricFontStyle": 88])
+        check(invalidLyrics.lyricBaseColorMode == 3 && invalidLyrics.lyricFontStyle == 0, "invalid picker values use the defaults")
         lyric.wrappedValue = .white
         store.s.notif = false
         check(saved()?["lyricColor"] as? String == "#FFFFFF" && saved()?["notif"] as? Bool == false,
               "an ordinary toggle commits its value and the pending color")
-        print("System color binding: 120 selections coalesced, live save, six colors flushed and reopened")
+        print("System color binding: 120 selections coalesced, seven colors and lyric font reopened")
         let old = Settings(dict: ["landscapeFlyStyle": 4])
         check(!old.liquidGlass && old.landscapeFlyOpacity == 100, "classic defaults for missing keys")
         check(old.landscapeFlyStyle == 4, "preserve an existing random selection")

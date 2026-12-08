@@ -312,8 +312,11 @@ struct Settings {
     var progressRing = true
     var lyricEffect = 1        // 0 无 / 1 逐行填色 / 2 淡入
     var lyricFontSize = 16.0
+    var lyricFontStyle = 0
     var lyricShift = 0.0       // 歌词时间微调（秒）：正数让歌词提前，−2…2
     var lyricColorMode = 0     // 0 强调色 / 1 跟随封面 / 2 自定义
+    var lyricBaseColorMode = 3 // 默认由胶囊主题决定未唱文字的透明度
+    var lyricBaseColor = "#FFFFFF"
     var titleColorMode = 3     // 同上，另有 3 默认白色
     var ringColorMode = 1
     var lyricColor = "#B8F34A"
@@ -417,8 +420,11 @@ struct Settings {
         progressRing = d["progressRing"] as? Bool ?? progressRing
         lyricEffect = d["lyricEffect"] as? Int ?? lyricEffect
         lyricFontSize = d["lyricFontSize"] as? Double ?? lyricFontSize
+        if let font = d["lyricFontStyle"] as? Int, (0...3).contains(font) { lyricFontStyle = font }
         lyricShift = max(-2, min(2, d["lyricShift"] as? Double ?? lyricShift))
         lyricColorMode = d["lyricColorMode"] as? Int ?? lyricColorMode
+        if let mode = d["lyricBaseColorMode"] as? Int, (0...3).contains(mode) { lyricBaseColorMode = mode }
+        lyricBaseColor = d["lyricBaseColor"] as? String ?? lyricBaseColor
         titleColorMode = d["titleColorMode"] as? Int ?? titleColorMode
         ringColorMode = d["ringColorMode"] as? Int ?? ringColorMode
         lyricColor = d["lyricColor"] as? String ?? lyricColor
@@ -442,6 +448,7 @@ struct Settings {
             "spinSeconds": spinSeconds, "notifDuration": notifDuration,
             "notifApps": notifApps, "accent": accent, "placement": placement, "progressRing": progressRing,
             "lyricEffect": lyricEffect, "lyricFontSize": lyricFontSize, "lyricShift": lyricShift,
+            "lyricFontStyle": lyricFontStyle, "lyricBaseColorMode": lyricBaseColorMode, "lyricBaseColor": lyricBaseColor,
             "lyricColorMode": lyricColorMode, "ringColorMode": ringColorMode,
             "lyricColor": lyricColor, "ringColor": ringColor,
             "titleColorMode": titleColorMode, "titleColor": titleColor, "songTitleColor": titleColor,

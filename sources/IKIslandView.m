@@ -216,6 +216,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
 @property (nonatomic) CGFloat anchor;
 @property (nonatomic, copy, readonly) NSString *text;
 - (void)setText:(NSString *)text change:(IKLineChange)change;
+- (void)cancelTextTransition;
 // duration > 0：这一行在 duration 秒内唱完。fill 为 YES 时高亮从左到右铺开，过长的文字跟着进度向左滚动。
 // duration <= 0：没有时间信息，整行直接高亮；过长时来回缓慢滚动。
 // playing 为 NO 时停在当前位置
@@ -282,6 +283,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     _font = font;
     self.baseLabel.font = font;
     self.topLabel.font = font;
+    self.fillTimes = nil; // Different glyph advances can have the same total line width.
     [self measure];
 }
 
@@ -333,6 +335,12 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     [self invalidate];
 }
 
+- (void)cancelTextTransition {
+    [self.ghost removeFromSuperview];
+    [self.track.layer removeAnimationForKey:@"ik.lineRise"];
+    [self.track.layer removeAnimationForKey:@"ik.lineFade"];
+}
+
 - (void)setText:(NSString *)text change:(IKLineChange)change {
     NSString *t = text ?: @"";
     if ([t isEqualToString:self.text]) return;
@@ -345,7 +353,7 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     NSTimeInterval duration = push ? 0.3 : 0.2;
     // 位移只走半行左右，主要靠淡入淡出：行很矮（悬挂歌词 16pt）时，字被行的上沿切掉的部分就很少
     CGFloat travel = MAX(5, MIN(self.bounds.size.height * 0.5, 11));
-    [self.ghost removeFromSuperview];
+    [self cancelTextTransition];
     if (animate && self.text.length) {
         // Preserve the departing line's visible fill, including a partially sung word.
         UIView *ghost = self.fill ? [self.track snapshotViewAfterScreenUpdates:NO] : nil;
@@ -734,6 +742,7 @@ typedef NS_ENUM(NSInteger, IKTextKind) {
 @property (nonatomic, strong) IKLineView *row2;
 @property (nonatomic, copy) NSArray<NSString *> *lyricsBefore, *lyricsAfter;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *contextLabels;
+@property (nonatomic, strong) UIFont *contextFont;
 @property (nonatomic) BOOL iconRound;
 @property (nonatomic) IKTextKind textKind;
 @property (nonatomic, strong) CADisplayLink *sizeLink;
@@ -792,6 +801,8 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     BOOL _dropMoving, _changingGlassStyle;
     CGRect _startCover, _startBars;
     UIView *_textPlane, *_outgoingClip;
+    UIView *_lyricViewport, *_lyricContent, *_outgoingLyrics;
+    BOOL _lyricContextChanged;
     UIImageView *_outgoingText;
     CGRect _startRows[2];
     CGFloat _startRowAlpha[2];
@@ -903,6 +914,12 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
         _recordLabel.hidden = YES;
         _textPlane = [[UIView alloc] initWithFrame:_content.bounds];
         _textPlane.clipsToBounds = YES;
+        _lyricViewport = [UIView new];
+        _lyricViewport.clipsToBounds = YES;
+        _lyricViewport.hidden = YES;
+        _lyricContent = [UIView new];
+        [_lyricViewport addSubview:_lyricContent];
+        [_textPlane addSubview:_lyricViewport];
         [_textPlane addSubview:_row1];
         [_textPlane addSubview:_row2];
         for (UIView *v in @[_cover, _barsView, _iconView, _appLabel, _textPlane, _recordDot, _recordLabel]) [_content addSubview:v];
@@ -936,8 +953,8 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
             break;
         case IKTextKindLyric:
             // 双行：第一行歌名（自己的颜色，不带高亮），第二行歌词。单行：只有歌词
-            if (self.lyricLines >= 2) { h2 = lyric; }
-            else { c1 = dim; h1 = lyric; }
+            if (self.lyricLines >= 2) { c2 = self.lyricBaseColor ?: dim; h2 = lyric; }
+            else { c1 = self.lyricBaseColor ?: dim; h1 = lyric; }
             break;
         case IKTextKindPlain:
             break;
@@ -957,20 +974,47 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     self.ring.layer.borderColor = (self.ringColor ?: self.accent).CGColor;
 }
 
-- (void)applyFonts {
-    CGFloat size = self.lyricFontSize;
-    if (self.state == IKStateLyricHang) {
-        // 悬挂歌词的字要小，才能塞进开孔下面那一条
-        CGFloat small = MAX(11, MIN(13, size - 4));
-        self.row1.font = [UIFont systemFontOfSize:small weight:UIFontWeightMedium];
-        self.row2.font = self.row1.font;
-        return;
+static UIFont *IKLyricFont(CGFloat size, UIFontWeight weight, NSInteger style) {
+    if (style == 1) weight = UIFontWeightLight;
+    if (style == 2) weight = UIFontWeightHeavy;
+    UIFont *system = [UIFont systemFontOfSize:size weight:weight];
+    if (style == 3) {
+        UIFont *songti = [UIFont fontWithName:@"STSongti-SC-Regular" size:size];
+        if (songti) return songti;
+        UIFontDescriptor *serif = [system.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
+        if (serif) return [UIFont fontWithDescriptor:serif size:size];
     }
-    self.row1.font = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
-    self.row2.font = [UIFont systemFontOfSize:MAX(11, size - 3) weight:UIFontWeightRegular];
+    return system;
+}
+
+- (void)applyFonts {
+    BOOL hang = self.state == IKStateLyricHang;
+    CGFloat first = hang ? MAX(11, MIN(13, self.lyricFontSize - 4)) : self.lyricFontSize;
+    CGFloat second = hang ? first : MAX(11, self.lyricFontSize - 3);
+    NSInteger style = self.textKind == IKTextKindLyric ? self.lyricFontStyle : 0;
+    BOOL two = self.lyricLines >= 2;
+    self.row1.font = IKLyricFont(first, hang ? UIFontWeightMedium : UIFontWeightBold, two ? 0 : style);
+    self.row2.font = IKLyricFont(second, hang ? UIFontWeightMedium : UIFontWeightRegular, two ? style : 0);
+    self.contextFont = IKLyricFont(two ? second : first, UIFontWeightRegular, style);
+    [self setNeedsLayout];
+}
+
+- (void)setTextKind:(IKTextKind)kind {
+    if (_textKind == kind) return;
+    [self cancelLyricTransition];
+    _textKind = kind;
+    [self applyFonts];
+}
+
+- (void)setLyricFontStyle:(NSInteger)style {
+    if (_lyricFontStyle == style) return;
+    [self cancelLyricTransition];
+    _lyricFontStyle = style;
+    [self applyFonts];
 }
 
 - (void)setLyricColor:(UIColor *)lyricColor { _lyricColor = lyricColor; [self applyTextStyles]; }
+- (void)setLyricBaseColor:(UIColor *)color { _lyricBaseColor = color; [self applyTextStyles]; }
 - (void)setTitleColor:(UIColor *)titleColor { _titleColor = titleColor; [self applyTextStyles]; }
 - (void)setRingColor:(UIColor *)ringColor { _ringColor = ringColor; [self applyTextStyles]; }
 - (void)setNotifTitleColor:(UIColor *)color { _notifTitleColor = color; [self applyTextStyles]; }
@@ -978,11 +1022,13 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 
 - (void)setLyricFontSize:(CGFloat)size {
     if (fabs(_lyricFontSize - size) < 0.1) return;
+    [self cancelLyricTransition];
     _lyricFontSize = size;
     [self applyFonts];
 }
 
 - (void)setState:(IKState)state {
+    if (_state != state) [self cancelLyricTransition];
     BOOL hangChanged = (state == IKStateLyricHang) != (_state == IKStateLyricHang);
     if (state != IKStateLyric && state != IKStateLyricHang && state != IKStateMusicCompact) [self endStyleChange];
     _state = state;
@@ -1126,6 +1172,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (!self.window && _dropMoving) [self finishGlassMorph];
+    if (!self.window) [self cancelLyricTransition];
     [self updateGlowAnimations];
 }
 
@@ -1244,7 +1291,9 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
 
 - (void)setLyricLines:(NSInteger)lyricLines {
     if (_lyricLines == lyricLines) return;
+    [self cancelLyricTransition];
     _lyricLines = lyricLines;
+    [self applyFonts];
     [self applyTextStyles];
     [self setNeedsLayout];
 }
@@ -1444,6 +1493,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     before = before ?: @[];
     after = after ?: @[];
     if ([before isEqual:self.lyricsBefore] && [after isEqual:self.lyricsAfter]) return;
+    _lyricContextChanged = YES;
     self.lyricsBefore = before;
     self.lyricsAfter = after;
     [self setNeedsLayout];
@@ -1526,14 +1576,49 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     [self setLyric:lyric title:title words:nil lineDuration:lineDuration elapsed:elapsed playing:playing];
 }
 
+- (UIView *)snapshotExpandedLyrics {
+    UILabel *first = self.contextLabels.firstObject;
+    BOOL hasNeighbors = (first && !first.hidden) || self.lyricsBefore.count || self.lyricsAfter.count;
+    if (!hasNeighbors || _lyricViewport.hidden || CGRectIsEmpty(_lyricViewport.bounds) ||
+        !self.textContentVisible || _changingGlassStyle || _dropMoving || self.resizingShell) return nil;
+    // Capture only the previous lyric band, including an interrupted transition.
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:_lyricViewport.bounds.size];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CALayer *shown = self->_lyricViewport.layer.presentationLayer ?: self->_lyricViewport.layer;
+        [shown renderInContext:ctx.CGContext];
+    }];
+    return [[UIImageView alloc] initWithImage:image];
+}
+
 - (void)setLyric:(NSString *)lyric title:(NSString *)title words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
-    self.textKind = IKTextKindLyric;
-    [self applyTextStyles];
     BOOL two = self.lyricLines >= 2;
     IKLineView *lyricRow = two ? self.row2 : self.row1;
-    // 换句的动画只作用在歌词这一行；歌名只有自己的文字变了才淡入一次
-    IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone : (self.lyricEffect == 2 ? IKLineChangeFade : IKLineChangePush);
+    BOOL newCue = _lyricContextChanged || ![lyricRow.text isEqual:lyric ?: @""];
+    _lyricContextChanged = NO;
+    IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone :
+        (self.lyricEffect == 2 || [self reduceGlassMotion] ? IKLineChangeFade : IKLineChangePush);
+    UIView *outgoing = newCue && change != IKLineChangeNone && self.textKind == IKTextKindLyric ? [self snapshotExpandedLyrics] : nil;
+    CGRect oldViewport = _lyricViewport.frame;
+    CGFloat fromY = NAN;
+    if (outgoing) {
+        if (change == IKLineChangePush) {
+            NSInteger neighbor = [self.lyricsBefore.firstObject isEqual:lyricRow.text] ? 1 :
+                ([self.lyricsAfter.firstObject isEqual:lyricRow.text] ? -1 : 0);
+            if (neighbor) {
+                fromY = CGRectGetMidY(lyricRow.frame) + neighbor * (ceil(self.contextFont.lineHeight) + 3);
+                for (UILabel *label in self.contextLabels) {
+                    if (label.hidden || label.tag != neighbor) continue;
+                    fromY = [label.text isEqual:lyric] ? CGRectGetMidY(label.frame) : NAN;
+                    break;
+                }
+            }
+        }
+        [self cancelLyricTransition];
+        [lyricRow cancelTextTransition];
+    }
+    self.textKind = IKTextKindLyric;
+    [self applyTextStyles];
     if (two) {
         [self.row1 setText:title change:IKLineChangeFade];
         [self.row1 setDuration:0 elapsed:0 playing:playing fill:NO];
@@ -1541,8 +1626,64 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         [self.row2 setText:@"" change:IKLineChangeNone];
         [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
     }
-    [lyricRow setText:lyric change:change];
+    [lyricRow setText:lyric change:outgoing ? IKLineChangeNone : change];
     [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(self.lyricEffect == 1) words:words];
+    if (outgoing) {
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        if (!_lyricViewport.hidden) {
+            outgoing.frame = CGRectOffset(oldViewport, -_lyricViewport.frame.origin.x, -_lyricViewport.frame.origin.y);
+            CGFloat distance = isfinite(fromY) ? fromY - CGRectGetMidY(lyricRow.frame) : 0;
+            [self transitionLyricContentFrom:outgoing distance:distance];
+        }
+    }
+}
+
+// Both layers are clipped by the same viewport. Only this incoming layer owns
+// a live fill mask; the outgoing image keeps its last visible word progress.
+- (void)transitionLyricContentFrom:(UIView *)outgoing distance:(CGFloat)distance {
+    _outgoingLyrics = outgoing;
+    outgoing.alpha = 0;
+    [_lyricViewport addSubview:outgoing];
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        [outgoing removeFromSuperview];
+        if (self->_outgoingLyrics == outgoing) self->_outgoingLyrics = nil;
+    }];
+    NSTimeInterval duration = fabs(distance) > 0.1 ? 0.30 : 0.20;
+    for (UIView *view in @[_lyricContent, outgoing]) {
+        BOOL incoming = view == _lyricContent;
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = incoming ? @0 : @1;
+        fade.toValue = incoming ? @1 : @0;
+        fade.duration = duration;
+        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        IKAddTransition(view.layer, fade, @"ik.lyricFade");
+        if (fabs(distance) > 0.1) {
+            CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+            move.fromValue = @(incoming ? distance : 0);
+            move.toValue = @(incoming ? 0 : -distance);
+            move.duration = duration;
+            move.timingFunction = fade.timingFunction;
+            IKAddTransition(view.layer, move, @"ik.lyricMove");
+        }
+    }
+    [CATransaction commit];
+}
+
+- (void)cancelLyricTransition {
+    [_lyricContent.layer removeAnimationForKey:@"ik.lyricFade"];
+    [_lyricContent.layer removeAnimationForKey:@"ik.lyricMove"];
+    [_outgoingLyrics removeFromSuperview];
+    _outgoingLyrics = nil;
+}
+
+- (void)setLyricEffect:(NSInteger)effect {
+    if (_lyricEffect == effect) return;
+    _lyricEffect = effect;
+    [self cancelLyricTransition];
+    [self.row1 cancelTextTransition];
+    [self.row2 cancelTextTransition];
 }
 
 #pragma mark 通知、音柱、进度环
@@ -1743,6 +1884,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
             [text renderInContext:ctx.CGContext];
         }];
     }
+    [self cancelLyricTransition];
     [_outgoingClip removeFromSuperview];
     _outgoingClip = nil;
     _outgoingText = nil;
@@ -1763,9 +1905,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         _startRowAlpha[i] = row.hidden ? 0 : row.alpha;
         row.followsStyleMorph = YES;
         row.alpha = 0;
-        [row.ghost removeFromSuperview];
-        [row.track.layer removeAnimationForKey:@"ik.lineFade"];
-        [row.track.layer removeAnimationForKey:@"ik.lineRise"];
+        [row cancelTextTransition];
     }
     for (UILabel *label in self.contextLabels) label.alpha = 0;
 }
@@ -2168,31 +2308,53 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     after = MIN((NSInteger)self.lyricsAfter.count, slots - before);
     NSInteger count = before + after;
     for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
-    if (!count) return;
+    if (!slots) {
+        if (!_lyricViewport.hidden) {
+            [self cancelLyricTransition];
+            for (IKLineView *line in @[self.row1, self.row2])
+                if (line.superview == _lyricContent) [_textPlane addSubview:line];
+            _lyricViewport.hidden = YES;
+        }
+        return;
+    }
 
     CGFloat height = heading + active + count * pitch;
     CGFloat offset = self.lyricAlignment == 3 ? self.lyricOffsetY : 0;
     CGFloat y = top + MAX(0, MIN(bottom - top - height, (bottom - top - height) / 2 + offset));
     CGRect row = current.frame;
-    if (two) {
+    if (two && count) {
         CGRect title = self.row1.frame;
         title.origin.y = y;
         self.row1.frame = title;
         y += heading;
     }
-    row.origin.y = y + before * pitch;
-    current.frame = row;
+    if (count) {
+        row.origin.y = y + before * pitch;
+        current.frame = row;
+    }
+    // Children keep their capsule-local layout coordinates. Only the visible
+    // lyric band moves during a cue change; nothing can cross into the heading or cutout.
+    CGFloat clipTop = two ? MAX(top, CGRectGetMaxY(self.row1.frame)) : top;
+    CGRect clip = CGRectMake(0, clipTop, size.width, MAX(0, bottom - clipTop));
+    if (_outgoingLyrics && !CGRectEqualToRect(clip, _lyricViewport.frame)) [self cancelLyricTransition];
+    _lyricViewport.frame = clip;
+    _lyricViewport.hidden = NO;
+    _lyricContent.frame = CGRectOffset(_textPlane.bounds, 0, -clipTop);
+    IKLineView *other = two ? self.row1 : self.row2;
+    if (other.superview == _lyricContent) [_textPlane addSubview:other];
+    if (current.superview != _lyricContent) [_lyricContent addSubview:current];
     if (!self.contextLabels) self.contextLabels = [NSMutableArray array];
     for (NSInteger i = 0; i < count; ++i) {
         if (i == (NSInteger)self.contextLabels.count) {
             UILabel *label = [UILabel new];
             label.lineBreakMode = NSLineBreakByTruncatingTail;
-            [_textPlane addSubview:label];
+            [_lyricContent addSubview:label];
             [self.contextLabels addObject:label];
         }
         UILabel *label = self.contextLabels[i];
         label.hidden = NO;
-        label.font = [UIFont systemFontOfSize:current.font.pointSize weight:UIFontWeightRegular];
+        label.tag = i < before ? i - before : i - before + 1;
+        label.font = self.contextFont;
         label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:0.68];
         label.text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
         CGFloat width = MIN(row.size.width, ceil(label.intrinsicContentSize.width));

@@ -233,6 +233,9 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.notifMessageColor = IKColorFromHex(d[@"notifMessageColor"], [UIColor colorWithWhite:1 alpha:0.66]);
 
     self.lyricColorMode = (NSInteger)n(@"lyricColorMode", 0);
+    NSInteger baseMode = [d[@"lyricBaseColorMode"] isKindOfClass:NSNumber.class] ? [d[@"lyricBaseColorMode"] integerValue] : 3;
+    self.lyricBaseColorMode = baseMode >= 0 && baseMode <= 3 ? baseMode : 3;
+    self.lyricBaseColor = IKColorFromHex(d[@"lyricBaseColor"], UIColor.whiteColor);
     self.titleColorMode = (NSInteger)n(@"titleColorMode", 3);
     self.ringColorMode  = (NSInteger)n(@"ringColorMode", 1);
     self.lyricColor     = IKColorFromHex(d[@"lyricColor"], lime);
@@ -240,6 +243,8 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.ringColor      = IKColorFromHex(d[@"ringColor"], lime);
     self.lyricEffect    = (NSInteger)n(@"lyricEffect", 1);
     self.lyricFontSize  = MIN(18, MAX(13, n(@"lyricFontSize", 16)));
+    NSInteger font = [d[@"lyricFontStyle"] isKindOfClass:NSNumber.class] ? [d[@"lyricFontStyle"] integerValue] : 0;
+    self.lyricFontStyle = font >= 0 && font <= 3 ? font : 0;
     self.lyricShift     = clamp(n(@"lyricShift", 0), -2, 2);
 }
 

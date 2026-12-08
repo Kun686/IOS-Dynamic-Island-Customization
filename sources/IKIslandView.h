@@ -49,20 +49,22 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 
 // 文字外观。歌名和歌词各用各的颜色
 @property (nonatomic, strong) UIColor *lyricColor;
+@property (nonatomic, strong) UIColor *lyricBaseColor; // nil uses the theme's unsung text color
 @property (nonatomic, strong) UIColor *titleColor;
 @property (nonatomic, strong) UIColor *ringColor;
 @property (nonatomic, strong) UIColor *notifTitleColor;
 @property (nonatomic, strong) UIColor *notifMessageColor;
 @property (nonatomic) NSInteger lyricEffect;   // 0 无；1 逐行填色；2 淡入
 @property (nonatomic) CGFloat lyricFontSize;
+@property (nonatomic) NSInteger lyricFontStyle; // 0 system, 1 light, 2 heavy, 3 serif
 
 // 通知：第一行标题，第二行正文。过长时截断
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message;
 // 播放器没有上报歌词时：第一行歌名，第二行歌手。不填色，过长时来回滚动
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing;
-// 一句带时间的歌词：换句时只有歌词这一行上滑切换，并在 lineDuration 内从左到右填色，
+// 一句带时间的歌词：可见歌词一起换句，在播行在 lineDuration 内从左到右填色，
 // 过长的歌词跟着填色进度向左滚动。title 是歌名，只在双行时显示在歌词上方，不参与歌词的动画。
-// lineDuration <= 0 表示没有时间信息（整行直接高亮）
+// lineDuration <= 0 表示没有时间信息，填色模式下只显示底色
 - (void)setLyric:(NSString *)lyric title:(NSString *)title
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
 // words：这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。有它时填色按字走，没有时整句匀速

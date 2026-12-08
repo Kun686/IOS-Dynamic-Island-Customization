@@ -23,10 +23,12 @@
 
 @interface IKMotionFixture : IKIslandView
 @property (nonatomic) BOOL reduced;
+@property (nonatomic) BOOL fixtureVisible;
 @property (nonatomic) BOOL noClock;
 @property (nonatomic) NSProcessInfoThermalState fixtureHeat;
 @end
 @implementation IKMotionFixture
+- (BOOL)isTextContentVisible { return self.fixtureVisible || [super isTextContentVisible]; }
 - (BOOL)reduceGlassMotion { return self.reduced; }
 - (NSProcessInfoThermalState)shellThermalState { return self.fixtureHeat; }
 - (void)setFixtureHeat:(NSProcessInfoThermalState)heat {
@@ -814,8 +816,189 @@ static void verifyAdaptiveLyrics(void) {
     for (UILabel *label in [v valueForKey:@"contextLabels"]) check(label.hidden, "notification has no stale lyric rows");
 }
 
+static void verifyLyricInk(UIView *row) {
+    size_t w = ceil(row.bounds.size.width * 2), h = ceil(row.bounds.size.height * 2);
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, w, h, 8, w * 4, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(rgb);
+    check(bitmap != NULL, "create the lyric color sample");
+    CGContextScaleCTM(bitmap, 2, 2);
+    [row.layer renderInContext:bitmap];
+    const uint8_t *pixels = CGBitmapContextGetData(bitmap);
+    NSUInteger blue = 0, orange = 0, blueX = 0, orangeX = 0;
+    for (NSUInteger i = 0; i < w*h; i++) {
+        const uint8_t *p = pixels + 4*i;
+        if (p[3] < 70) continue;
+        if (p[2] > p[0]+35 && p[2] > p[1]) { blue++; blueX += i % w; }
+        if (p[0] > p[2]+35 && p[0] > p[1]) { orange++; orangeX += i % w; }
+    }
+    CGContextRelease(bitmap);
+    check(blue > 8 && orange > 8 && blueX/(double)blue < orangeX/(double)orange,
+          "rendered sung glyphs are blue on the left and unsung glyphs orange on the right");
+}
+
+// Optional offscreen contact sheet at the two endpoints and midpoint of the installed
+// symmetric ease-in/out. These are UIKit model-layer samples, not device screenshots.
+static void recordLyricFrames(IKIslandView *island, UIView *incoming, UIView *outgoing, CABasicAnimation *move) {
+    NSString *path = NSProcessInfo.processInfo.environment[@"IK_LYRIC_FRAMES"];
+    if (!path.length) return;
+    CGSize size = island.bounds.size;
+    CGFloat panel = size.height + 32;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 2;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size.width + 20, 3*panel + 10) format:format];
+    UIImage *sheet = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor colorWithWhite:0.13 alpha:1] setFill];
+        UIRectFill(CGRectMake(0, 0, size.width + 20, 3*panel + 10));
+        NSArray *captions = @[@"换句开始", @"过渡中点 · 150 ms", @"换句结束 · 300 ms"];
+        for (NSUInteger i = 0; i < 3; i++) {
+            CGFloat t = i / 2.0, distance = [move.fromValue doubleValue];
+            incoming.layer.opacity = t;
+            outgoing.layer.opacity = 1-t;
+            incoming.layer.transform = CATransform3DMakeTranslation(0, (1-t)*distance, 0);
+            outgoing.layer.transform = CATransform3DMakeTranslation(0, -t*distance, 0);
+            [captions[i] drawAtPoint:CGPointMake(12, i*panel + 5) withAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:12], NSForegroundColorAttributeName:UIColor.whiteColor}];
+            CGContextSaveGState(ctx.CGContext);
+            CGContextTranslateCTM(ctx.CGContext, 10, i*panel + 25);
+            [island.layer renderInContext:ctx.CGContext];
+            CGContextRestoreGState(ctx.CGContext);
+        }
+        outgoing.layer.transform = CATransform3DIdentity;
+    }];
+    check([UIImagePNGRepresentation(sheet) writeToFile:path atomically:YES], "write the three expanded-lyric frames");
+}
+
+static void verifyLyricChanges(void) {
+    CGRect frame = CGRectMake(0, 0, 335, 164);
+    IKMotionFixture *v = [[IKMotionFixture alloc] initWithFrame:frame];
+    v.fixtureVisible = YES; // Catalyst command-line tests have no window server.
+    v.state = IKStateLyric;
+    v.lyricLines = 2;
+    v.coversCutout = YES;
+    v.cutoutBand = 37;
+    v.lyricColor = [UIColor colorWithRed:0.36 green:0.78 blue:1 alpha:1];
+    v.lyricBaseColor = UIColor.systemOrangeColor;
+    NSArray *lyrics = @[@"月升时路灯亮起", @"潮水轻轻拍打沙岸", @"星光铺满来时的路", @"海风轻轻掠过耳边",
+                        @"远山倒映在水面上", @"晨风吹过寂静街道", @"踏上归途"];
+    __block double elapsed = 3.6;
+    void (^show)(NSUInteger) = ^(NSUInteger index) {
+        NSArray *past = [lyrics subarrayWithRange:NSMakeRange(0, index)].reverseObjectEnumerator.allObjects;
+        NSArray *future = [lyrics subarrayWithRange:NSMakeRange(index + 1, lyrics.count - index - 1)];
+        [v setLyricContextBefore:past after:future];
+        [v setLyric:lyrics[index] title:@"海岸线" lineDuration:4 elapsed:elapsed playing:NO];
+        [v layoutIfNeeded];
+    };
+    show(2);
+    UIView *title = [v valueForKey:@"row1"], *row = [v valueForKey:@"row2"];
+    UIView *content = row.superview, *clip = content.superview;
+    check(clip.clipsToBounds && title.superview != content && CGRectGetMinY(clip.frame) >= CGRectGetMaxY(title.frame),
+          "the expanded lyric viewport excludes the heading and physical cutout");
+    NSUInteger visible = 0;
+    for (UILabel *label in [v valueForKey:@"contextLabels"]) {
+        if (label.hidden) continue;
+        check(label.superview == content, "every visible neighbor shares the live karaoke row's transition");
+        visible++;
+    }
+    check(visible >= 3, "expanded test exercises several neighbor rows");
+    elapsed = 0;
+    show(3);
+    UIView *out = [v valueForKey:@"outgoingLyrics"];
+    CABasicAnimation *move = (id)[content.layer animationForKey:@"ik.lyricMove"];
+    CABasicAnimation *exit = (id)[out.layer animationForKey:@"ik.lyricMove"];
+    check(out.superview == clip && move.fromValue && [move.fromValue doubleValue] > 8 &&
+          [exit.toValue doubleValue] == -[move.fromValue doubleValue] && move.duration == exit.duration &&
+          [content.layer animationForKey:@"ik.lyricFade"] && [out.layer animationForKey:@"ik.lyricFade"],
+          "forward cue animates both complete lyric blocks through one row, with a matched fade");
+    recordLyricFrames(v, content, out, move);
+    check(![title.layer animationForKey:@"ik.lyricMove"] && ![[row valueForKey:@"track"] layer].animationKeys.count,
+          "the title stays fixed and the current row has no second entrance");
+    show(3);
+    check([v valueForKey:@"outgoingLyrics"] == out, "a repeated playback tick leaves the transition running");
+    show(2);
+    check(!out.superview && clip.subviews.count == 2 &&
+          [[(CABasicAnimation *)[content.layer animationForKey:@"ik.lyricMove"] fromValue] doubleValue] < 0,
+          "reversing replaces the outgoing block and moves in the opposite direction");
+    v.frame = CGRectMake(0, 0, frame.size.width, 60);
+    [v layoutIfNeeded];
+    check(![v valueForKey:@"outgoingLyrics"] && clip.hidden && row.superview == title.superview,
+          "shrinking to two rows cancels the outgoing block without disturbing the current lyric");
+    v.frame = frame;
+    [v layoutIfNeeded];
+    show(6);
+    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
+          "a discontinuous seek fades without scrolling through unrelated lyrics");
+    v.reduced = YES;
+    show(5);
+    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
+          "reduced motion crossfades the whole lyric block");
+    v.reduced = NO;
+    v.lyricEffect = 2;
+    show(4);
+    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
+          "fade mode never adds a vertical slide");
+    v.lyricEffect = 0;
+    show(3);
+    check(![v valueForKey:@"outgoingLyrics"] && ![content.layer animationForKey:@"ik.lyricFade"],
+          "no-effect mode clears the interrupted transition");
+
+    v.lyricEffect = 1;
+    [v setLyricContextBefore:@[@"前奏", @"起拍", @"序曲"] after:@[@"副歌", @"尾声", @"余音"]];
+    [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:3 playing:NO];
+    [v layoutIfNeeded];
+    [v setLyricContextBefore:@[@"副歌", @"前奏", @"起拍"] after:@[@"尾声", @"余音"]];
+    [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:0 playing:NO];
+    CALayer *repeatMask = [row valueForKey:@"fillMask"];
+    check([[(CABasicAnimation *)[content.layer animationForKey:@"ik.lyricMove"] fromValue] doubleValue] > 0 &&
+          repeatMask && repeatMask.transform.m11 < 0.02, "consecutive identical lyrics move their neighbors and restart the word mask");
+    elapsed = 2;
+    NSString *prefix = @"Wi", *fontLine = @"Wi山海之间";
+    NSArray *words = @[@{@"location":@0, @"length":@(prefix.length), @"start":@0, @"end":@0.6},
+                       @{@"location":@(prefix.length), @"length":@(fontLine.length - prefix.length), @"start":@3, @"end":@4}];
+    [v setLyric:fontLine title:@"海岸线" words:words lineDuration:4 elapsed:elapsed playing:NO];
+    [v layoutIfNeeded];
+    UILabel *base = [row valueForKey:@"baseLabel"], *fill = [row valueForKey:@"topLabel"];
+    UILabel *heading = [title valueForKey:@"baseLabel"];
+    UIFont *headingFont = heading.font;
+    NSMutableSet *fonts = [NSMutableSet set];
+    NSMutableSet *glyphs = [NSMutableSet set];
+    for (NSInteger style = 0; style <= 3; style++) {
+        v.lyricFontStyle = style;
+        [v layoutIfNeeded];
+        [fonts addObject:base.font.fontDescriptor];
+        UIGraphicsImageRenderer *sample = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(60, 30)];
+        UIImage *ink = [sample imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [@"山海" drawAtPoint:CGPointZero withAttributes:@{NSFontAttributeName:base.font, NSForegroundColorAttributeName:UIColor.blackColor}];
+        }];
+        [glyphs addObject:UIImagePNGRepresentation(ink)];
+        UILabel *neighbor = [[v valueForKey:@"contextLabels"] firstObject];
+        check([fill.font isEqual:base.font] && [neighbor.font isEqual:base.font] &&
+              [heading.font isEqual:headingFont], "lyric faces reach both ink layers and neighbors only");
+        NSDictionary *attributes = @{NSFontAttributeName:base.font};
+        CGFloat totalWidth = ceil([fontLine sizeWithAttributes:attributes].width) + 1;
+        CGFloat wordFraction = [prefix sizeWithAttributes:attributes].width / totalWidth;
+        CALayer *mask = [row valueForKey:@"fillMask"];
+        check([base.textColor isEqual:v.lyricBaseColor] && [fill.textColor isEqual:v.lyricColor] &&
+              mask && near(mask.transform.m11, wordFraction, 0.01), "changing font preserves both colors and measures the paused word boundary in the new face");
+    }
+    check(fonts.count == 4 && glyphs.count == 4, "all four faces actually render distinct Chinese text on this host");
+    verifyLyricInk(row);
+    v.lyricLines = 1;
+    v.state = IKStateLyricHang;
+    show(4);
+    check([[[title valueForKey:@"baseLabel"] textColor] isEqual:v.lyricBaseColor] &&
+          [[title valueForKey:@"font"] pointSize] <= 13, "hanging lyrics use the selected unsung color at their fitted size");
+    v.state = IKStateNotif;
+    [v setNotifTitle:@"通知" message:@"正文"];
+    [v layoutIfNeeded];
+    check(![v valueForKey:@"outgoingLyrics"] && title.superview == row.superview && clip.hidden,
+          "notification preemption restores both ordinary rows and removes old lyrics");
+    [v removeFromSuperview];
+    puts("Expanded lyrics: forward, reverse, seek, repeat, reduce motion, fade, no effect, two inks and four fonts passed");
+}
+
 int main(void) { @autoreleasepool {
     verifyAdaptiveLyrics();
+    verifyLyricChanges();
     verifyDroplet();
     recordGlassMorphIfRequested();
     // ---- 进度环遮罩的角度 ----

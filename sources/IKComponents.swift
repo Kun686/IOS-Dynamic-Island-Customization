@@ -63,17 +63,17 @@ struct SliderRow: View {
     }
 }
 
-// 颜色来源：强调色 / 跟随封面 / 自定义（自定义时多出一行取色器）。allowsDefault 时多一个“默认”（白色）
+// 自定义时显示取色器。传入默认颜色的名称时，菜单也可以恢复该设置的默认值。
 @available(iOS 16.0, *)
 struct ColorModeRow: View {
     var title: String
     @Binding var mode: Int
     var color: WritableKeyPath<Settings, String>
-    var allowsDefault = false
+    var defaultTitle: String?
 
     var body: some View {
         IKSettingsChoice(title, selection: $mode,
-                      (allowsDefault ? [("默认（白色）", 3)] : []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
+                      (defaultTitle.map { [($0, 3)] } ?? []) + [("强调色", 0), ("跟随封面", 1), ("自定义", 2)],
                       menu: true)
         if mode == 2 {
             IKSettingsColor("自定义\(title)", color: color)
@@ -374,6 +374,8 @@ private struct PreviewCapsule: UIViewRepresentable {
     let showGlow: Bool
     let reduceMotion: Bool
     let lineStart: Date
+    private static let lyrics = ["海风轻轻掠过耳边", "远山倒映在水面上", "灯火落在安静海湾",
+                                 "晚潮漫过白色沙岸", "星光铺满来时的路", "天边渐渐亮起晨光"]
     private static let wordEnds = [0.55, 0.95, 1.70, 2.15, 2.78, 3.35, 3.90, 4.45]
     private static let words: [[AnyHashable: Any]] = wordEnds.indices.map { i in
         let start: Double = i == 0 ? 0 : wordEnds[i - 1]
@@ -409,9 +411,11 @@ private struct PreviewCapsule: UIViewRepresentable {
         view.lyricOffsetX = s.lyricOffsetX
         view.lyricOffsetY = s.lyricOffsetY
         view.lyricFontSize = s.lyricFontSize
+        view.lyricFontStyle = s.lyricFontStyle
         view.lyricEffect = s.lyricEffect
         view.accent = .lightGray
         view.lyricColor = UIColor(s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor))
+        view.lyricBaseColor = s.lyricBaseColorMode == 3 ? nil : UIColor(s.previewColor(mode: s.lyricBaseColorMode, custom: s.lyricBaseColor))
         view.titleColor = UIColor(s.previewColor(mode: s.titleColorMode, custom: s.titleColor))
         view.hangSquareCover = !s.spin
         view.cover.setSpinning(s.spin && !reduceMotion, period: s.spinSeconds)
@@ -429,10 +433,12 @@ private struct PreviewCapsule: UIViewRepresentable {
             view.notifMessageColor = UIColor(Color(hex: s.notifMessageColor))
             view.setNotifTitle("发送者", message: "通知内容预览")
         } else if state == .lyric || state == .lyricHang {
-            let even = Int(lineStart.timeIntervalSinceReferenceDate / 5).isMultiple(of: 2)
-            let line = reduceMotion || even ? "海风轻轻掠过耳边" : "远山倒映在水面上"
+            let lines = Self.lyrics
+            let index = reduceMotion ? 0 : Int(lineStart.timeIntervalSinceReferenceDate / 5) % lines.count
+            func line(_ offset: Int) -> String { lines[(index + offset + lines.count) % lines.count] }
+            view.setLyricContextBefore([line(-1), line(-2)], after: [line(1), line(2), line(3)])
             let elapsed = reduceMotion ? 2 : min(5, max(0, -lineStart.timeIntervalSinceNow) + 0.55)
-            view.setLyric(line, title: "海岸线", words: Self.words, lineDuration: 5,
+            view.setLyric(line(0), title: "海岸线", words: Self.words, lineDuration: 5,
                           elapsed: elapsed, playing: !reduceMotion)
         }
     }

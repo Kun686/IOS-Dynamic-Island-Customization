@@ -992,7 +992,7 @@ struct LyricView: View {
         } header: {
             Text("行数")
         } footer: {
-            Text("单行只显示当前这句歌词；双行第一行显示歌名，第二行显示当前歌词。")
+            Text("双行会在歌词上方显示歌名。放大胶囊后，有歌词时间轴时也会显示前后几句。")
         }
 
         Section {
@@ -1016,6 +1016,8 @@ struct LyricView: View {
     private var effectSection: some View {
         Section {
             IKSettingsChoice("动效", selection: $store.s.lyricEffect, [("逐字填色", 1), ("淡入", 2), ("无", 0)])
+            IKSettingsChoice("歌词字体", selection: $store.s.lyricFontStyle,
+                             [("系统", 0), ("细体", 1), ("粗黑", 2), ("衬线", 3)], menu: true)
             SliderRow(title: "字号", value: $store.s.lyricFontSize, range: 13...18, step: 1)
             SliderRow(title: "时间微调", value: $store.s.lyricShift, range: -2...2, step: 0.1, format: "%+.1f", unit: " 秒")
         } header: {
@@ -1028,11 +1030,12 @@ struct LyricView: View {
     private var colorSection: some View {
         Section {
             ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, color: \.lyricColor)
-            ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, color: \.titleColor, allowsDefault: true)
+            ColorModeRow(title: "在播未唱底色", mode: $store.s.lyricBaseColorMode, color: \.lyricBaseColor, defaultTitle: "主题默认")
+            ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, color: \.titleColor, defaultTitle: "默认（白色）")
         } header: {
             Text("颜色")
         } footer: {
-            Text("歌名和歌词各用各的颜色。歌名显示在双行的第一行；播放器没有上报歌词时，单行也显示歌名。")
+            Text("逐字填色时，当前句从未唱底色逐渐变为歌词颜色。前后句使用较淡的歌词颜色。")
         }
     }
 
@@ -1644,10 +1647,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "纯音乐、前奏和长间奏显示歌名与歌手，短暂换句保留歌词行。",
-        "QQ 音乐重新关联同一份歌词时可直接继续逐字填色，插件进度过期时可跟随同一录音的系统进度。",
+        "放大胶囊后，在播行与前后歌词一起移动换句。",
+        "歌词支持独立的未唱底色，并可选系统、细体、粗黑或衬线字体。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.60", "无词时显示曲目信息，QQ 重新关联同一文档时复用逐字时间"),
         ("0.7.59", "区分 QQ 插件连接与歌词就绪状态，为当前句估算填色进度"),
         ("0.7.58", "核对 QQ 歌曲绑定后读取独立逐字文件"),
         ("0.7.57", "接入 QQ 音乐本机接口；逐字文件读取问题在 0.7.58 修复"),

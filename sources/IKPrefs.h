@@ -103,6 +103,8 @@ typedef struct {
 
 // 颜色模式。0：用强调色；1：跟随专辑封面；2：自定义；3：默认白色（只用于歌名）
 @property (nonatomic) NSInteger lyricColorMode;
+@property (nonatomic) NSInteger lyricBaseColorMode;
+@property (nonatomic, strong) UIColor *lyricBaseColor;
 @property (nonatomic) NSInteger titleColorMode;
 @property (nonatomic) NSInteger ringColorMode;
 @property (nonatomic, strong) UIColor *lyricColor;   // 自定义歌词颜色
@@ -110,6 +112,7 @@ typedef struct {
 @property (nonatomic, strong) UIColor *ringColor;    // 自定义进度环颜色
 @property (nonatomic) NSInteger lyricEffect;         // 0 无；1 逐行填色（卡拉OK式）；2 淡入
 @property (nonatomic) CGFloat lyricFontSize;         // 默认 16
+@property (nonatomic) NSInteger lyricFontStyle;
 @property (nonatomic) double lyricShift;             // 歌词时间微调（秒）：正数让歌词提前，−2…2，默认 0
 @property (nonatomic) CGFloat belowTop;          // 下挂模式的顶部位置，默认 54
 @end
