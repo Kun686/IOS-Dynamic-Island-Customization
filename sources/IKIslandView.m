@@ -2452,8 +2452,31 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     if (self.textKind == IKTextKindLyric && (self.state == IKStateLyric || self.state == IKStateLyricHang) &&
         !current.hidden && current.bounds.size.width >= 36 && pitch > 3)
         slots = MIN(8, floor(freeHeight / pitch));
-    if (!slots || (!self.lyricsBefore.count && !self.lyricsAfter.count)) {
-        for (UILabel *label in self.contextLabels) label.hidden = YES;
+    CGRect row = current.frame;
+    CGFloat activeSlotY = 0;
+    NSInteger before = 0, after = 0;
+    if (slots) {
+        // Slot positions depend only on geometry. A seek can temporarily empty
+        // both neighbor lists while leaving the active lyric on screen.
+        CGFloat remainder = freeHeight - slots * pitch;
+        CGFloat above = (slots / 2) * pitch;
+        if (slots == 8) above += remainder / 2;
+        else if (slots % 2) above += remainder;
+        if (self.lyricAlignment == 3) above = MAX(0, MIN(freeHeight, above + self.lyricOffsetY));
+        if (two) {
+            CGRect title = self.row1.frame;
+            title.origin.y = top + MAX(0, above - 4 * pitch);
+            self.row1.frame = title;
+        }
+        activeSlotY = top + heading + above;
+        row.origin.y = activeSlotY + (pitch - active) / 2;
+        current.frame = row;
+        before = MIN((NSInteger)self.lyricsBefore.count, MIN(4, floor((above + 0.001) / pitch)));
+        after = MIN((NSInteger)self.lyricsAfter.count, MIN(4, floor((freeHeight - above + 0.001) / pitch)));
+    }
+    NSInteger count = before + after;
+    for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
+    if (!count) {
         if (!_lyricViewport.hidden) {
             [self cancelLyricTransition];
             for (IKLineView *line in @[self.row1, self.row2])
@@ -2463,26 +2486,6 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         return;
     }
 
-    // As the shell grows, allocate space to the next row, then to the preceding
-    // row. At each whole-row threshold the active slot stays continuous.
-    CGFloat remainder = freeHeight - slots * pitch;
-    CGFloat above = (slots / 2) * pitch;
-    if (slots == 8) above += remainder / 2;
-    else if (slots % 2) above += remainder;
-    if (self.lyricAlignment == 3) above = MAX(0, MIN(freeHeight, above + self.lyricOffsetY));
-    NSInteger before = MIN((NSInteger)self.lyricsBefore.count, MIN(4, floor((above + 0.001) / pitch)));
-    NSInteger after = MIN((NSInteger)self.lyricsAfter.count, MIN(4, floor((freeHeight - above + 0.001) / pitch)));
-    NSInteger count = before + after;
-    for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
-    CGRect row = current.frame;
-    if (two) {
-        CGRect title = self.row1.frame;
-        title.origin.y = top + MAX(0, above - 4 * pitch);
-        self.row1.frame = title;
-    }
-    CGFloat activeSlotY = top + heading + above;
-    row.origin.y = activeSlotY + (pitch - active) / 2;
-    current.frame = row;
     // Children keep their capsule-local layout coordinates. Only the visible
     // lyric band moves during a cue change; nothing can cross into the heading or cutout.
     CGFloat clipTop = two ? MAX(top, CGRectGetMaxY(self.row1.frame)) : top;

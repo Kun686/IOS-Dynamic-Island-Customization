@@ -843,6 +843,23 @@ static void verifyAdaptiveLyrics(void) {
         [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
         [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
         UIView *row = [v valueForKey:@"row2"], *heading = [v valueForKey:@"row1"];
+        [v layoutContentForSize:v.bounds.size];
+        CGRect activeFrame = [row convertRect:row.bounds toView:v];
+        CGRect headingFrame = [heading convertRect:heading.bounds toView:v];
+        for (NSNumber *hasScore in @[@NO, @YES]) {
+            [v setLyricContextBefore:(hasScore.boolValue ? @[@"拖动后的上一句"] : nil)
+                               after:(hasScore.boolValue ? @[@"拖动后的下一句"] : nil)];
+            [v setLyric:@"回拖后的当前句" title:@"曲名" lineDuration:4 elapsed:0.5 playing:NO];
+            [v layoutContentForSize:v.bounds.size];
+            CGRect now = [row convertRect:row.bounds toView:v], title = [heading convertRect:heading.bounds toView:v];
+            check(near(CGRectGetMidY(now), CGRectGetMidY(activeFrame), 0.01) &&
+                  near(CGRectGetMidY(title), CGRectGetMidY(headingFrame), 0.01),
+                  "losing and reacquiring all neighbors during rewind keeps both screen-space anchors");
+            NSUInteger count = [[v playbackGeometryForLyricRow:2][@"contextRows"] unsignedIntegerValue];
+            check(count == (hasScore.boolValue ? 2 : 0), "only the actual neighbors occupy the reserved rows");
+        }
+        [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
+        [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
         CGFloat pitch = MAX(row.bounds.size.height, ceil([(UIFont *)[row valueForKey:@"font"] lineHeight]) + 3);
         CGFloat threshold = (covers.boolValue ? v.cutoutBand + 3 : 4) + 5 + CGRectGetHeight(heading.frame) + 5 * pitch;
         v.frame = CGRectMake(0, 0, 360, threshold - 0.1);
