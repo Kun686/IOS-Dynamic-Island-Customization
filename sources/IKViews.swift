@@ -989,10 +989,11 @@ struct LyricView: View {
     @ViewBuilder private var layoutSection: some View {
         Section {
             IKSettingsChoice("行数", selection: $store.s.lyricLines, [("单行", 1), ("双行", 2)])
+            IKSettingsToggle("上方显示已唱歌词", isOn: $store.s.showPastLyrics)
         } header: {
             Text("行数")
         } footer: {
-            Text("双行会在歌词上方显示歌名和歌手。拉高胶囊可以多看几句即将唱到的歌词。")
+            Text("双行会显示歌名和歌手。拉高胶囊后，在播句居中。歌词区只够两行时，显示本句和下一句。")
         }
 
         Section {
@@ -1651,11 +1652,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "放大歌词胶囊后，本句下方依次显示接下来要唱的几句。",
-        "前奏和间奏会提前显示已知的下一句，唱到时从头填色。",
-        "竖屏通知随手指上移，短拖松手会回位，向上轻甩即可收起。",
+        "拉高胶囊后，本句居中，上下两侧的歌词随播放滚动。可关闭已唱歌词，只够两行时优先显示下一句。",
+        "QQ 音乐暂时停报进度时，已确认的同曲歌词可以跟随系统进度继续播放和回拖。",
+        "只有单句的播放器短暂停报时，本句最多保留三秒播放时间。已匹配的联网歌词可以接续显示。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.65", "放大胶囊显示后续歌词，间奏预告下一句，竖屏通知可随手指上推"),
         ("0.7.64", "QQ 音乐回拖时保留已确认的歌词时间轴，多行歌词位置固定"),
         ("0.7.63", "放大歌词胶囊固定行距，歌手颜色可调，竖屏通知可上滑收起"),
         ("0.7.62", "中文歌词支持离线描边，连续换句时保留行保持原亮度"),

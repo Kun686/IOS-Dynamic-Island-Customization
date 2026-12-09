@@ -325,6 +325,7 @@ struct Settings {
     var artistColor = "#B8F34A"
     var ringColor = "#B8F34A"
     var lyricLines = 2
+    var showPastLyrics = true
     var lyricAlignment = 0     // 0 靠左 / 1 居中（按整个胶囊的中线）/ 2 靠右 / 3 自定义
     var lyricOffsetX = 0.0     // 自定义：文字中心相对胶囊中线的左右偏移，正数向右
     var lyricOffsetY = 0.0     // 自定义：上下偏移，正数向下
@@ -371,6 +372,7 @@ struct Settings {
         transitionStyle = d["transitionStyle"] as? Int ?? transitionStyle
         windowLevelBoost = d["windowLevelBoost"] as? Int ?? windowLevelBoost
         lyricLines = d["lyricLines"] as? Int ?? lyricLines
+        showPastLyrics = d["showPastLyrics"] as? Bool ?? true
         if let choice = d["lyricAlignment"] as? Int, (0...3).contains(choice) { lyricAlignment = choice }
         lyricOffsetX = max(-120, min(120, d["lyricOffsetX"] as? Double ?? lyricOffsetX))
         lyricOffsetY = max(-12, min(12, d["lyricOffsetY"] as? Double ?? lyricOffsetY))
@@ -447,7 +449,7 @@ struct Settings {
     var dict: [String: Any] {
         [
             "enabled": enabled, "notif": notif, "lyric": lyric, "spin": spin,
-            "pauseStops": pauseStops, "lyricLines": lyricLines,
+            "pauseStops": pauseStops, "lyricLines": lyricLines, "showPastLyrics": showPastLyrics,
             "lyricAlignment": lyricAlignment, "defaultMusicView": defaultMusicView,
             "lyricOffsetX": lyricOffsetX, "lyricOffsetY": lyricOffsetY,
             "transitionStyle": transitionStyle, "windowLevelBoost": windowLevelBoost,

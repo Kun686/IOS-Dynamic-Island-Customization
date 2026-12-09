@@ -374,8 +374,27 @@ int main(int argc, const char **argv) { @autoreleasepool {
           "opt-in fetches a score while preserving local text and matching punctuation at the playhead");
     check([[m contextBeforeLyric:NO] isEqual:[[score subarrayWithRange:NSMakeRange(current + 1, 8)] valueForKey:@"text"]],
           "the matched score supplies the eight closest real future rows in order");
+    play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
+    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:score[current][@"text"]] &&
+          requests.count == mark + 2, "when local text disappears a corroborated in-session score continues without another request");
+    NSMutableDictionary *published = [@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_document",
+        @"capture_session":@"fixture", @"server_uptime_seconds":@(NSProcessInfo.processInfo.systemUptime),
+        @"observed_song":@{@"title":@"晴天", @"artist":@"周杰伦"},
+        @"observed_playback":@{@"position_ms":@31000, @"duration_ms":@269400, @"sample_age_ms":@0, @"rate":@1,
+            @"playing":@YES, @"clock_source":@"published_metadata_estimate"},
+        @"observed_lyric":@{@"text":score[current][@"text"], @"source":@"now_playing", @"reported_position_ms":@31000}} mutableCopy];
+    [m receiveQQSnapshot:QLSReadSnapshot(json(published), nil)];
+    check([m.currentLyricSource isEqual:@"qqLine"] && [m.reportedLyricCue[@"networkTimed"] boolValue],
+          "a new QQ current line takes priority again");
+    published[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime - 5);
+    m.qqSnapshot = published;
+    [m advanceLyricsBridge];
+    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:score[current][@"text"]],
+          "the normal HUD tick resumes the verified score when a publication expires without a callback");
     play(@{@"Title":@"晴天", @"Artist":@"别的版本", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
     check(![m contextBeforeLyric:NO].count, "mismatching local text cannot borrow future lines");
+    play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31.2});
+    check(!m.lyricsBridgeActive, "conflicting local lyrics disqualify the network score during a subsequent gap");
     play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@30.5});
     netEnabled = NO;
     [m refreshLyricsBridge];

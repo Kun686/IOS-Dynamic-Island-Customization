@@ -803,10 +803,14 @@ static void verifyAdaptiveLyrics(void) {
                 count++;
                 check(CGRectGetMinY(label.frame) >= top && CGRectContainsRect(v.bounds, label.frame) &&
                       !CGRectIntersectsRect(label.frame, currentRow.frame), "neighbor avoids cutout and active cue");
-                check(label.tag == (NSInteger)count && [label.text isEqual:(@[@"下一句", @"随后", @"结尾"])[count - 1]] &&
-                      CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame), "only upcoming lyrics appear below the active row in score order");
+                BOOL past = label.tag < 0;
+                NSArray *side = past ? @[@"上一句", @"更早"] : @[@"下一句", @"随后", @"结尾"];
+                check(label.tag != 0 && labs(label.tag) <= (NSInteger)side.count && [label.text isEqual:side[labs(label.tag)-1]] &&
+                      (past ? CGRectGetMaxY(label.frame) <= CGRectGetMinY(currentRow.frame)
+                            : CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame)),
+                      "the nearest earlier and later cues appear on the correct sides");
             }
-            check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 3),
+            check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 1),
                   "growing and shrinking the capsule changes only the number of neighbor rows");
         }
         v.frame = CGRectMake(0, 0, 360, 181.7);
@@ -822,21 +826,28 @@ static void verifyAdaptiveLyrics(void) {
             [v layoutContentForSize:v.bounds.size];
             UIView *row = [v valueForKey:@"row2"], *heading = [v valueForKey:@"row1"];
             if (isnan(activeY)) { activeY = CGRectGetMidY(row.frame); headingY = CGRectGetMidY(heading.frame); }
+            CGFloat lyricMid = (CGRectGetMaxY(heading.frame) + v.bounds.size.height - 5) / 2;
+            check(near(CGRectGetMidY(row.frame), lyricMid, 0.01) &&
+                  near(CGRectGetMinY(heading.frame), covers.boolValue ? v.cutoutBand + 3 : 4, 0.01),
+                  "the heading stays at the top and the playing cue is centered in the remaining lyric band");
             check(near(CGRectGetMidY(row.frame), activeY, 0.01) && near(CGRectGetMidY(heading.frame), headingY, 0.01),
                   "expanded lyrics keep their active row and heading anchored at song boundaries and on rewind");
-            NSUInteger visible = 0;
+            NSUInteger visible = 0, seenBefore = 0, seenAfter = 0;
             CGFloat pitch = MAX(row.bounds.size.height, ceil([(UIFont *)[row valueForKey:@"font"] lineHeight]) + 3);
             for (UILabel *label in [v valueForKey:@"contextLabels"]) {
                 if (label.hidden) continue;
                 visible++;
-                check(label.tag == (NSInteger)visible && label.tag <= (NSInteger)future.count && [label.text isEqual:future[visible - 1]] &&
+                NSArray *side = label.tag < 0 ? past : future;
+                NSUInteger order = label.tag < 0 ? ++seenBefore : ++seenAfter;
+                check((NSUInteger)labs(label.tag) == order && order <= side.count && [label.text isEqual:side[order - 1]] &&
                       near(CGRectGetMidY(label.frame), activeY + label.tag * pitch, 0.01),
                       "neighbor text stays on its own evenly spaced baseline after a seek");
             }
-            check(visible >= MIN(2, future.count) && visible <= future.count,
-                  "a large capsule shows at least three lyrics when available, two at the penultimate cue and one at the last");
+            check(seenBefore >= MIN(2, past.count) && seenAfter >= MIN(2, future.count),
+                  "a large capsule fills both sides of its middle slot up to the ends of this recording");
             NSDictionary *geometry = [v playbackGeometryForLyricRow:2];
             check([geometry[@"contextRows"] unsignedIntegerValue] == visible &&
+                  [geometry[@"visibleBefore"] unsignedIntegerValue] == seenBefore && [geometry[@"visibleAfter"] unsignedIntegerValue] == seenAfter &&
                   [geometry[@"availableBefore"] unsignedIntegerValue] == past.count &&
                   [geometry[@"availableAfter"] unsignedIntegerValue] == future.count,
                   "exported row counts distinguish layout from available lyrics");
@@ -857,7 +868,7 @@ static void verifyAdaptiveLyrics(void) {
                   near(CGRectGetMidY(title), CGRectGetMidY(headingFrame), 0.01),
                   "losing and reacquiring all neighbors during rewind keeps both screen-space anchors");
             NSUInteger count = [[v playbackGeometryForLyricRow:2][@"contextRows"] unsignedIntegerValue];
-            check(count == (hasScore.boolValue ? 1 : 0), "reacquiring one future cue adds precisely one row");
+            check(count == (hasScore.boolValue ? 2 : 0), "reacquiring one cue on either side restores precisely two rows");
         }
         [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
         [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
@@ -876,8 +887,11 @@ static void verifyAdaptiveLyrics(void) {
             [v layoutContentForSize:v.bounds.size];
             NSArray<UILabel *> *labels = [v valueForKey:@"contextLabels"];
             check([[v playbackGeometryForLyricRow:2][@"contextRows"] unsignedIntegerValue] == available &&
-                  [labels[0].text isEqual:@"下一句"] && (available == 1 || [labels[1].text isEqual:@"随后"]),
-                  "two- and three-lyric heights use every available slot for the closest successors");
+                  [labels[0].text isEqual:@"下一句"] && CGRectGetMaxY(labels[0].frame) <= height - 5 + 0.01,
+                  "two rows prioritize the next cue and three have space for the previous cue as well");
+            if (available == 2)
+                check(near(CGRectGetMidY(row.frame), (CGRectGetMaxY(heading.frame) + height - 5) / 2, 0.01),
+                      "at three rows the active lyric reaches the middle slot");
         }
     }
     v.lyricLines = 1;
@@ -1137,7 +1151,7 @@ static void verifyExpandedLyricClipping(void) {
 }
 
 static void verifyLyricChanges(void) {
-    CGRect frame = CGRectMake(0, 0, 335, 164);
+    CGRect frame = CGRectMake(0, 0, 335, 220);
     IKMotionFixture *v = [[IKMotionFixture alloc] initWithFrame:frame];
     v.fixtureVisible = YES; // Catalyst command-line tests have no window server.
     v.state = IKStateLyric;

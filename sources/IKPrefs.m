@@ -143,6 +143,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.spinEnabled    = b(@"spin", YES);
     self.pauseStopsSpin = b(@"pauseStops", YES);
     self.lyricLines     = n(@"lyricLines", 2) >= 2 ? 2 : 1;
+    self.showPastLyrics = [d[@"showPastLyrics"] isKindOfClass:NSNumber.class] ? [d[@"showPastLyrics"] boolValue] : YES;
     NSNumber *alignment = d[@"lyricAlignment"];
     NSInteger value = [alignment isKindOfClass:NSNumber.class] ? alignment.integerValue : 0;
     self.lyricAlignment = value >= 1 && value <= 3 ? value : 0;

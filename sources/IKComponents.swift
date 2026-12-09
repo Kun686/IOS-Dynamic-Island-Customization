@@ -435,11 +435,13 @@ private struct PreviewCapsule: UIViewRepresentable {
             view.setNotifTitle("发送者", message: "通知内容预览")
         } else if state == .lyric || state == .lyricHang {
             let lines = Self.lyrics
-            let index = reduceMotion ? 0 : Int(lineStart.timeIntervalSinceReferenceDate / 5) % lines.count
-            func line(_ offset: Int) -> String { lines[(index + offset + lines.count) % lines.count] }
-            view.setLyricContextBefore([], after: (1..<lines.count).map(line))
+            let step = Int(lineStart.timeIntervalSinceReferenceDate / 5) % lines.count
+            let index = reduceMotion ? lines.count / 2 : (step + lines.count) % lines.count
+            let previous = s.showPastLyrics ? Array(lines.prefix(index).reversed()) : []
+            view.setLyricContextBefore(previous, after: Array(lines.dropFirst(index + 1)),
+                                       lineNumber: UInt(index + 1), playSession: "preview")
             let elapsed = reduceMotion ? 2 : min(5, max(0, -lineStart.timeIntervalSinceNow) + 0.55)
-            view.setLyric(line(0), title: "海岸线", artist: "示例歌手", words: Self.words, lineDuration: 5,
+            view.setLyric(lines[index], title: "海岸线", artist: "示例歌手", words: Self.words, lineDuration: 5,
                           elapsed: elapsed, playing: !reduceMotion)
         }
     }

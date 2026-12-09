@@ -244,7 +244,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
         [IKMusicCenter.shared setValue:@YES forKey:@"inBriefLyricGap"];
         [controller refreshLyricText];
-        check(![[row valueForKey:@"text"] length], "a brief gap reserves the lyric row without flashing metadata");
+        check([[row valueForKey:@"text"] isEqual:lines.integerValue == 1 ? @"Fixture · Artist" : @"Artist"],
+              "when neither a timed, upcoming nor held cue exists the island displays track metadata");
     }
     [IKMusicCenter.shared setValue:@NO forKey:@"inBriefLyricGap"];
     [IKMusicCenter.shared setValue:@YES forKey:@"isPlaying"];

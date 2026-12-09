@@ -170,6 +170,7 @@ struct AppearanceSettingsTest {
         store.s.lyricBaseColorMode = 2
         store.s.artistColorMode = 2
         store.s.lyricFontStyle = 3
+        store.s.showPastLyrics = false
         for (field, hex) in fields {
             store.colorSelection(for: field).wrappedValue = Color(hex: hex)
         }
@@ -181,6 +182,7 @@ struct AppearanceSettingsTest {
         check(reopened.s.lyricColorMode == 2 && !store.saveFailed, "custom source survives reopening")
         check(reopened.s.lyricBaseColorMode == 2 && reopened.s.lyricFontStyle == 3, "unsung color and lyric face survive reopening")
         let legacyLyrics = Settings(dict: ["lyricColorMode": 2, "lyricColor": "#123456"])
+        check(legacyLyrics.showPastLyrics && !reopened.s.showPastLyrics, "old preferences get the centered player layout and hiding past lyrics survives reopening")
         check(reopened.s.artistColorMode == 2 && legacyLyrics.artistColorMode == 0 &&
               Settings(dict: ["artistColorMode": 9]).artistColorMode == 0, "artist ink persists and old or invalid modes use the accent")
         check(legacyLyrics.lyricBaseColorMode == 3 && legacyLyrics.lyricFontStyle == 0 && legacyLyrics.lyricColor == "#123456",

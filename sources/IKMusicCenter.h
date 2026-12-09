@@ -29,7 +29,7 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly) double bridgeLyricDuration;
 // 当前这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。只有整句时间时为 nil
 @property (nonatomic, readonly, copy) NSArray<NSDictionary *> *bridgeLyricWords;
-// Nearest first. A local single line can borrow successors from a score matched at the playhead.
+// Nearest first. A local single line can borrow neighbors from a score matched at the playhead.
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before;
 @property (nonatomic, readonly) NSUInteger lyricLineNumber; // One-based in the selected score, zero between cues.
 - (BOOL)refreshLyricsBridge;
@@ -45,7 +45,7 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSString *recentReportedLyric;
 // Fallback when the timeline has no current row. Start and duration are in song seconds.
 @property (nonatomic, readonly, copy) NSDictionary *reportedLyricCue;
-// A lyric was visible recently in this stretch of playback. Keep its row free between cues.
+// A lyric was visible recently in this stretch of uninterrupted playback.
 @property (nonatomic, readonly) BOOL inBriefLyricGap;
 // 记录实际排版状态。lyricRow 为 0 时当前样式不显示歌词。
 - (void)recordHUDPlaybackState:(NSInteger)state hiddenRows:(NSUInteger)hiddenRows visible:(BOOL)visible

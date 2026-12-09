@@ -359,22 +359,23 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     BOOL timed = m.lyricsBridgeActive && m.bridgeLyric.length;
     NSDictionary *cue = timed ? nil : m.reportedLyricCue;
     NSArray<NSString *> *following = [m contextBeforeLyric:NO];
+    NSArray<NSString *> *previous = IKPrefs.shared.showPastLyrics ? [m contextBeforeLyric:YES] : nil;
     BOOL preview = !timed && !cue && m.nextLyricLineNumber && following.count && ![m.recording[@"live"] boolValue];
     if (preview) {
-        [self.island setLyricContextBefore:nil after:[following subarrayWithRange:NSMakeRange(1, following.count - 1)]
+        [self.island setLyricContextBefore:previous after:[following subarrayWithRange:NSMakeRange(1, following.count - 1)]
                                 lineNumber:m.nextLyricLineNumber playSession:m.recording[@"playSession"]];
         [self.island setUpcomingLyric:following.firstObject title:m.bridgeTitle ?: song artist:artist];
         return;
     }
-    if (!timed && !cue && (!m.inBriefLyricGap || m.lyricsBridgeActive || [m.recording[@"live"] boolValue])) {
+    if (!timed && !cue) {
         [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
     }
-    [self.island setLyricContextBefore:nil after:following lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
+    [self.island setLyricContextBefore:previous after:following lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
     double rate = m.playbackSpeed;
     double speed = rate > 0 ? rate : 1;
     double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];
-    double elapsed = timed ? m.bridgeLyricElapsed : (cue ? MAX(0, m.currentElapsed - [cue[@"start"] doubleValue]) : 0);
+    double elapsed = timed ? m.bridgeLyricElapsed : MAX(0, m.currentElapsed - [cue[@"start"] doubleValue]);
     NSArray *sourceWords = timed ? m.bridgeLyricWords : nil;
     NSMutableArray *words = sourceWords.count ? [NSMutableArray arrayWithCapacity:sourceWords.count] : nil;
     for (NSDictionary *w in sourceWords) {
