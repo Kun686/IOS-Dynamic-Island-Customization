@@ -100,19 +100,26 @@ static BOOL IKCodeNotificationSource(NSString *bundle) {
 }
 
 static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *body) {
-    static NSRegularExpression *pattern;
+    static NSRegularExpression *pattern, *nextListedCode;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *cue = @"(?:验证码|校验码|动态码|动态口令|登录码|驗證碼|校驗碼|動態碼|登入碼|"
+        NSString *cue = @"(?:(?:本次)?(?:(?:登录|登入|登錄|注册|註冊|短信|簡訊|动态|動態|交易|支付)的?){0,2}"
+                         "(?:验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态口令|動態口令|登录码|登入碼)|"
                          "\\b(?:verification code|security code|login code|sign[- ]in code|authentication code|"
                          "one[- ]time (?:code|password|passcode|PIN)|confirmation code|Apple ID code|2FA code|your code|OTP(?: code)?)\\b)";
-        NSString *token = @"(?<![A-Za-z0-9*•●…-])(?<![0-9][.,/])(?:G-)?"
+        // Width folding also turns ， into a comma. It can separate a code
+        // from its expiry, even when the very next character is a digit.
+        NSString *token = @"(?<![A-Za-z0-9*•●…-])(?<![0-9][./])(?:G-)?"
                            "([0-9]{3}[ -][0-9]{3}|(?=[A-Za-z0-9]{0,7}[0-9])[A-Za-z0-9]{4,8})"
-                           "(?![A-Za-z0-9*•●…-]|[.,/][0-9])";
+                           "(?![A-Za-z0-9*•●…-]|[./][0-9])";
+        NSString *introducesCue = @"(?:[是为為][您你]?的?\\h{0,4}|is\\h+(?:(?:your|the)\\h+)?(?:[A-Za-z]+\\h+){0,2})";
         NSString *expression = [NSString stringWithFormat:
-            @"%@\\s{0,8}(?:为|是|為|is)?[\\s:：=【(\\[]{0,12}%@|%@\\h{0,8}(?:是(?:您|你)?的?|为您的|為您的|"
-             "is\\h+(?:(?:your|the)\\h+)?(?:[A-Za-z]+\\h+){0,2})%@", cue, token, token, cue];
+            @"%@\\s{0,8}(?:为|是|為|is)?[\\s:：=【(\\[]{0,12}%@|%@\\h{0,8}%@%@", cue, token, token, introducesCue, cue];
         pattern = [NSRegularExpression regularExpressionWithPattern:expression options:NSRegularExpressionCaseInsensitive error:nil];
+        // A second bare token in the same list shares the cue. A duration
+        // such as "1200秒" has a unit after its number, not a list boundary.
+        NSString *listItem = [NSString stringWithFormat:@"\\h*[,、]\\h*%@(?=\\h*(?:\\z|[\\r\\n,、.;!?。；！？]))", token];
+        nextListedCode = [NSRegularExpression regularExpressionWithPattern:listItem options:NSRegularExpressionCaseInsensitive error:nil];
     });
     NSMutableArray *fields = [NSMutableArray array];
     for (NSString *field in @[title ?: @"", subject ?: @"", body ?: @""]) {
@@ -125,10 +132,17 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
     for (NSTextCheckingResult *match in [pattern matchesInString:preview options:0 range:NSMakeRange(0, preview.length)]) {
         NSRange range = [match rangeAtIndex:1];
         if (range.location == NSNotFound) range = [match rangeAtIndex:2];
-        NSString *value = [preview substringWithRange:range];
-        value = [[value componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" -"]] componentsJoinedByString:@""];
-        if (code && ![code isEqual:value]) return nil;
-        code = value;
+        while (range.location != NSNotFound) {
+            NSString *value = [preview substringWithRange:range];
+            value = [[value componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" -"]] componentsJoinedByString:@""];
+            if (code && ![code isEqual:value]) return nil;
+            code = value;
+            NSUInteger end = NSMaxRange(range);
+            NSTextCheckingResult *next = [nextListedCode firstMatchInString:preview options:NSMatchingAnchored
+                                                                     range:NSMakeRange(end, preview.length - end)];
+            if (!next) break;
+            range = [next rangeAtIndex:1];
+        }
     }
     return code;
 }

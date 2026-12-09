@@ -62,8 +62,27 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
             return [controller showNotificationWithBundle:bundle appName:@"App" title:title subtitle:subject message:body avatar:icon
                                              avatarIsSender:NO awaitingPortrait:NO bulletinID:nil];
         };
+    NSArray<NSString *> *reviewTemplates = @[
+        @"验证码：482913，5分钟内有效",
+        @"482913为您的登录验证码，请于5分钟内填写",
+        @"482913为你的验证码"
+    ];
+    NSUInteger matched = 0;
+    for (NSString *body in reviewTemplates) {
+        check(deliver(sms, @"服务通知", nil, body) != 0, "deliver the SMS template to the portrait island");
+        if ([island.verificationCode isEqual:@"482913"]) matched++;
+    }
+    printf("Review SMS templates: %lu/%lu matched\n", (unsigned long)matched, (unsigned long)reviewTemplates.count);
+    check(matched == reviewTemplates.count, "all three reported SMS templates display their exact code");
     NSArray *samples = @[
         @[sms, @"服务通知", @"", @"订单 765432，验证码为【０１２４８６】，5 分钟有效。", @"012486"],
+        @[sms, @"通信服务", @"", @"【通信服务】短信验证码：００４８２１，３００秒内有效，请勿转告。", @"004821"],
+        @[sms, @"银行服务", @"", @"【银行服务】尾号4321的卡，003715为您本次交易的动态验证码，请勿告知他人。", @"003715"],
+        @[sms, @"云服务", @"", @"【云服务】本次登录验证码为A2b7C8,10分钟内有效。", @"A2b7C8"],
+        @[sms, @"服务通知", @"", @"验证码：482913，1200秒内有效。", @"482913"],
+        @[sms, @"用户服务", @"", @"004812是你的短信验证码。", @"004812"],
+        @[sms, @"服务通知", @"", @"交易编号3201，004812为你的短信验证码。", @"004812"],
+        @[sms, @"用戶服務", @"", @"074810 為您的登入驗證碼。", @"074810"],
         @[mail, @"发件人", @"Your sign-in code", @"aB07c2", @"aB07c2"],
         @[mail, @"发件人", @"Verification code: 0057", @"Please enter it in the app.", @"0057"],
         @[sms, @"通知", @"", @"G-012345 is your Google verification code.", @"012345"],
@@ -72,6 +91,14 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
         @[sms, @"通知", @"", @"验证码：1234567890", @""],
         @[sms, @"通知", @"", @"验证码：2026-12-09", @""],
         @[sms, @"通知", @"", @"验证码：2026/12/09", @""],
+        @[sms, @"通知", @"", @"验证码：4829.13元", @""],
+        @[sms, @"通知", @"", @"验证码：12,345.67元", @""],
+        @[sms, @"通知", @"", @"款项12,345,678.90元，请登录核对订单号482913。", @""],
+        @[sms, @"通知", @"", @"4829.001234为你的登录验证码", @""],
+        @[sms, @"通知", @"", @"验证码：482913，751004", @""],
+        @[sms, @"通知", @"", @"验证码：012486、012486。", @"012486"],
+        @[sms, @"通知", @"", @"验证码：012486，012486，aB07C2。", @""],
+        @[sms, @"通知", @"", @"验证码：482913，5分钟内有效。751004为您的短信验证码。", @""],
         @[sms, @"通知", @"", @"验证码：••••", @""],
         @[sms, @"通知", @"", @"验证码：1234••", @""],
         @[sms, @"通知", @"", @"验证码：123456，验证码：654321", @""],
@@ -137,12 +164,20 @@ int main(int argc, char **argv) { @autoreleasepool {
     }
 
     NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
-                             @"glassThickness":@12, @"glassRefractiveIndex":@1.47, @"glassStrength":@1.5, @"glassDispersion":@0.4, @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat"]};
+                             @"glassThickness":@12, @"glassRefractiveIndex":@1.47, @"glassStrength":@1.5, @"glassDispersion":@0.4, @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat", @"com.apple.MobileSMS"]};
     check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
     [prefs reload];
     UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
     IKController *controller = IKController.shared;
+    [controller setPreviewScreenLocked:YES];
     [controller attachToContainerView:root];
+    check(![controller shouldTakeBundle:@"com.apple.MobileSMS"] &&
+          ![controller showNotificationWithBundle:@"com.apple.MobileSMS" appName:@"信息" title:@"服务通知"
+                                          message:@"验证码：482913，5分钟内有效" avatar:nil],
+          "a HUD attached while locked rejects even a selected SMS source");
+    [controller setPreviewScreenLocked:NO];
+    check([controller shouldTakeBundle:@"com.apple.MobileSMS"] && ![controller valueForKey:@"liveNotification"],
+          "unlock admits new deliveries without replaying the one received at startup");
     check([[controller valueForKey:@"island"] liquidGlass], "apply the selected island theme");
     check([[controller valueForKey:@"island"] backlightRadius] == 44, "apply the persisted halo size to the live island");
     IKGlassSurface *islandGlass = [[controller valueForKey:@"island"] glassSurface];
