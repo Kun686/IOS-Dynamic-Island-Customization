@@ -237,6 +237,9 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.lyricBaseColorMode = baseMode >= 0 && baseMode <= 3 ? baseMode : 3;
     self.lyricBaseColor = IKColorFromHex(d[@"lyricBaseColor"], UIColor.whiteColor);
     self.titleColorMode = (NSInteger)n(@"titleColorMode", 3);
+    NSInteger artistMode = [d[@"artistColorMode"] isKindOfClass:NSNumber.class] ? [d[@"artistColorMode"] integerValue] : 0;
+    self.artistColorMode = artistMode >= 0 && artistMode <= 2 ? artistMode : 0;
+    self.artistColor = IKColorFromHex(d[@"artistColor"], lime);
     self.ringColorMode  = (NSInteger)n(@"ringColorMode", 1);
     self.lyricColor     = IKColorFromHex(d[@"lyricColor"], lime);
     self.titleColor     = IKColorFromHex(d[@"titleColor"] ?: d[@"songTitleColor"], [UIColor whiteColor]);

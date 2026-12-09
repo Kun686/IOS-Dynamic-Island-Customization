@@ -452,6 +452,8 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     [center refresh];
     check(!center.bridgeLyric.length && !center.bridgeLyricWords && center.inBriefLyricGap,
           "between timed lines leave the lyric row free during the brief gap");
+    check(![center contextBeforeLyric:YES].count && [[center contextBeforeLyric:NO] isEqual:@[@"下句"]],
+          "a breath keeps the upcoming line in its existing slot from the same score");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@6.5};
     [center refresh];
     playing = NO;

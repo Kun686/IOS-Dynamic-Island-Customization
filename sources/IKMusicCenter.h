@@ -30,6 +30,7 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly, copy) NSArray<NSDictionary *> *bridgeLyricWords;
 // Nearest first on either side of the current cue. Untimed metadata only has past lines.
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before;
+@property (nonatomic, readonly) NSUInteger lyricLineNumber; // One-based in the selected score, zero between cues.
 - (BOOL)refreshLyricsBridge;
 // 用已缓存的时间轴推进当前句，不读文件；由悬浮窗的 0.25 秒计时器调用。
 - (void)advanceLyricsBridge;

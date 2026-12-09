@@ -321,6 +321,8 @@ struct Settings {
     var ringColorMode = 1
     var lyricColor = "#B8F34A"
     var titleColor = "#FFFFFF"
+    var artistColorMode = 0
+    var artistColor = "#B8F34A"
     var ringColor = "#B8F34A"
     var lyricLines = 2
     var lyricAlignment = 0     // 0 靠左 / 1 居中（按整个胶囊的中线）/ 2 靠右 / 3 自定义
@@ -426,6 +428,8 @@ struct Settings {
         if let mode = d["lyricBaseColorMode"] as? Int, (0...3).contains(mode) { lyricBaseColorMode = mode }
         lyricBaseColor = d["lyricBaseColor"] as? String ?? lyricBaseColor
         titleColorMode = d["titleColorMode"] as? Int ?? titleColorMode
+        if let mode = d["artistColorMode"] as? Int, (0...2).contains(mode) { artistColorMode = mode }
+        artistColor = d["artistColor"] as? String ?? artistColor
         ringColorMode = d["ringColorMode"] as? Int ?? ringColorMode
         lyricColor = d["lyricColor"] as? String ?? lyricColor
         titleColor = d["titleColor"] as? String ?? d["songTitleColor"] as? String ?? titleColor
@@ -452,6 +456,7 @@ struct Settings {
             "lyricColorMode": lyricColorMode, "ringColorMode": ringColorMode,
             "lyricColor": lyricColor, "ringColor": ringColor,
             "titleColorMode": titleColorMode, "titleColor": titleColor, "songTitleColor": titleColor,
+            "artistColorMode": artistColorMode, "artistColor": artistColor,
             "coverExtraWidth": coverExtraWidth, "coverExtraHeight": coverExtraHeight,
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,

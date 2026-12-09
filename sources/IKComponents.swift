@@ -417,6 +417,7 @@ private struct PreviewCapsule: UIViewRepresentable {
         view.lyricColor = UIColor(s.previewColor(mode: s.lyricColorMode, custom: s.lyricColor))
         view.lyricBaseColor = s.lyricBaseColorMode == 3 ? nil : UIColor(s.previewColor(mode: s.lyricBaseColorMode, custom: s.lyricBaseColor))
         view.titleColor = UIColor(s.previewColor(mode: s.titleColorMode, custom: s.titleColor))
+        view.artistColor = UIColor(s.previewColor(mode: s.artistColorMode, custom: s.artistColor))
         view.hangSquareCover = !s.spin
         view.cover.setSpinning(s.spin && !reduceMotion, period: s.spinSeconds)
         view.setBarsAnimating(false)
@@ -438,7 +439,7 @@ private struct PreviewCapsule: UIViewRepresentable {
             func line(_ offset: Int) -> String { lines[(index + offset + lines.count) % lines.count] }
             view.setLyricContextBefore([line(-1), line(-2)], after: [line(1), line(2), line(3)])
             let elapsed = reduceMotion ? 2 : min(5, max(0, -lineStart.timeIntervalSinceNow) + 0.55)
-            view.setLyric(line(0), title: "海岸线", words: Self.words, lineDuration: 5,
+            view.setLyric(line(0), title: "海岸线", artist: "示例歌手", words: Self.words, lineDuration: 5,
                           elapsed: elapsed, playing: !reduceMotion)
         }
     }

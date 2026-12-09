@@ -809,9 +809,69 @@ static void verifyAdaptiveLyrics(void) {
             check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 3),
                   "growing and shrinking the capsule changes only the number of neighbor rows");
         }
+        v.frame = CGRectMake(0, 0, 360, 181.7);
+        v.cutoutBand = 45.2;
+        NSArray *verse = @[@"一", @"二", @"三", @"四", @"五", @"六", @"七", @"八", @"九"];
+        CGFloat activeY = NAN, headingY = NAN;
+        for (NSNumber *position in @[@0, @1, @4, @7, @8, @7, @1, @0]) {
+            NSUInteger index = position.unsignedIntegerValue;
+            NSArray *past = [verse subarrayWithRange:NSMakeRange(0, index)].reverseObjectEnumerator.allObjects;
+            NSArray *future = [verse subarrayWithRange:NSMakeRange(index + 1, verse.count - index - 1)];
+            [v setLyricContextBefore:past after:future];
+            [v setLyric:verse[index] title:@"曲名" lineDuration:4 elapsed:0 playing:NO];
+            [v layoutContentForSize:v.bounds.size];
+            UIView *row = [v valueForKey:@"row2"], *heading = [v valueForKey:@"row1"];
+            if (isnan(activeY)) { activeY = CGRectGetMidY(row.frame); headingY = CGRectGetMidY(heading.frame); }
+            check(near(CGRectGetMidY(row.frame), activeY, 0.01) && near(CGRectGetMidY(heading.frame), headingY, 0.01),
+                  "expanded lyrics keep their active row and heading anchored at song boundaries and on rewind");
+            NSUInteger visible = 0;
+            CGFloat pitch = MAX(row.bounds.size.height, ceil([(UIFont *)[row valueForKey:@"font"] lineHeight]) + 3);
+            for (UILabel *label in [v valueForKey:@"contextLabels"]) {
+                if (label.hidden) continue;
+                visible++;
+                check([label.text isEqual:verse[(NSInteger)index + label.tag]] &&
+                      near(CGRectGetMidY(label.frame), activeY + label.tag * pitch, 0.01),
+                      "neighbor text stays on its own evenly spaced baseline after a seek");
+            }
+            check(visible > 0, "expanded timeline shows neighbors at both ends");
+            NSDictionary *geometry = [v playbackGeometryForLyricRow:2];
+            check([geometry[@"contextRows"] unsignedIntegerValue] == visible &&
+                  [geometry[@"availableBefore"] unsignedIntegerValue] == past.count &&
+                  [geometry[@"availableAfter"] unsignedIntegerValue] == future.count,
+                  "exported row counts distinguish layout from available lyrics");
+        }
+        [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
+        [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
+        UIView *row = [v valueForKey:@"row2"], *heading = [v valueForKey:@"row1"];
+        CGFloat pitch = MAX(row.bounds.size.height, ceil([(UIFont *)[row valueForKey:@"font"] lineHeight]) + 3);
+        CGFloat threshold = (covers.boolValue ? v.cutoutBand + 3 : 4) + 5 + CGRectGetHeight(heading.frame) + 5 * pitch;
+        v.frame = CGRectMake(0, 0, 360, threshold - 0.1);
+        [v layoutContentForSize:v.bounds.size];
+        CGFloat oldY = CGRectGetMidY(row.frame), oldHeading = CGRectGetMidY(heading.frame);
+        v.frame = CGRectMake(0, 0, 360, threshold + 0.1);
+        [v layoutContentForSize:v.bounds.size];
+        check(near(CGRectGetMidY(row.frame), oldY, 0.21) && near(CGRectGetMidY(heading.frame), oldHeading, 0.21),
+              "a subpoint shell resize across a row threshold cannot jump the text by half a line");
     }
+    v.lyricLines = 1;
+    v.titleColor = UIColor.whiteColor;
+    v.artistColor = UIColor.systemPinkColor;
+    [v setTitle:@"海岸的海" subtitle:@"海" playing:NO];
+    UILabel *headingLabel = [v valueForKeyPath:@"row1.baseLabel"];
+    NSAttributedString *heading = headingLabel.attributedText;
+    check([heading.string isEqual:@"海岸的海 · 海"] &&
+          [[heading attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:v.titleColor] &&
+          [[heading attribute:NSForegroundColorAttributeName atIndex:heading.length - 1 effectiveRange:NULL] isEqual:v.artistColor],
+          "the artist color affects only the supplied singer even when the title contains the same name");
+    v.artistColor = UIColor.systemTealColor;
+    v.lyricFontSize = 17;
+    check([[headingLabel.attributedText attribute:NSForegroundColorAttributeName atIndex:heading.length - 1 effectiveRange:NULL] isEqual:v.artistColor],
+          "editing the singer color and font in place retains the correct range");
     v.state = IKStateNotif;
-    [v setNotifTitle:@"标题" message:@"正文"];
+    v.notifTitleColor = UIColor.systemOrangeColor;
+    [v setNotifTitle:heading.string message:@"正文"];
+    UIColor *lastInk = [headingLabel.attributedText attribute:NSForegroundColorAttributeName atIndex:heading.length - 1 effectiveRange:NULL] ?: headingLabel.textColor;
+    check([lastInk isEqual:v.notifTitleColor], "an identical notification title clears the singer range");
     [v layoutContentForSize:v.bounds.size];
     for (UILabel *label in [v valueForKey:@"contextLabels"]) check(label.hidden, "notification has no stale lyric rows");
 }
@@ -1064,7 +1124,7 @@ static void verifyLyricChanges(void) {
     void (^show)(NSUInteger) = ^(NSUInteger index) {
         NSArray *past = [lyrics subarrayWithRange:NSMakeRange(0, index)].reverseObjectEnumerator.allObjects;
         NSArray *future = [lyrics subarrayWithRange:NSMakeRange(index + 1, lyrics.count - index - 1)];
-        [v setLyricContextBefore:past after:future];
+        [v setLyricContextBefore:past after:future lineNumber:index + 1 playSession:@"score"];
         [v setLyric:lyrics[index] title:@"海岸线" lineDuration:4 elapsed:elapsed playing:NO];
         [v layoutIfNeeded];
     };
@@ -1102,8 +1162,8 @@ static void verifyLyricChanges(void) {
     check([v valueForKey:@"outgoingLyrics"] == out, "a repeated playback tick leaves the transition running");
     show(2);
     check(!out.superview && clip.subviews.count == 2 &&
-          [[(CABasicAnimation *)[content.layer animationForKey:@"ik.lyricMove"] fromValue] doubleValue] < 0,
-          "reversing replaces the outgoing block and moves in the opposite direction");
+          ![content.layer animationForKey:@"ik.lyricMove"] && [content.layer animationForKey:@"ik.lyricFade"],
+          "reversing an unfinished slide crossfades in place without a second row jump");
     v.lyricEffect = 0;
     show(3);
     v.lyricEffect = 1;
@@ -1136,15 +1196,21 @@ static void verifyLyricChanges(void) {
     check(![v valueForKey:@"outgoingLyrics"] && ![content.layer animationForKey:@"ik.lyricFade"],
           "no-effect mode clears the interrupted transition");
 
-    v.lyricEffect = 1;
-    [v setLyricContextBefore:@[@"前奏", @"起拍", @"序曲"] after:@[@"副歌", @"尾声", @"余音"]];
+    [v setLyricContextBefore:@[@"前奏", @"起拍", @"序曲"] after:@[@"副歌", @"尾声", @"余音"] lineNumber:4 playSession:@"chorus"];
     [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:3 playing:NO];
     [v layoutIfNeeded];
-    [v setLyricContextBefore:@[@"副歌", @"前奏", @"起拍"] after:@[@"尾声", @"余音"]];
+    v.lyricEffect = 1;
+    [v setLyricContextBefore:@[@"副歌", @"前奏", @"起拍"] after:@[@"尾声", @"余音"] lineNumber:5 playSession:@"chorus"];
     [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:0 playing:NO];
     CALayer *repeatMask = [row valueForKey:@"fillMask"];
     check([[(CABasicAnimation *)[content.layer animationForKey:@"ik.lyricMove"] fromValue] doubleValue] > 0 &&
           repeatMask && repeatMask.transform.m11 < 0.02, "consecutive identical lyrics move their neighbors and restart the word mask");
+    v.lyricEffect = 0;
+    v.lyricEffect = 1;
+    [v setLyricContextBefore:@[@"副歌", @"前奏", @"起拍"] after:@[@"尾声", @"余音"] lineNumber:25 playSession:@"chorus"];
+    [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:1 playing:NO];
+    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
+          "seeking to the same chorus twenty cues away does not invent a one-row slide");
     elapsed = 2;
     NSString *prefix = @"Wi", *fontLine = @"Wi山海之间";
     NSArray *words = @[@{@"location":@0, @"length":@(prefix.length), @"start":@0, @"end":@0.6},

@@ -106,9 +106,11 @@ typedef struct {
 @property (nonatomic) NSInteger lyricBaseColorMode;
 @property (nonatomic, strong) UIColor *lyricBaseColor;
 @property (nonatomic) NSInteger titleColorMode;
+@property (nonatomic) NSInteger artistColorMode;
 @property (nonatomic) NSInteger ringColorMode;
 @property (nonatomic, strong) UIColor *lyricColor;   // 自定义歌词颜色
 @property (nonatomic, strong) UIColor *titleColor;   // 自定义歌名颜色
+@property (nonatomic, strong) UIColor *artistColor;
 @property (nonatomic, strong) UIColor *ringColor;    // 自定义进度环颜色
 @property (nonatomic) NSInteger lyricEffect;         // 0 无；1 逐行填色（卡拉OK式）；2 淡入
 @property (nonatomic) CGFloat lyricFontSize;         // 默认 16

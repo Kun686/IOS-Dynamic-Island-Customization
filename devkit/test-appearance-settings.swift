@@ -165,9 +165,10 @@ struct AppearanceSettingsTest {
         let fields: [(WritableKeyPath<Settings, String>, String)] = [
             (\.lyricColor, "#334455"), (\.titleColor, "#EEEEEE"), (\.ringColor, "#808080"),
             (\.notifTitleColor, "#294F80"), (\.notifMessageColor, "#000000"), (\.accent, "#CC2460"),
-            (\.lyricBaseColor, "#F6AD67")
+            (\.lyricBaseColor, "#F6AD67"), (\.artistColor, "#3899AB")
         ]
         store.s.lyricBaseColorMode = 2
+        store.s.artistColorMode = 2
         store.s.lyricFontStyle = 3
         for (field, hex) in fields {
             store.colorSelection(for: field).wrappedValue = Color(hex: hex)
@@ -180,6 +181,8 @@ struct AppearanceSettingsTest {
         check(reopened.s.lyricColorMode == 2 && !store.saveFailed, "custom source survives reopening")
         check(reopened.s.lyricBaseColorMode == 2 && reopened.s.lyricFontStyle == 3, "unsung color and lyric face survive reopening")
         let legacyLyrics = Settings(dict: ["lyricColorMode": 2, "lyricColor": "#123456"])
+        check(reopened.s.artistColorMode == 2 && legacyLyrics.artistColorMode == 0 &&
+              Settings(dict: ["artistColorMode": 9]).artistColorMode == 0, "artist ink persists and old or invalid modes use the accent")
         check(legacyLyrics.lyricBaseColorMode == 3 && legacyLyrics.lyricFontStyle == 0 && legacyLyrics.lyricColor == "#123456",
               "older preferences keep their sung color and theme defaults")
         let invalidLyrics = Settings(dict: ["lyricBaseColorMode": -1, "lyricFontStyle": 88])

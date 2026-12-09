@@ -101,6 +101,8 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
 @property (nonatomic, strong) IKPortraitDelivery *liveNotification, *testNotification;
+@property (nonatomic) NSUInteger notificationSwipeToken;
+@property (nonatomic, weak) UIGestureRecognizer *feedbackPress;
 @property (nonatomic, weak) IKPortraitDelivery *displayedNotification;
 @property (nonatomic) BOOL previewScreenLocked;
 @property (nonatomic) BOOL previewHasNotification;
@@ -258,6 +260,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     longPress.minimumPressDuration = 0.45;
     longPress.allowableMovement = 18;
     [tap requireGestureRecognizerToFail:longPress];
+    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedNotification:)];
+    swipe.direction = UISwipeGestureRecognizerDirectionUp;
+    swipe.delegate = self;
+    [tap requireGestureRecognizerToFail:swipe];
+    [self.island addGestureRecognizer:swipe];
     [self.island addGestureRecognizer:tap];
     [self.island addGestureRecognizer:longPress];
     // 只用来跟踪“手指按下 / 抬起”，给按压反馈；和上面两个手势同时识别，互不影响
@@ -266,6 +273,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     press.allowableMovement = 60;
     press.cancelsTouchesInView = NO;
     press.delegate = self;
+    self.feedbackPress = press;
     [self.island addGestureRecognizer:press];
 
     self.miniHolder = [UIView new];
@@ -339,17 +347,15 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)refreshLyricText {
     IKMusicCenter *m = [IKMusicCenter shared];
     NSString *song = IKLyricString(m.recording[@"title"],512) ?: m.title;
+    NSString *artist = m.recording ? IKLyricString(m.recording[@"artist"], 512) : m.artist;
     BOOL timed = m.lyricsBridgeActive && m.bridgeLyric.length;
     NSDictionary *cue = timed ? nil : m.reportedLyricCue;
     if (!timed && !cue && (!m.inBriefLyricGap || [m.recording[@"live"] boolValue])) {
-        NSString *artist = m.recording ? IKLyricString(m.recording[@"artist"], 512) : m.artist;
-        NSString *title = song ?: artist;
-        if (self.island.lyricLines == 1 && song.length && artist.length && ![song isEqual:artist])
-            title = [NSString stringWithFormat:@"%@ · %@", song, artist];
-        [self.island setTitle:title subtitle:artist playing:m.isPlaying];
+        [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
     }
-    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]];
+    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]
+                            lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
     double rate = m.playbackSpeed;
     double speed = rate > 0 ? rate : 1;
     double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];
@@ -360,7 +366,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         [words addObject:@{@"start":@([w[@"start"] doubleValue] / speed), @"end":@([w[@"end"] doubleValue] / speed),
                            @"location":w[@"location"], @"length":w[@"length"]}];
     }
-    [self.island setLyric:(timed ? m.bridgeLyric : cue[@"text"]) ?: @"" title:m.bridgeTitle ?: song
+    [self.island setLyric:(timed ? m.bridgeLyric : cue[@"text"]) ?: @"" title:m.bridgeTitle ?: song artist:artist
                     words:words lineDuration:duration / speed elapsed:elapsed / speed playing:m.isPlaying && rate > 0];
 }
 
@@ -638,9 +644,28 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     self.island.pressed = (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged);
 }
 
+- (NSUInteger)swipeableNotificationToken {
+    if (self.shownState != IKStateNotif || self.suspended || ![self isPortrait] ||
+        UIInterfaceOrientationIsLandscape(self.orientation) || self.previewHasNotification) return 0;
+    return self.liveNotification.token;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (![gesture isKindOfClass:UISwipeGestureRecognizer.class]) return YES;
+    self.notificationSwipeToken = [self swipeableNotificationToken];
+    return self.notificationSwipeToken != 0;
+}
+
+- (void)swipedNotification:(UISwipeGestureRecognizer *)gesture {
+    NSUInteger token = self.notificationSwipeToken;
+    self.notificationSwipeToken = 0;
+    if (gesture.state == UIGestureRecognizerStateRecognized && token && token == [self swipeableNotificationToken])
+        [self expireNotification:token];
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
+    return gestureRecognizer == self.feedbackPress || other == self.feedbackPress;
 }
 
 // 样式循环的顺序：歌词态 → 悬挂歌词 → 紧凑态（取值见 currentStyle）
@@ -1275,6 +1300,7 @@ static NSInteger IKStateKind(IKState state) {
     IKIslandView *island = self.island;
     IKState state = self.shownState == IKStateHidden && !self.hideInFlight ? IKStateHidden : island.state;
     NSUInteger lyricRow = state == IKStateLyric ? (island.lyricLines >= 2 ? 2 : 1) : state == IKStateLyricHang ? 1 : 0;
+    if (lyricRow) [island layoutIfNeeded];
     NSMutableDictionary *geometry = [[island playbackGeometryForLyricRow:lyricRow] mutableCopy];
     geometry[@"native"] = IKDiagnosticFrame([self systemIslandState].frame);
     CGRect cutout = [self cutoutRect];
@@ -1395,6 +1421,7 @@ static NSInteger IKStateKind(IKState state) {
     self.island.lyricColor = [self colorForMode:p.lyricColorMode custom:p.lyricColor];
     self.island.lyricBaseColor = p.lyricBaseColorMode == 3 ? nil : [self colorForMode:p.lyricBaseColorMode custom:p.lyricBaseColor];
     self.island.titleColor = [self colorForMode:p.titleColorMode custom:p.titleColor];
+    self.island.artistColor = [self colorForMode:p.artistColorMode custom:p.artistColor];
     self.island.ringColor = [self colorForMode:p.ringColorMode custom:p.ringColor];
     self.island.notifTitleColor = p.notifTitleColor;
     self.island.notifMessageColor = p.notifMessageColor;
@@ -1419,7 +1446,7 @@ static NSInteger IKStateKind(IKState state) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
         [self.island setLyricContextBefore:nil after:nil];
         [self.island setLyric:@"这是一句用来演示过渡动画和逐行填色效果的示例歌词"
-                        title:@"歌名 - 歌手"
+                        title:@"歌名" artist:@"歌手" words:nil
                  lineDuration:1.8
                       elapsed:MAX(0, CFAbsoluteTimeGetCurrent() - self.demoStartedAt - 0.3)
                       playing:YES];

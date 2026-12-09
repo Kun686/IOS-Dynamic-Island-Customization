@@ -1107,8 +1107,13 @@ static NSURL *IKActiveRecordingDirectory(void) {
 }
 
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before {
-    if (self.lyricLineNumber && self.lyricLineNumber <= self.bridgeLines.count) {
-        NSInteger index = self.lyricLineNumber - 1;
+    NSUInteger anchor = self.lyricLineNumber;
+    if (!anchor && self.inBriefLyricGap && self.bridgeLines.count) {
+        // Keep the neighbors of the completed line in place while its active slot is silent.
+        anchor = IKNextLyricIndex(self.bridgeLines, self.lyricSelectionPosition);
+    }
+    if (anchor && anchor <= self.bridgeLines.count) {
+        NSInteger index = anchor - 1;
         NSInteger step = before ? -1 : 1;
         NSMutableArray *lines = [NSMutableArray array];
         for (index += step; index >= 0 && index < (NSInteger)self.bridgeLines.count && lines.count < 8; index += step)
@@ -1605,6 +1610,10 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
         summary = [summary stringByAppendingString:@"（当前句与联网时间轴相符）"];
     if ([geometry[@"contextRows"] isKindOfClass:NSNumber.class])
         summary = [summary stringByAppendingFormat:@"\n  contextRows=%lu", (unsigned long)MIN(8UL, [geometry[@"contextRows"] unsignedIntegerValue])];
+    if ([geometry[@"availableBefore"] isKindOfClass:NSNumber.class] && [geometry[@"availableAfter"] isKindOfClass:NSNumber.class])
+        summary = [summary stringByAppendingFormat:@" availableBefore=%lu availableAfter=%lu",
+            (unsigned long)MIN(8UL, [geometry[@"availableBefore"] unsignedIntegerValue]),
+            (unsigned long)MIN(8UL, [geometry[@"availableAfter"] unsignedIntegerValue])];
     NSDictionary *motion = [geometry[@"motion"] isKindOfClass:NSDictionary.class] ? geometry[@"motion"] : nil;
     if (IKNumber(motion[@"intervals"]) >= 2) {
         summary = [summary stringByAppendingFormat:@"\n  最近一次胶囊过渡 preferred=%.0f Hz callback=%.1f Hz maxGap=%.1f ms intervals=%.0f",

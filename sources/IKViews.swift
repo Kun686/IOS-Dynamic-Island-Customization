@@ -358,7 +358,7 @@ struct NotifyView: View {
             Section {
                 IKSettingsToggle("在灵动岛显示通知", isOn: $store.s.notif)
             } footer: {
-                Text("选中的应用来通知时由灵动岛弹出。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
+                Text("选中的应用来通知时由灵动岛弹出。竖屏时轻点通知打开应用，向上轻扫收起。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
 
             CapsuleLayoutSection(styles: [.notification])
@@ -913,7 +913,7 @@ struct LyricView: View {
         switch store.s.defaultMusicView {
         case 1: return "紧凑态：只显示封面和音柱。"
         case 2: return "悬挂歌词：胶囊只比系统岛高一点，左边专辑封面（开着“封面转动”时是会转的唱片）、右边音柱，开孔正下方一行居中的小字歌词。"
-        default: return "歌词态：展开的胶囊里显示封面、歌名和歌词。"
+        default: return "歌词态：展开的胶囊里显示封面和歌词，双行时也显示歌名和歌手。"
         }
     }
 
@@ -992,7 +992,7 @@ struct LyricView: View {
         } header: {
             Text("行数")
         } footer: {
-            Text("双行会在歌词上方显示歌名。放大胶囊后，有歌词时间轴时也会显示前后几句。")
+            Text("双行会在歌词上方显示歌名和歌手。放大胶囊后，有歌词时间轴时也会显示前后几句。")
         }
 
         Section {
@@ -1032,6 +1032,7 @@ struct LyricView: View {
             ColorModeRow(title: "歌词颜色", mode: $store.s.lyricColorMode, color: \.lyricColor)
             ColorModeRow(title: "在播未唱底色", mode: $store.s.lyricBaseColorMode, color: \.lyricBaseColor, defaultTitle: "主题默认")
             ColorModeRow(title: "歌名颜色", mode: $store.s.titleColorMode, color: \.titleColor, defaultTitle: "默认（白色）")
+            ColorModeRow(title: "歌手颜色", mode: $store.s.artistColorMode, color: \.artistColor)
         } header: {
             Text("颜色")
         } footer: {
@@ -1647,10 +1648,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "原「衬线」改为离线「描边」。粗黑会加厚实际笔画，单行中文歌词也能看出区别。",
-        "放大胶囊连续换句时，保留在画面里的前后句平移并保持原亮度。",
+        "多行歌词在曲首、曲尾和短间奏保持固定行距。连续拖动进度时，歌词在目标位置切换。",
+        "歌词设置新增歌手颜色，可选强调色、跟随封面或自定义。",
+        "竖屏应用通知支持单指上滑收起。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.62", "中文歌词支持离线描边，连续换句时保留行保持原亮度"),
         ("0.7.61", "多行歌词一起换句，支持独立未唱底色与歌词字体"),
         ("0.7.60", "无词时显示曲目信息，QQ 重新关联同一文档时复用逐字时间"),
         ("0.7.59", "区分 QQ 插件连接与歌词就绪状态，为当前句估算填色进度"),

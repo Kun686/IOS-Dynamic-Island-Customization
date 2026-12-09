@@ -44,7 +44,7 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.62.tipa`，包标识 `com.YiChen.LDDMH`。0.7.62 的粗黑和描边支持离线中文，连续换句时保留行保持原亮度。[字体与换句复核](devkit/验收-0.7.62.md)
+主包为 `packages/灵动岛美化_0.7.63.tipa`，包标识 `com.YiChen.LDDMH`。多行歌词在换句和回拖时保持固定行距，歌手颜色可单独设置。竖屏时可上滑收起应用通知。[歌词与通知验收](devkit/验收-0.7.63.md)
 
 0.7.61 支持多行歌词同步换句、单独设置在播未唱底色，并提供四种歌词字体。[歌词动效与外观验收](devkit/验收-0.7.61.md)
 

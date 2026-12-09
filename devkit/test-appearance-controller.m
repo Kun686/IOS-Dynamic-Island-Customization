@@ -17,6 +17,7 @@ static NSString *fixtureDirectory;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
 - (void)longPressed:(UILongPressGestureRecognizer *)gesture;
+- (void)swipedNotification:(UISwipeGestureRecognizer *)gesture;
 - (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining;
 - (void)expireNotification:(NSUInteger)token;
 @end
@@ -24,6 +25,12 @@ static NSString *fixtureDirectory;
 @end
 @implementation IKHeldPress
 - (UIGestureRecognizerState)state { return UIGestureRecognizerStateBegan; }
+@end
+@interface IKTestSwipe : UISwipeGestureRecognizer
+@property (nonatomic) UIGestureRecognizerState testState;
+@end
+@implementation IKTestSwipe
+- (UIGestureRecognizerState)state { return self.testState; }
 @end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
@@ -152,12 +159,21 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller dismissNotification];
     controller.orientation = UIInterfaceOrientationPortrait;
     check([@{@"liquidGlass":@YES, @"defaultMusicView":@0, @"placement":@0,
-             @"lyricBaseColorMode":@2, @"lyricBaseColor":@"#EC9842", @"lyricFontStyle":@2} writeToFile:IKPrefsPath atomically:YES],
+             @"lyricBaseColorMode":@2, @"lyricBaseColor":@"#EC9842", @"lyricFontStyle":@2,
+             @"artistColorMode":@2, @"artistColor":@"#3899AB"} writeToFile:IKPrefsPath atomically:YES],
           "prepare the music style cycle");
     [prefs reload];
     [IKMusicCenter.shared h_setTitle:@"Fixture" artist:@"Artist" album:@"Album" duration:185 playing:YES];
     [controller refresh];
     IKIslandView *island = [controller valueForKey:@"island"];
+    UISwipeGestureRecognizer *swipe = nil;
+    for (UIGestureRecognizer *recognizer in island.gestureRecognizers)
+        if ([recognizer isKindOfClass:UISwipeGestureRecognizer.class]) swipe = (id)recognizer;
+    UITouch *touch = [UITouch new];
+    check(swipe.direction == UISwipeGestureRecognizerDirectionUp && swipe.numberOfTouchesRequired == 1 &&
+          ![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "only a single upward swipe is registered and music declines it");
+    IKTestSwipe *swipeEvent = [IKTestSwipe new];
+    swipeEvent.testState = UIGestureRecognizerStateRecognized;
     check(island.state == IKStateLyric, "start playback in lyrics view");
     check(island.lyricFontStyle == 2 && prefs.lyricBaseColorMode == 2 && [island.lyricBaseColor isEqual:prefs.lyricBaseColor],
           "persisted unsung color and face reach the shipping controller");
@@ -175,6 +191,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([[[island valueForKey:@"row1"] valueForKey:@"text"] isEqual:@"Fixture"] &&
           [[[island valueForKey:@"row2"] valueForKey:@"text"] isEqual:@"Artist"],
           "instrumental track shows both title and artist before the first lyric");
+    check([island.artistColor isEqual:prefs.artistColor] && [[island valueForKeyPath:@"row2.baseLabel.textColor"] isEqual:prefs.artistColor],
+          "custom singer ink reaches the actual two-line metadata");
     for (NSNumber *lines in @[@1, @2]) {
         island.lyricLines = lines.integerValue;
         id row = [island valueForKey:lines.integerValue == 1 ? @"row1" : @"row2"];
@@ -183,9 +201,21 @@ int main(int argc, char **argv) { @autoreleasepool {
         [controller refreshLyricText];
         check([[row valueForKey:@"text"] isEqual:lines.integerValue == 1 ? @"Fixture · Artist" : @"Artist"] &&
               ![[row valueForKey:@"fill"] boolValue], "track metadata is visible and has no lyric fill");
+        if (lines.integerValue == 1) {
+            NSAttributedString *label = [island valueForKeyPath:@"row1.baseLabel.attributedText"];
+            check([[label attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:island.titleColor] &&
+                  [[label attribute:NSForegroundColorAttributeName atIndex:label.length-1 effectiveRange:NULL] isEqual:prefs.artistColor],
+                  "a single metadata row assigns separate title and singer inks");
+        }
         [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@60, @"duration":@4} forKey:@"reportedLyricCue"];
         [controller refreshLyricText];
         [island layoutIfNeeded];
+        if (lines.integerValue == 2) {
+            NSAttributedString *label = [island valueForKeyPath:@"row1.baseLabel.attributedText"];
+            check([label.string isEqual:@"Fixture · Artist"] &&
+                  [[label attribute:NSForegroundColorAttributeName atIndex:label.length-1 effectiveRange:NULL] isEqual:prefs.artistColor],
+                  "timed and reported lyrics show the singer in the existing heading");
+        }
         [row layoutIfNeeded];
         CALayer *mask = [row valueForKey:@"fillMask"];
         if (!mask || mask.transform.m11 >= 0.02) NSLog(@"fill at onset: rows=%@ frame=%@ duration=%@ width=%@ scale=%.3f",
@@ -328,6 +358,27 @@ int main(int argc, char **argv) { @autoreleasepool {
                            avatarIsSender:YES awaitingPortrait:NO bulletinID:@"dismissed"];
     [controller dismissNotification];
     NSInteger originalState = [[controller valueForKey:@"shownState"] integerValue];
+    NSUInteger firstSwipe = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"A" message:@"First" avatar:portrait];
+    check([swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "touch down on the first live delivery arms dismissal");
+    NSUInteger replacement = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"B" message:@"Second" avatar:portrait];
+    [controller swipedNotification:swipeEvent];
+    [controller expireNotification:firstSwipe];
+    check([controller isCurrentNotificationToken:replacement], "an earlier swipe and timeout cannot dismiss the replacement");
+    check([swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "replacement accepts its own swipe");
+    swipeEvent.testState = UIGestureRecognizerStateCancelled;
+    [controller swipedNotification:swipeEvent];
+    check([controller isCurrentNotificationToken:replacement], "cancelled gesture keeps the notification visible");
+    swipeEvent.testState = UIGestureRecognizerStateRecognized;
+    [swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch];
+    controller.orientation = UIInterfaceOrientationLandscapeLeft;
+    [controller swipedNotification:swipeEvent];
+    check([controller isCurrentNotificationToken:replacement] && ![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch],
+          "rotation during a swipe keeps the delivery intact and denies new landscape swipes");
+    controller.orientation = UIInterfaceOrientationPortrait;
+    [swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch];
+    [controller swipedNotification:swipeEvent];
+    check(![controller isCurrentNotificationToken:replacement] && ![controller updateNotificationImage:portrait isSender:YES token:replacement] &&
+          [[controller valueForKey:@"shownState"] integerValue] == originalState, "upward dismissal restores the prior state and rejects late images");
     [controller setNotificationPreviewForDuration:8];
     check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
           [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
@@ -358,6 +409,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!atTarget) NSLog(@"edited %@ actual %@", NSStringFromCGRect(editedFrame), NSStringFromCGRect(actualFrame));
     check(atTarget, "the actual HUD frame settles to subpixel precision while editing");
     check(![controller touchTargetAtPoint:island.center fromView:root], "pass preview touches to the editor below");
+    check(![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "the editor sample ignores swipes");
     NSUInteger actual = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Actual"
                                                         message:@"Delivered" avatar:portrait avatarIsSender:YES awaitingPortrait:NO bulletinID:@"second"];
     [controller setNotificationPreviewForDuration:8];
