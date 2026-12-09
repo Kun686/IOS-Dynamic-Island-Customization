@@ -48,6 +48,9 @@ static BOOL removedSingleFeed;
     return controller;
 }
 - (BOOL)shouldTakeBundle:(NSString *)bundleID { return YES; }
+- (BOOL)acceptsOrdinaryPreview:(NSString *)bundleID { return YES; }
+- (BOOL)consumeBeadPreview:(NSString *)bundle title:(NSString *)title subtitle:(NSString *)subtitle
+                  message:(NSString *)message bulletinID:(NSString *)bulletinID token:(NSUInteger *)token { return NO; }
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
     return token != 0 && (token == activeNotificationToken || [flyingTokens containsObject:@(token)]);
 }

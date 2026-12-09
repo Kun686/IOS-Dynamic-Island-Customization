@@ -1343,52 +1343,128 @@ static void verifyLyricChanges(void) {
     puts("Expanded lyrics: forward, reverse, seek, repeat, reduce motion, fade, no effect, two inks and four fonts passed");
 }
 
-static void verifyCodeLayout(void) {
-    IKMotionFixture *v = [[IKMotionFixture alloc] initWithFrame:CGRectMake(0, 0, 200, 44)];
-    v.state = IKStateNotif;
-    [v setNotifIcon:[UIImage systemImageNamed:@"message.fill"] appName:@"信息" round:NO];
-    [v setNotifTitle:@"验证码" message:@""];
-    for (NSNumber *covered in @[@NO, @YES]) {
-        v.coversCutout = covered.boolValue;
-        v.frame = v.coversCutout ? CGRectMake(0, 0, 300, 94) : CGRectMake(0, 0, 200, 44);
-        for (NSString *code in @[@"0482", @"048210", @"0a21BC78"]) {
-            v.verificationCode = code;
-            [v layoutContentForSize:v.bounds.size];
-            UIStackView *strip = [v valueForKey:@"codeStrip"];
-            [strip layoutIfNeeded];
-            CGRect tiles = [strip convertRect:strip.bounds toView:v];
-            check(!strip.superview.hidden && CGRectContainsRect(v.bounds, tiles) && (!v.coversCutout || tiles.origin.y > v.cutoutBand),
-                  "code tiles fit the minimum banner and stay below the cutout");
-            check([[[strip.arrangedSubviews valueForKey:@"text"] componentsJoinedByString:@""] isEqual:code] &&
-                  strip.isAccessibilityElement, "each character has a readable cell and a single accessibility element");
-            for (UILabel *letter in strip.arrangedSubviews)
-                check(letter.bounds.size.width >= 10 && letter.bounds.size.height >= 15, "all code characters have visible space");
-            [v playNotifEntranceAfter:0.12];
-            NSUInteger center = (code.length - 1) / 2;
-            CAKeyframeAnimation *inner = (id)[strip.arrangedSubviews[center].layer animationForKey:@"ik.codeRise"];
-            CAAnimation *outer = [strip.arrangedSubviews.firstObject.layer animationForKey:@"ik.codeRise"];
-            check(inner.values.count == 3 && inner.beginTime < outer.beginTime &&
-                  CATransform3DIsIdentity([inner.values.lastObject CATransform3DValue]) &&
-                  [outer.fillMode isEqual:kCAFillModeBackwards], "the center pair rises first and every tile settles at identity");
+@interface IKCodeBeadsView (Proof)
+- (void)renderAt:(CFTimeInterval)now;
+@end
+
+static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, BOOL landscape) {
+    NSString *folder = NSProcessInfo.processInfo.environment[@"IK_BEAD_FRAMES"];
+    if (!folder.length) return;
+    CGSize size = stage.bounds.size;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 2;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        UIColor *sky = light ? [UIColor colorWithRed:0.96 green:0.89 blue:0.78 alpha:1] :
+                               [UIColor colorWithRed:0.055 green:0.10 blue:0.18 alpha:1];
+        UIColor *hill = light ? [UIColor colorWithRed:0.66 green:0.78 blue:0.81 alpha:1] :
+                                [UIColor colorWithRed:0.19 green:0.33 blue:0.39 alpha:1];
+        NSArray *colors = @[(id)sky.CGColor, (id)hill.CGColor];
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+        CGContextDrawLinearGradient(cg, gradient, CGPointZero, CGPointMake(size.width, size.height), 0);
+        CGGradientRelease(gradient);
+        CGColorSpaceRelease(space);
+        UIBezierPath *ridge = [UIBezierPath bezierPath];
+        [ridge moveToPoint:CGPointMake(0, 98)];
+        [ridge addCurveToPoint:CGPointMake(size.width, 90) controlPoint1:CGPointMake(size.width*0.27, 53)
+                 controlPoint2:CGPointMake(size.width*0.64, 162)];
+        [ridge addLineToPoint:CGPointMake(size.width, size.height)];
+        [ridge addLineToPoint:CGPointMake(0, size.height)];
+        [ridge closePath];
+        [[hill colorWithAlphaComponent:0.75] setFill];
+        [ridge fill];
+        if (!landscape) {
+            [UIColor.blackColor setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake((size.width-125)/2, 11, 125, 37) cornerRadius:18.5] fill];
         }
+        [stage.layer renderInContext:cg];
+    }];
+    NSString *path = [folder stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]];
+    check([png writeToFile:path atomically:YES], "write production UIKit bead frame");
+}
+
+static void verifyCodeLayout(void) {
+    UIColor *tint = [UIColor colorWithRed:0.54 green:0.90 blue:0.86 alpha:1];
+    IKCodeBeadsView *(^make)(NSString *, BOOL, BOOL, BOOL) = ^(NSString *code, BOOL classic, BOOL reduced, BOOL landscape) {
+        IKCodeBeadsView *v = [[IKCodeBeadsView alloc] initWithCode:code tint:tint classic:classic duration:5 reduceMotion:reduced];
+        v.frame = CGRectMake(0, 0, landscape ? 740 : 393, 144);
+        v.islandBottom = landscape ? 0 : 48;
+        [v start];
+        return v;
+    };
+    IKCodeBeadsView *v = make(@"048210", NO, NO, NO);
+    CFTimeInterval start = [[v valueForKey:@"began"] doubleValue];
+    NSArray<UIView *> *pearls = [v valueForKey:@"pearls"];
+    [v renderAt:start+0.15];
+    check(pearls.firstObject.alpha == 0 && ![[v valueForKey:@"neck"] isHidden], "charge precedes all characters");
+    writeBeadFrame(v, @"01-charge", NO, NO);
+    [v renderAt:start+0.44];
+    check(pearls.firstObject.alpha > pearls.lastObject.alpha && pearls.firstObject.center.x < 180, "left-to-right arcing drop");
+    writeBeadFrame(v, @"02-drop", NO, NO);
+    [v renderAt:start+1.67];
+    CGFloat y = pearls.firstObject.center.y;
+    check(fabs(y-pearls.lastObject.center.y) > 0.1 && pearls.firstObject.bounds.size.width == 36, "staggered floating");
+    writeBeadFrame(v, @"03-float", NO, NO);
+    UIView *line = [v valueForKey:@"countdown"];
+    CGFloat width = line.frame.size.width;
+    [v renderAt:start+4.9];
+    check(line.frame.size.width < width/2 && fabs(line.center.x-CGRectGetMidX(v.bounds))<0.01 &&
+          pearls.firstObject.transform.a < 1, "both ends count down and the final two seconds shrink the pearls");
+    writeBeadFrame(v, @"04-countdown", NO, NO);
+    [v showCopied];
+    double tap = [[v valueForKey:@"phaseStart"] doubleValue];
+    [v renderAt:tap+0.35];
+    check([[v valueForKey:@"receipt"] alpha] == 1 && pearls.firstObject.alpha == 0, "copy receipt replaces the digits");
+    writeBeadFrame(v, @"05-copied", NO, NO);
+    [v renderAt:tap+1.02+0.21];
+    check(pearls.lastObject.center.y < pearls.firstObject.center.y, "return is right to left");
+    [v renderAt:tap+1.02+0.47];
+    writeBeadFrame(v, @"06-return", NO, NO);
+    check([[v valueForKey:@"ripple"] alpha] > 0 && ![v pointInside:pearls.firstObject.center withEvent:nil],
+          "return ripples without intercepting a touch");
+    [v renderAt:tap+2];
+    check(!v.code && !v.accessibilityValue, "retire characters and accessible value");
+    for (NSString *code in @[@"0482", @"048210", @"04821039", @"aB07c2"]) {
+        IKCodeBeadsView *stage = make(code, NO, NO, NO);
+        [stage renderAt:[[stage valueForKey:@"began"] doubleValue]+1.2];
+        NSArray<UIView *> *letters = [stage valueForKey:@"pearls"];
+        check([[[letters valueForKeyPath:@"letter.text"] componentsJoinedByString:@""] isEqual:code],
+              "leading zeroes and mixed case survive");
+        check(CGRectContainsRect(stage.bounds, letters.firstObject.frame) && CGRectContainsRect(stage.bounds, letters.lastObject.frame),
+              "all digits fit");
+        if (code.length == 6 || code.length == 8) {
+            NSUInteger mid = code.length/2;
+            check(CGRectGetMinX(letters[mid].frame)-CGRectGetMaxX(letters[mid-1].frame) > 8, "center grouping gap");
+        }
+        NSString *kind = [code isEqual:@"aB07c2"] ? @"mixed" : [NSString stringWithFormat:@"%lu", (unsigned long)code.length];
+        writeBeadFrame(stage, [@"dark-" stringByAppendingString:kind], NO, NO);
+        writeBeadFrame(stage, [@"light-" stringByAppendingString:kind], YES, NO);
+        [stage clear];
     }
-    v.verificationCode = @"048210";
-    v.reduced = YES;
-    [v layoutContentForSize:v.bounds.size];
-    [v playNotifEntrance];
-    UIStackView *strip = [v valueForKey:@"codeStrip"];
-    check(![strip.arrangedSubviews.firstObject.layer animationForKey:@"ik.codeRise"] &&
-          [strip.accessibilityValue isEqual:@"0 4 8 2 1 0"], "reduced motion shows a static, speakable code");
-    NSString *path = NSProcessInfo.processInfo.environment[@"IK_CODE_FRAME"];
-    if (path.length) {
-        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:v.bounds.size];
-        NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            [v.layer renderInContext:ctx.CGContext];
-        }];
-        check([png writeToFile:path atomically:YES], "write the settled UIKit code banner");
+    for (NSString *variant in @[@"reduced-motion", @"landscape", @"classic"]) {
+        BOOL reduced = [variant isEqual:@"reduced-motion"], landscape = [variant isEqual:@"landscape"];
+        IKCodeBeadsView *stage = make(@"048210", [variant isEqual:@"classic"], reduced, landscape);
+        double began = [[stage valueForKey:@"began"] doubleValue];
+        [stage renderAt:began+0.07];
+        UIView *first = [[stage valueForKey:@"pearls"] firstObject];
+        CGPoint from = first.center;
+        CGFloat opacity = first.alpha;
+        [stage renderAt:began+1.4];
+        if (reduced) check(CGPointEqualToPoint(from, first.center) && opacity < first.alpha, "reduced motion fades in at rest");
+        writeBeadFrame(stage, variant, NO, landscape);
+        [stage clear];
     }
-    v.verificationCode = nil;
-    check(!strip.superview && ![v valueForKey:@"codeStrip"], "clearing the banner drops the character views");
+    IKCodeBeadsView *demo = make(@"048210", NO, NO, NO);
+    demo.demonstratesCopy = YES;
+    double began = [[demo valueForKey:@"began"] doubleValue];
+    [demo renderAt:began+5.65];
+    [demo renderAt:began+5.95];
+    check([[demo valueForKey:@"receipt"] alpha] == 1, "preview demonstrates the merge without touching the pasteboard");
+    [demo renderAt:began+7.5];
+    check(!demo.code, "preview completes the return");
+    printf("Bead motion: six phases, four formats on two backgrounds, reduced motion, landscape, classic and inline preview passed\n");
 }
 
 int main(void) { @autoreleasepool {

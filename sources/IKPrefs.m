@@ -139,6 +139,23 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
 
     self.enabled        = b(@"enabled", YES);
     self.notifEnabled   = b(@"notif", YES);
+    NSArray *legacyApps = [d[@"notifApps"] isKindOfClass:NSArray.class] ? d[@"notifApps"] : nil;
+    NSArray *selected = [d[@"beadSources"] isKindOfClass:NSArray.class] ? d[@"beadSources"] :
+        (legacyApps ?: @[@"com.apple.mobilesms", @"com.apple.mobilemail"]);
+    NSMutableSet *sources = [NSMutableSet new];
+    for (id app in selected) {
+        if ([app isKindOfClass:NSString.class] && [IKBeadSourceIDs() containsObject:[app lowercaseString]])
+            [sources addObject:[app lowercaseString]];
+    }
+    self.beadSources = sources;
+    self.beadsEnabled = b(@"beadsEnabled", self.notifEnabled && legacyApps.count > 0 && sources.count > 0);
+    self.beadHaptics = b(@"beadHaptics", YES);
+    self.beadHideCaptured = b(@"beadHideCaptured", YES);
+    self.beadTapCopy = b(@"beadTapCopy", YES);
+    NSNumber *stay = d[@"beadStay"], *mode = d[@"beadColorMode"];
+    self.beadStay = [@[@0, @5, @8, @12] containsObject:stay ?: @(-1)] ? stay.integerValue : 8;
+    self.beadColorMode = [@[@1, @2] containsObject:mode ?: @0] ? mode.integerValue : 0;
+    self.beadColor = IKColorFromHex(d[@"beadColor"], UIColor.systemTealColor);
     self.lyricEnabled   = b(@"lyric", YES);
     self.spinEnabled    = b(@"spin", YES);
     self.pauseStopsSpin = b(@"pauseStops", YES);

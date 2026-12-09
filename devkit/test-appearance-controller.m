@@ -12,6 +12,8 @@ static NSString *fixtureDirectory;
 #import "../sources/IKPrefs.m"
 
 @interface IKController (TapFixture)
+- (void)previewBeadCopy;
+- (void)tapBeads;
 - (void)refreshLyricText;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
@@ -53,6 +55,24 @@ static void installSystemFrames(NSArray<NSValue *> *frames) {
     check([IKSystemIslandMonitor.shared.frames isEqual:frames], "system island monitor received fixture coordinates");
 }
 
+@interface IKCodeBeadsView (Replay)
+- (void)renderAt:(CFTimeInterval)now;
+@end
+
+static IKCodeBeadsView *beads(IKController *controller) { return [controller valueForKey:@"beads"]; }
+static void returnBeads(IKController *controller) {
+    IKCodeBeadsView *current = beads(controller);
+    [current retract];
+    [current renderAt:CACurrentMediaTime()+1];
+}
+
+static BOOL settlesTo(IKIslandView *island, IKState state) {
+    double limit = CACurrentMediaTime() + 1.2;
+    while (island.state != state && CACurrentMediaTime() < limit)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    return island.state == state;
+}
+
 static void verifyCodeNotifications(IKController *controller, IKIslandView *island, UIImage *icon) {
     NSString *sms = @"com.apple.MobileSMS", *mail = @"com.apple.mobilemail";
     [@{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES} writeToFile:IKPrefsPath atomically:YES];
@@ -70,7 +90,8 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     NSUInteger matched = 0;
     for (NSString *body in reviewTemplates) {
         check(deliver(sms, @"服务通知", nil, body) != 0, "deliver the SMS template to the portrait island");
-        if ([island.verificationCode isEqual:@"482913"]) matched++;
+        if ([beads(controller).code isEqual:@"482913"]) matched++;
+        returnBeads(controller);
     }
     printf("Review SMS templates: %lu/%lu matched\n", (unsigned long)matched, (unsigned long)reviewTemplates.count);
     check(matched == reviewTemplates.count, "all three reported SMS templates display their exact code");
@@ -106,36 +127,97 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     ];
     for (NSArray *sample in samples) {
         check(deliver(sample[0], sample[1], sample[2], sample[3]) != 0, "deliver a notification from an enabled app");
-        check([(island.verificationCode ?: @"") isEqual:sample[4]], "recognize only an unambiguous verification token in the preview");
-        NSString *body = [sample[4] length] ? @"" : sample[3];
-        check([[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:body], "ordinary previews keep their original body");
+        check([(beads(controller).code ?: @"") isEqual:sample[4]], "only an unambiguous selected preview gets beads");
+        if ([sample[4] length]) {
+            check(![controller valueForKey:@"liveNotification"], "one code has one presentation");
+            returnBeads(controller);
+        } else {
+            check([[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:sample[3]], "ordinary previews retain the body");
+            [controller dismissNotification];
+        }
     }
-    check(!deliver(@"com.google.Gmail", @"验证码", nil, @"012345"), "a mail app outside the selection gets no code banner");
-    NSUInteger first = deliver(sms, @"A", nil, @"验证码 001111");
-    NSUInteger second = deliver(mail, @"B", @"验证码 002222", @"");
-    UIView *strip = [island valueForKey:@"codeStrip"];
-    [controller expireNotification:first];
+    check(!deliver(@"com.google.Gmail", @"验证码", nil, @"012345"), "an unselected mail app is excluded");
+    IKPrefs *prefs = IKPrefs.shared;
+    prefs.notifEnabled = NO;
+    prefs.beadStay = 0;
+    [IKMusicCenter.shared h_setTitle:@"Demo" artist:@"Artist" album:@"Album" duration:180 playing:YES];
+    [controller setValue:@0 forKey:@"currentStyle"];
     [controller refresh];
-    check([controller isCurrentNotificationToken:second] && [island.verificationCode isEqual:@"002222"] &&
-          strip == [island valueForKey:@"codeStrip"], "replacing a code ignores the old expiry and refresh preserves its tiles");
-    [controller expireNotification:second];
-    check(!island.verificationCode && !strip.superview, "expiry removes the displayed characters");
-    NSUInteger locked = deliver(mail, @"C", nil, @"验证码 003333");
+    check(island.state == IKStateLyric, "song starts with lyrics");
+    check(!deliver(sms, @"A", nil, @"普通短信"), "ordinary SMS respects its own switch");
+    NSUInteger first = deliver(sms, @"A", nil, @"验证码 001111");
+    IKCodeBeadsView *old = beads(controller);
+    check(first && island.state == IKStateMusicCompact && old.hidden, "music starts compacting before the first drop");
+    [old renderAt:CACurrentMediaTime()+0.8];
+    [old renderAt:CACurrentMediaTime()+60];
+    UIView *pearl = [[old valueForKey:@"pearls"] firstObject];
+    UIView *root = [controller valueForKey:@"container"];
+    CGPoint hit = [old convertPoint:pearl.center toView:root];
+    check([controller touchTargetAtPoint:hit fromView:root] == old &&
+          ![controller touchTargetAtPoint:CGPointMake(3, 350) fromView:root], "until-tap hit follows only the visible beads");
+    NSUInteger second = deliver(mail, @"B", @"验证码 002222", @"");
+    NSUInteger newest = deliver(sms, @"C", nil, @"验证码 003333");
+    check(second && newest && ![controller isCurrentNotificationToken:second] &&
+          [beads(controller).code isEqual:@"001111"], "latest delivery waits while old beads return");
+    [old renderAt:CACurrentMediaTime()+2];
+    check(!old.code && [beads(controller).code isEqual:@"003333"] && ![controller isCurrentNotificationToken:first],
+          "return finishes before new digits appear");
+    [controller previewBeadCopy];
+    check([beads(controller).code isEqual:@"003333"] && ![controller valueForKey:@"pendingBeads"], "test cannot replace a live code");
+    prefs.notifEnabled = YES;
+    NSUInteger plain = deliver(sms, @"普通消息", nil, @"通知正文");
+    check(plain && settlesTo(island, IKStateNotif) && beads(controller), "ordinary notification coexists with the string");
+    [controller dismissNotification];
+    check(settlesTo(island, IKStateMusicCompact), "music stays compact until beads finish");
+    returnBeads(controller);
+    check(island.state == IKStateLyric, "restore the live music style after return");
+    [controller previewBeadCopy];
+    check([beads(controller).code isEqual:@"048210"], "clipboard test shows a synthetic code without writing on receipt");
+    NSUInteger queued = deliver(sms, @"Sample", nil, @"验证码 000321");
+    [controller previewBeadCopy];
+    [beads(controller) renderAt:CACurrentMediaTime()+2];
+    check([controller isCurrentNotificationToken:queued] && [beads(controller).code isEqual:@"000321"],
+          "another settings request cannot overtake a real code in the queue");
+    [controller tapBeads];
+    [beads(controller) renderAt:CACurrentMediaTime()+1];
+    check(!beads(controller), "tap without verified clipboard capability dismisses without a success receipt");
+    deliver(mail, @"C", nil, @"验证码 003333");
+    deliver(sms, @"D", nil, @"验证码 004444");
     [controller setPreviewScreenLocked:YES];
-    check(![controller isCurrentNotificationToken:locked] && !island.verificationCode &&
-          !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears the code and suppresses arrivals");
+    check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
     [controller setPreviewScreenLocked:NO];
-    check(!island.verificationCode, "unlocking does not replay the previous code");
+    check(!beads(controller), "unlock does not replay a code");
     controller.orientation = UIInterfaceOrientationLandscapeRight;
-    NSUInteger flying = deliver(sms, @"E", nil, @"验证码 005555");
+    controller.suspended = YES;
+    prefs.landscapeFly = NO;
+    NSUInteger landscape = deliver(sms, @"E", nil, @"验证码 005555");
+    check(landscape && beads(controller).islandBottom == 0 && beads(controller).bounds.size.width > 500,
+          "landscape beads drop from the top with regular flights off");
+    prefs.landscapeFly = YES;
+    NSUInteger flight = deliver(sms, @"普通", nil, @"横幅");
     IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
-    IKFlyByItem *item = [[stage valueForKey:@"items"] firstObject];
-    check(item.live && flying == item.token && [[item valueForKeyPath:@"titleLabel.text"] isEqual:@"005555"] &&
-          [[item valueForKeyPath:@"messageLabel.text"] isEqual:@"验证码"], "landscape flight gives the code the leading label");
+    check(flight >= IKFlyTokenBase && stage.topInset >= 60, "landscape flights pass below the beads");
+    deliver(sms, @"F", nil, @"验证码 006666");
+    [controller setValue:@YES forKey:@"screenRecording"];
+    [controller refresh];
+    check(!beads(controller) && ![controller valueForKey:@"pendingBeads"] && !stage.topInset &&
+          !deliver(mail, @"G", nil, @"验证码 007777"), "capture clears both strings and suppresses a new code");
+    prefs.beadHideCaptured = NO;
+    check(deliver(sms, @"H", nil, @"验证码 008888") && beads(controller), "user may opt to display during capture");
     [controller setPreviewScreenLocked:YES];
-    check(![controller isCurrentNotificationToken:flying], "locking clears flying and queued deliveries");
+    check(!beads(controller), "lock always clears even when capture hiding is off");
     [controller setPreviewScreenLocked:NO];
     controller.orientation = UIInterfaceOrientationPortrait;
+    controller.suspended = NO;
+    [controller setValue:@NO forKey:@"screenRecording"];
+    prefs.beadSources = [NSSet setWithObject:sms.lowercaseString];
+    check(deliver(mail, @"Mail", nil, @"验证码 001234") && !beads(controller), "disabled mail source uses the ordinary route");
+    [controller dismissNotification];
+    NSString *events = [NSString stringWithContentsOfFile:[IKDataDir stringByAppendingPathComponent:@"island.log"]
+                                                 encoding:NSUTF8StringEncoding error:nil];
+    check(events.length && ![events containsString:@"003333"] && ![events containsString:@"000321"] &&
+          ![events containsString:@"048210"], "live and test digits are absent from the HUD event log");
+    printf("Bead HUD: migration, independent sources, music, notifications, replacement, hit tests, capture and lock passed\n");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {

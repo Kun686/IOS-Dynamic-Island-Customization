@@ -6,6 +6,13 @@
 #define IKPrefsChangedDarwin "com.islandkit.prefs/changed"
 // 设置界面点了某个过渡动画：悬浮进程用当前配置把“出现 → 停留 → 收起”演示一遍
 #define IKDemoTransitionDarwin "com.islandkit.demo/transition"
+#define IKBeadCopyTestDarwin "com.islandkit.beads/copy-test"
+
+// Identifiers in this preference are case-insensitive, including on migration.
+static inline NSArray<NSString *> *IKBeadSourceIDs(void) {
+    return @[@"com.apple.mobilesms", @"com.apple.mobilemail", @"com.google.gmail",
+             @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"];
+}
 #define IKDataDir @"/var/mobile/Library/IslandKit"
 #define IKPlaybackDirectoryName "Playback"
 
@@ -28,6 +35,10 @@ typedef struct {
 
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) BOOL notifEnabled;
+@property (nonatomic) BOOL beadsEnabled, beadHaptics, beadHideCaptured, beadTapCopy;
+@property (nonatomic, copy) NSSet<NSString *> *beadSources;
+@property (nonatomic) NSInteger beadStay, beadColorMode;
+@property (nonatomic, strong) UIColor *beadColor;
 @property (nonatomic) BOOL lyricEnabled;
 @property (nonatomic) BOOL spinEnabled;
 @property (nonatomic) BOOL pauseStopsSpin;

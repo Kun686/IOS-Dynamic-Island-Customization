@@ -295,10 +295,22 @@ struct CapsuleAdjustment: Equatable {
     }
 }
 
+extension Notification.Name {
+    static let beadClipboardChanged = Notification.Name("IKBeadClipboardChanged")
+}
+
 // 与插件共用的配置文件。键名要和 Tweak/IKPrefs.m 保持一致
 struct Settings {
     var enabled = true
     var notif = true
+    var beadsEnabled = false
+    var beadSources: Set<String> = ["com.apple.mobilesms", "com.apple.mobilemail"]
+    var beadStay = 8
+    var beadColorMode = 0
+    var beadColor = "#30B0C7"
+    var beadHaptics = true
+    var beadHideCaptured = true
+    var beadTapCopy = true
     var lyric = true
     var spin = true
     var pauseStops = true
@@ -443,12 +455,25 @@ struct Settings {
         spinSeconds = d["spinSeconds"] as? Double ?? spinSeconds
         notifDuration = d["notifDuration"] as? Double ?? notifDuration
         notifApps = d["notifApps"] as? [String] ?? notifApps
+        let previous = d["notifApps"] as? [String] ?? Array(beadSources)
+        beadSources = Set((d["beadSources"] as? [String] ?? previous).map { $0.lowercased() })
+            .intersection(IKBeadSourceIDs())
+        beadsEnabled = d["beadsEnabled"] as? Bool ?? (notif && !notifApps.isEmpty && !beadSources.isEmpty)
+        if let stay = d["beadStay"] as? Int, [0, 5, 8, 12].contains(stay) { beadStay = stay }
+        if let mode = d["beadColorMode"] as? Int, (0...2).contains(mode) { beadColorMode = mode }
+        beadColor = d["beadColor"] as? String ?? beadColor
+        beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics
+        beadHideCaptured = d["beadHideCaptured"] as? Bool ?? beadHideCaptured
+        beadTapCopy = d["beadTapCopy"] as? Bool ?? beadTapCopy
         accent = d["accent"] as? String ?? accent
     }
 
     var dict: [String: Any] {
         [
             "enabled": enabled, "notif": notif, "lyric": lyric, "spin": spin,
+            "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay,
+            "beadColorMode": beadColorMode, "beadColor": beadColor, "beadHaptics": beadHaptics,
+            "beadHideCaptured": beadHideCaptured, "beadTapCopy": beadTapCopy,
             "pauseStops": pauseStops, "lyricLines": lyricLines, "showPastLyrics": showPastLyrics,
             "lyricAlignment": lyricAlignment, "defaultMusicView": defaultMusicView,
             "lyricOffsetX": lyricOffsetX, "lyricOffsetY": lyricOffsetY,
@@ -601,6 +626,11 @@ final class Store: ObservableObject {
             save()
         }
         guard preferencesPath == Store.path else { return }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+            { _, _, _, _, _ in
+                DispatchQueue.main.async { NotificationCenter.default.post(name: .beadClipboardChanged, object: nil) }
+            }, "com.islandkit.beads/copy-challenge" as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
             { _, observer, _, _, _ in

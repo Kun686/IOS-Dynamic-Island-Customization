@@ -60,7 +60,6 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic) NSInteger lyricFontStyle; // 0 system, 1 light, 2 heavy, 3 outline
 
 // 通知：第一行标题，第二行正文。过长时截断
-@property (nonatomic, copy) NSString *verificationCode;
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message;
 // 播放器没有上报歌词时：第一行歌名，第二行歌手。不填色，过长时来回滚动
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing;
@@ -139,6 +138,26 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 - (void)playInteractionPulse;
 @end
 
+// A local presentation of one already recognized code. The owner handles taps
+// and releases the stage at the end of its return animation.
+@interface IKCodeBeadsView : UIView
+- (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
+                    duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion;
+@property (nonatomic, readonly, copy) NSString *code;
+@property (nonatomic, copy) void (^onTap)(void);
+@property (nonatomic, copy) void (^onEnd)(void);
+@property (nonatomic, copy) BOOL (^canBegin)(void);
+@property (nonatomic) CGFloat islandBottom;
+@property (nonatomic) CGFloat islandCenterX;
+// Only the inline sample may demonstrate a successful tap without a pasteboard write.
+@property (nonatomic) BOOL demonstratesCopy;
+- (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
+- (void)start;
+- (void)showCopied;
+- (void)retract;
+- (void)clear;
+@end
+
 #pragma mark - 横屏时飞过屏幕的消息（0.7.11）
 
 // 一条飞过屏幕的消息：半透明的胶囊，左边头像或应用图标，右边“标题  正文”一行
@@ -167,6 +186,7 @@ typedef NS_ENUM(NSInteger, IKFlyStyle) {
 // 横屏时岛不显示，消息改成从屏幕上方飞过（用户 #278）：从右边进、左边出，匀速；
 // 舞台带一层左右渐变的遮罩，所以每一条靠近两侧边缘时是渐渐透明的。舞台不接收触摸，不挡游戏和视频的操作
 @interface IKFlyByStage : UIView
+@property (nonatomic) CGFloat topInset;
 @property (nonatomic) BOOL liquidGlass;
 @property (nonatomic) CGFloat glassTintPercent;
 // 之后新来的横幅用哪种动画（默认 IKFlyStylePlain）。已经在飞的和排队的不变

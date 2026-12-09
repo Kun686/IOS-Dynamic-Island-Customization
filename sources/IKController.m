@@ -90,13 +90,7 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 // Match only the preview delivered for a selected messaging or mail app.
 static BOOL IKCodeNotificationSource(NSString *bundle) {
-    static NSSet *sources;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        sources = [NSSet setWithArray:@[@"com.apple.mobilesms", @"com.apple.mobilemail", @"com.google.gmail",
-                                       @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"]];
-    });
-    return bundle.length && [sources containsObject:bundle.lowercaseString];
+    return bundle.length && [IKBeadSourceIDs() containsObject:bundle.lowercaseString];
 }
 
 static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *body) {
@@ -149,7 +143,6 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 
 @interface IKPortraitDelivery : NSObject
 @property (nonatomic, copy) NSString *bundle, *bulletinID, *appName, *title, *message;
-@property (nonatomic, copy) NSString *verificationCode;
 @property (nonatomic, strong) UIImage *image;
 @property (nonatomic) BOOL sender;
 @property (nonatomic) NSUInteger token;
@@ -157,10 +150,24 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 @implementation IKPortraitDelivery
 @end
 
+@interface IKBeadDelivery : NSObject
+@property (nonatomic, copy) NSString *code, *bundle, *bulletinID;
+@property (nonatomic) NSUInteger token;
+@property (nonatomic) BOOL copyTest;
+@end
+@implementation IKBeadDelivery
+- (BOOL)matchesBundle:(NSString *)bundle bulletin:(NSString *)identifier {
+    return [self.bundle isEqual:bundle] && [self.bulletinID isEqual:identifier];
+}
+@end
+
 @interface IKController () <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
 @property (nonatomic, strong) IKPortraitDelivery *liveNotification, *testNotification;
+@property (nonatomic, strong) IKCodeBeadsView *beads;
+@property (nonatomic, strong) IKBeadDelivery *beadDelivery, *pendingBeads;
+@property (nonatomic) uint64_t copyChallenge;
 @property (nonatomic, strong) UIView *portraitHost;
 @property (nonatomic, strong) UIViewPropertyAnimator *notificationAnimator;
 @property (nonatomic) NSUInteger notificationTouchToken, notificationDragToken;
@@ -216,6 +223,7 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 - (void)update;
 - (void)updateIsland;
 - (void)playTransitionDemo;
+- (void)previewBeadCopy;
 - (void)refreshNotificationPreviewLease;
 @property (nonatomic) NSUInteger previewReadRevision;
 @property (nonatomic) BOOL readingPreviewLease;
@@ -233,6 +241,10 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
     dispatch_async(dispatch_get_main_queue(), ^{
         [[IKController shared] playTransitionDemo];
     });
+}
+
+static void IKBeadTestRequested(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef i) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared previewBeadCopy]; });
 }
 
 static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void *observer, CFStringRef name,
@@ -295,10 +307,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     _previewScreenLocked = locked;
     if (locked) {
         [self.flyStage removeAllItems];
-        if (self.liveNotification.verificationCode) {
-            [self resetNotificationDrag];
-            self.liveNotification = nil;
-        }
+        [self clearBeads];
         [self setNotificationPreviewForDuration:0];
     } else [self update];
 }
@@ -321,6 +330,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)attachToContainerView:(UIView *)container {
     if (self.island) return;
     self.container = container;
+    IKBeadSetCopyState(NO, 0);
 
     // Keep interactive translation independent of the capsule's own resize/press animations.
     self.portraitHost = [[UIView alloc] initWithFrame:container.bounds];
@@ -378,6 +388,8 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKDemoRequested,
                                     CFSTR(IKDemoTransitionDarwin), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKBeadTestRequested,
+                                    CFSTR(IKBeadCopyTestDarwin), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
     for (NSString *name in @[@"com.islandkit.preview/notification", @"com.islandkit.preview/end"]) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKNotificationPreviewRequested,
@@ -515,10 +527,151 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 #pragma mark 通知
 
-- (BOOL)shouldTakeBundle:(NSString *)bundleID {
+- (BOOL)acceptsBeadPreview:(NSString *)bundle {
+    IKPrefs *p = IKPrefs.shared;
+    return p.beadsEnabled && IKCodeNotificationSource(bundle) && [p.beadSources containsObject:bundle.lowercaseString] &&
+        ((!self.suspended && [self isPortrait]) || UIInterfaceOrientationIsLandscape(self.orientation));
+}
+
+- (BOOL)canDisplayBeads:(IKBeadDelivery *)delivery {
+    IKPrefs *p = IKPrefs.shared;
+    if (!delivery || !self.container || !p.enabled || self.previewScreenLocked ||
+        (p.beadHideCaptured && (self.screenRecording || UIScreen.mainScreen.isCaptured))) return NO;
+    if (delivery.copyTest) return YES;
+    return [self acceptsBeadPreview:delivery.bundle];
+}
+
+- (void)clearBeads {
+    self.pendingBeads = nil;
+    self.beadDelivery = nil;
+    [self.beads clear];
+    self.beads = nil;
+}
+
+- (void)refreshBeadGeometry {
+    self.flyStage.topInset = self.beads && UIInterfaceOrientationIsLandscape(self.orientation) ? 64 : 0;
+    if (!self.beads) return;
+    BOOL landscape = UIInterfaceOrientationIsLandscape(self.orientation);
+    CGFloat bottom = landscape ? 0 : CGRectGetMaxY([self cutoutRect]);
+    CGFloat outlet = 0;
+    if (!landscape && self.shownState != IKStateHidden && CGRectGetMaxY(self.targetFrame) >= bottom) {
+        bottom = CGRectGetMaxY(self.targetFrame);
+        outlet = CGRectGetMidX(self.targetFrame);
+    }
+    self.beads.islandBottom = bottom;
+    self.beads.islandCenterX = outlet;
+    [self.beads layoutInContainer:self.container orientation:self.orientation];
+    [self.container bringSubviewToFront:self.beads];
+}
+
+- (void)tapBeads {
+    IKBeadDelivery *delivery = self.beadDelivery;
+    if (![self canDisplayBeads:delivery]) { [self clearBeads]; [self update]; return; }
+    IKPrefs *p = IKPrefs.shared;
+    BOOL test = delivery.copyTest;
+    BOOL canCopy = test || (p.beadTapCopy && self.copyChallenge && self.copyChallenge == IKBeadCopyState(NO) && IKBeadCopyVerified());
+    if (p.beadHaptics) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    if (!canCopy) { [self.beads retract]; return; }
+
+    // Only a tap writes to the general pasteboard. The challenge type lets
+    // Settings verify the test item without reading any clipboard contents.
+    uint64_t nonce = test ? (((uint64_t)arc4random() << 32) | arc4random() | 1) : 0;
+    BOOL written = NO;
+    @try {
+        UIPasteboard *board = UIPasteboard.generalPasteboard;
+        NSMutableDictionary *item = [@{@"public.utf8-plain-text":delivery.code} mutableCopy];
+        if (test) item[IKBeadSampleType(nonce)] = [NSData dataWithBytes:"1" length:1];
+        NSInteger before = board.changeCount;
+        [board setItems:@[item] options:@{UIPasteboardOptionLocalOnly:@YES,
+                                          UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
+        written = board && board.changeCount != before &&
+                  (!test || [board containsPasteboardTypes:@[IKBeadSampleType(nonce)]]);
+    } @catch (__unused NSException *error) {}
+    if (test || !written) {
+        self.copyChallenge = written ? nonce : 0;
+        IKBeadSetCopyState(NO, self.copyChallenge);
+    }
+    if (written) {
+        [self.beads showCopied];
+    } else {
+        self.beads.accessibilityHint = @"复制不可用，向上轻扫可收回";
+        if (test) [self.beads retract];
+    }
+}
+
+- (void)showBeadDelivery:(IKBeadDelivery *)delivery {
+    if (![self canDisplayBeads:delivery]) return;
+    if (self.beads) {
+        self.pendingBeads = delivery;
+        [self.beads retract];
+        return;
+    }
+    IKPrefs *p = IKPrefs.shared;
+    UIColor *tint = p.beadColorMode == 2 ? p.beadColor : p.beadColorMode == 1 ? [UIColor colorWithWhite:0.83 alpha:1] : p.accent;
+    self.beadDelivery = delivery;
+    self.beads = [[IKCodeBeadsView alloc] initWithCode:delivery.code tint:tint classic:!p.liquidGlass
+        duration:delivery.copyTest ? 8 : p.beadStay reduceMotion:UIAccessibilityIsReduceMotionEnabled()];
+    self.beads.accessibilityHint = delivery.copyTest ? @"点按复制示例号码" :
+        (p.beadTapCopy && IKBeadCopyVerified() ? @"点按复制，向上轻扫收回" : @"点按或向上轻扫收回");
+    __weak typeof(self) weak = self;
+    if (self.shownState == IKStateLyric || self.shownState == IKStateLyricHang) {
+        self.beads.canBegin = ^BOOL{
+            IKController *owner = weak;
+            if (owner.shownState != IKStateMusicCompact) return YES;
+            CALayer *visible = owner.island.layer.presentationLayer ?: owner.island.layer;
+            return CGRectGetMaxY(visible.frame) <= CGRectGetMaxY(owner.targetFrame) + 2;
+        };
+    }
+    self.beads.onTap = ^{ [weak tapBeads]; };
+    self.beads.onEnd = ^{
+        IKController *owner = weak;
+        IKBeadDelivery *next = owner.pendingBeads;
+        owner.beadDelivery = nil;
+        owner.beads = nil;
+        owner.pendingBeads = nil;
+        if ([owner canDisplayBeads:next]) [owner showBeadDelivery:next];
+        else [owner update];
+    };
+    [self.container addSubview:self.beads];
+    [self update];
+    [self.beads start];
+}
+
+- (void)previewBeadCopy {
+    // A settings test never displaces a real delivery.
+    if ((self.beadDelivery && !self.beadDelivery.copyTest) || (self.pendingBeads && !self.pendingBeads.copyTest)) return;
+    IKBeadDelivery *sample = [IKBeadDelivery new];
+    sample.copyTest = YES;
+    sample.code = @"048210";
+    [self showBeadDelivery:sample];
+}
+
+- (BOOL)consumeBeadPreview:(NSString *)bundle title:(NSString *)title subtitle:(NSString *)subtitle
+                  message:(NSString *)message bulletinID:(NSString *)bulletinID token:(NSUInteger *)token {
+    if (![self acceptsBeadPreview:bundle]) return NO;
+    NSString *code = IKCodeInPreview(title, subtitle, message);
+    if (!code) return NO;
+    IKBeadDelivery *delivery = [IKBeadDelivery new];
+    delivery.bundle = bundle;
+    delivery.bulletinID = bulletinID;
+    delivery.code = code;
+    if ([self canDisplayBeads:delivery]) {
+        delivery.token = ++self.notifToken;
+        [self showBeadDelivery:delivery];
+    }
+    if (token) *token = delivery.token;
+    return YES;
+}
+
+- (BOOL)acceptsOrdinaryPreview:(NSString *)bundleID {
     IKPrefs *p = [IKPrefs shared];
-    if (!(self.island && !self.previewScreenLocked && p.enabled && p.notifEnabled && bundleID.length && [p.notifApps containsObject:bundleID])) return NO;
-    return (!self.suspended && [self isPortrait]) || [self fliesInLandscape];
+    return p.notifEnabled && [p.notifApps containsObject:bundleID] &&
+        ((!self.suspended && [self isPortrait]) || [self fliesInLandscape]);
+}
+
+- (BOOL)shouldTakeBundle:(NSString *)bundleID {
+    return self.island && !self.previewScreenLocked && IKPrefs.shared.enabled && bundleID.length &&
+        ([self acceptsOrdinaryPreview:bundleID] || [self acceptsBeadPreview:bundleID]);
 }
 
 #pragma mark 横屏：消息飞过屏幕
@@ -533,6 +686,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [self resetNotificationDrag];
     // 方向变了：还在飞的那几条是按原来的方向摆的，直接收掉
     [self.flyStage removeAllItems];
+    [self refreshBeadGeometry];
 }
 
 - (IKFlyByItem *)flyItemForToken:(NSUInteger)token {
@@ -559,6 +713,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         };
     }
     [self.flyStage layoutInContainer:self.container orientation:self.orientation];
+    [self refreshBeadGeometry];
     IKPrefs *p = [IKPrefs shared];
     // 飞过整个屏幕用的时间：比岛上的停留时长多 2 秒（要从一头走到另一头），5 到 12 秒
     NSTimeInterval duration = MAX(5, MIN(12, p.notifDuration + 2));
@@ -613,10 +768,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                                   title:(NSString *)title subtitle:(NSString *)subtitle message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
     if (self.previewScreenLocked) return 0;
-    NSString *code = nil;
     if (IKCodeNotificationSource(bundleID)) {
         if (![self shouldTakeBundle:bundleID]) return 0;
-        code = IKCodeInPreview(title, subtitle, message);
+        NSUInteger token = 0;
+        if ([self consumeBeadPreview:bundleID title:title subtitle:subtitle message:message bulletinID:bulletinID token:&token]) return token;
+        if (![self acceptsOrdinaryPreview:bundleID]) return 0;
     }
     UIImage *icon = avatar;
     if (!icon && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
@@ -624,8 +780,8 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     }
     // 横屏：岛不显示，消息从屏幕上方飞过
     if ([self fliesInLandscape])
-        return [self flyNotificationWithBundle:bundleID appName:appName title:code ?: (title.length ? title : subtitle)
-                                       message:code ? @"验证码" : message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
+        return [self flyNotificationWithBundle:bundleID appName:appName title:title.length ? title : subtitle
+                                       message:message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
     BOOL replay = (self.notifActive || self.shownState == IKStateNotif) && self.island.contentAlpha > 0;
     IKPortraitDelivery *delivery = [IKPortraitDelivery new];
     delivery.bundle = bundleID;
@@ -633,7 +789,6 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     delivery.appName = appName;
     delivery.title = title.length ? title : (subtitle.length ? subtitle : appName);
     delivery.message = message ?: @"";
-    delivery.verificationCode = code;
     delivery.image = icon;
     delivery.sender = avatarIsSender;
     NSUInteger token = ++self.notifToken;
@@ -661,7 +816,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (BOOL)isCurrentNotificationToken:(NSUInteger)token {
     if (token >= IKFlyTokenBase) return [self flyItemForToken:token] != nil;
-    return token != 0 && token == self.liveNotification.token;
+    return token && (token == self.liveNotification.token || token == self.beadDelivery.token || token == self.pendingBeads.token);
 }
 
 - (BOOL)updateNotificationImage:(UIImage *)image isSender:(BOOL)isSender token:(NSUInteger)token {
@@ -673,7 +828,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         item.tint = [self dominantColorOfImage:image];
         return YES;
     }
-    if (!image || ![self isCurrentNotificationToken:token]) return NO;
+    if (!image || !token || token != self.liveNotification.token) return NO;
     IKPortraitDelivery *delivery = self.liveNotification;
     delivery.image = image;
     delivery.sender = isSender;
@@ -703,6 +858,14 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (BOOL)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed {
     if (!bundleID.length || !bulletinID.length) return NO;
+    if ([self.pendingBeads matchesBundle:bundleID bulletin:bulletinID]) {
+        if (!singleFeed) self.pendingBeads = nil;
+        return YES;
+    }
+    if ([self.beadDelivery matchesBundle:bundleID bulletin:bulletinID]) {
+        if (!singleFeed) [self.beads retract];
+        return YES;
+    }
     IKPortraitDelivery *live = self.liveNotification;
     BOOL matched = [live.bundle isEqual:bundleID] && [live.bulletinID isEqual:bulletinID];
     if (matched && !singleFeed) [self dismissNotification];
@@ -983,6 +1146,8 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
 
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
     IKIslandView *island = self.island;
+    if (self.beads && source && (source == self.beads.window || source.window == self.beads.window) &&
+        [self.beads pointInside:[self.beads convertPoint:point fromView:source] withEvent:nil]) return self.beads;
     if (self.notificationExiting || (self.previewHasNotification && self.shownState == IKStateNotif)) return nil;
     if (!source || (source != island.window && source.window != island.window) || self.suspended || !island.superview ||
         self.shownState == IKStateHidden || island.hidden || !island.userInteractionEnabled) return nil;
@@ -1320,8 +1485,6 @@ static const UIViewAnimationOptions IKAnimOptions =
     if (style == 4) { duration = 0.85; damping = 0.4; velocity = 1.2; }
     if (style == 3) { duration = 0.5; damping = 0.58; velocity = 0.8; }
     [self resizeTo:target frame:frame duration:duration damping:damping velocity:velocity alongside:settle];
-    // The tucked frame above already carries the notification state.
-    if (target == IKStateNotif && island.verificationCode) [island playNotifEntrance];
 }
 
 // 按所选过渡风格“弹出来”的弹簧参数（和从开孔里长出来时一样）
@@ -1510,7 +1673,14 @@ static NSInteger IKStateKind(IKState state) {
         if (![self fliesInLandscape] || !flyPrefs.enabled || !flyPrefs.notifEnabled) [self.flyStage removeAllItems];
     }
     if (!self.island) return;
+    if (self.pendingBeads && ![self canDisplayBeads:self.pendingBeads]) self.pendingBeads = nil;
+    if (self.beads && ![self canDisplayBeads:self.beadDelivery]) {
+        IKBeadDelivery *next = self.pendingBeads;
+        [self clearBeads];
+        if (next) { [self showBeadDelivery:next]; return; }
+    }
     [self updateIsland];
+    [self refreshBeadGeometry];
     [self recordPlaybackView];
 }
 
@@ -1549,6 +1719,7 @@ static NSInteger IKStateKind(IKState state) {
         : (self.currentStyle == 2 ? IKStateLyricHang : IKStateLyric);
     IKState target = IKStateHidden;
     if (preview || (usable && self.notifActive)) target = IKStateNotif;
+    else if (self.beads && musicOn) target = IKStateMusicCompact;
     else if (demo) target = IKStateLyric;
     else if (self.demoRetracting) target = IKStateHidden;
     else if (musicOn) target = p.lyricEnabled ? styled : IKStateMusicCompact;
@@ -1561,10 +1732,7 @@ static NSInteger IKStateKind(IKState state) {
     // 换一类内容（音乐 ↔ 通知 ↔ 录屏）：在换文字之前给旧内容拍一张快照淡出，新内容随胶囊变形淡入
     BOOL kindChanged = target != IKStateHidden && self.shownState != IKStateHidden &&
         IKStateKind(target) != IKStateKind(self.shownState);
-    // Remove transient digits before making an outgoing content snapshot.
-    BOOL retiringCode = target != IKStateNotif && self.island.verificationCode.length;
-    if (retiringCode) self.island.verificationCode = nil;
-    if (kindChanged && !preview && !retiringCode) [self.island crossfadeContent];
+    if (kindChanged && !preview) [self.island crossfadeContent];
     // 内容
     CGRect frame = [self frameForState:target musicOn:musicOn];
     self.island.accent = p.accent;
@@ -1635,9 +1803,7 @@ static NSInteger IKStateKind(IKState state) {
             [self.island setNotifIcon:delivery.image appName:delivery.appName round:delivery.sender];
             self.displayedNotification = delivery;
         }
-        self.island.verificationCode = delivery.verificationCode;
-        [self.island setNotifTitle:delivery.verificationCode ? @"验证码" : delivery.title
-                           message:delivery.verificationCode ? @"" : delivery.message];
+        [self.island setNotifTitle:delivery.title message:delivery.message];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
         [self.island setLyricContextBefore:nil after:nil];

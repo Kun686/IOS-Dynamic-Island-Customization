@@ -141,6 +141,8 @@ struct HomeView: View {
 
             Section {
                 IKHomeLink(title: "应用通知", systemImage: "bell.badge.fill", color: .red, status: notifStatus) { NotifyView() }
+                IKHomeLink(title: "验证码", systemImage: "drop.fill", color: .teal,
+                           status: store.s.beadsEnabled ? "落珠" : "关闭") { BeadSettingsView() }
                 IKHomeLink(title: "歌词", systemImage: "music.mic", color: .pink, status: lyricStatus) { LyricView() }
                 IKHomeLink(title: "封面与进度", systemImage: "opticaldisc", color: .orange, status: coverStatus) { CoverView() }
                 IKHomeLink(title: "外观与动画", systemImage: "sparkles", color: .indigo, status: appearanceStatus) { AppearanceView() }
@@ -333,6 +335,195 @@ struct IKPhotoPicker: UIViewControllerRepresentable {
             onPick(results.first)
         }
     }
+}
+
+// MARK: - 验证码
+
+@available(iOS 16.0, *)
+struct BeadSettingsView: View {
+    @EnvironmentObject private var store: Store
+    @State private var picker: BeadPicker?
+
+    var body: some View {
+        ScrollView { BeadSettingsForm(picker: $picker) }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("验证码")
+            .confirmationDialog(picker?.rawValue ?? "", isPresented: Binding(get: { picker != nil },
+                set: { if !$0 { picker = nil } }), titleVisibility: .visible, presenting: picker) { choice in
+                ForEach(choice.choices, id: \.0) { value, label in
+                    Button(label) { store.s[keyPath: choice.field] = value }
+                }
+                Button("取消", role: .cancel) {}
+            }
+    }
+}
+
+enum BeadPicker: String, CaseIterable {
+    case stay = "停留时长", color = "珠子颜色"
+    var choices: [(Int, String)] {
+        switch self {
+        case .stay: return [(5, "5 秒"), (8, "8 秒"), (12, "12 秒"), (0, "直到点按")]
+        case .color: return [(0, "跟随强调色"), (1, "玻璃"), (2, "自定义")]
+        }
+    }
+    var field: WritableKeyPath<Settings, Int> { self == .stay ? \.beadStay : \.beadColorMode }
+}
+
+@available(iOS 16.0, *)
+struct BeadSettingsForm: View {
+    @Binding var picker: BeadPicker?
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var hud: HUDRunStatus
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var preview = 0
+    @State private var checkingCopy = false
+    @State private var verified = false
+    @State private var testExpired = false
+    @State private var testNumber = 0
+    private let apps = ["信息", "邮件", "Gmail", "Outlook", "QQ 邮箱", "网易邮箱大师"]
+
+    private func group<Rows: View>(_ title: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title { Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader) }
+            VStack(alignment: .leading, spacing: 0, content: rows)
+                .padding(.horizontal, 14).padding(.vertical, 4)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func toggle(_ title: String, _ value: Binding<Bool>) -> some View {
+        IKChoiceRow(title, selected: value.wrappedValue) { value.wrappedValue.toggle() }
+            .accessibilityRepresentation { Toggle(title, isOn: value) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            group {
+                toggle("显示验证码落珠", $store.s.beadsEnabled)
+                Divider()
+                Button {
+                    preview += 1
+                } label: {
+                    Label("预览一次", systemImage: "play.circle").frame(minHeight: 44)
+                }
+                if preview > 0 {
+                    BeadSample(revision: preview, settings: store.s)
+                        .frame(height: 110)
+                        .background { PreviewWallpaper() }
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityLabel("落珠动效示例")
+                    Text("示例动效会自动演示复制和收回。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            group("来源") {
+                ForEach(Array(zip(IKBeadSourceIDs(), apps)), id: \.0) { id, name in
+                    toggle(name, Binding(get: { store.s.beadSources.contains(id) }, set: { enabled in
+                        if enabled { store.s.beadSources.insert(id) } else { store.s.beadSources.remove(id) }
+                    }))
+                }
+            }
+            group("外观与停留") {
+                ForEach(BeadPicker.allCases, id: \.self) { choice in
+                    Button { picker = choice } label: {
+                        LabeledContent(choice.rawValue) {
+                            Text(choice.choices.first { $0.0 == store.s[keyPath: choice.field] }?.1 ?? "")
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                if store.s.beadColorMode == 2 { IKSettingsColor("自定义颜色", color: \.beadColor) }
+            }
+            group("交互与隐私") {
+                toggle("录屏时隐藏", $store.s.beadHideCaptured)
+                toggle("触感反馈", $store.s.beadHaptics)
+                if verified && hud.state == .running {
+                    toggle("点按复制", $store.s.beadTapCopy)
+                } else if hud.state == .running {
+                    Button("测试复制示例号码") {
+                        checkingCopy = true
+                        testExpired = false
+                        testNumber += 1
+                        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                            CFNotificationName("com.islandkit.beads/copy-test" as CFString), nil, nil, true)
+                    }.frame(minHeight: 44)
+                }
+            }
+            Group {
+                if checkingCopy { Text("轻点屏幕顶部的示例珠子，会把示例号码写入本机剪贴板。") }
+                else if testExpired { Text("未确认剪贴板可用。可在悬浮窗运行时重新测试。") }
+                else if verified { Text("向上轻扫珠串可收回。复制的号码在本机剪贴板保留一分钟。") }
+                else if hud.state == .running { Text("向上轻扫珠串可收回。测试成功后可开启点按复制。") }
+                else { Text("向上轻扫珠串可收回。开启悬浮窗后可以测试点按复制。") }
+            }.font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await hud.refresh(for: .active); verified = IKBeadCopyVerified() }
+        }
+        .task(id: testNumber) {
+            guard checkingCopy else { return }
+            for _ in 0..<30 {
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+                if scenePhase == .active && IKBeadVerifySample() {
+                    verified = true
+                    checkingCopy = false
+                    return
+                }
+            }
+            checkingCopy = false
+            testExpired = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .beadClipboardChanged)) { _ in
+            verified = IKBeadCopyVerified()
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct BeadSample: UIViewRepresentable {
+    var revision: Int
+    var settings: Settings
+
+    final class Stage: UIView {
+        let island = UIView()
+        var beads: IKCodeBeadsView?
+        var revision = 0
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            island.frame = CGRect(x: (bounds.width - 88) / 2, y: 7, width: 88, height: 24)
+            island.layer.cornerRadius = 12
+            beads?.frame = bounds
+            beads?.islandBottom = island.frame.maxY
+        }
+    }
+    func makeUIView(context: Context) -> Stage {
+        let stage = Stage()
+        stage.island.backgroundColor = .black
+        stage.addSubview(stage.island)
+        return stage
+    }
+    func updateUIView(_ stage: Stage, context: Context) {
+        play(in: stage)
+    }
+    func play(in stage: Stage) {
+        guard stage.revision != revision else { return }
+        stage.revision = revision
+        stage.beads?.clear()
+        let tint = settings.beadColorMode == 1 ? UIColor(white: 0.83, alpha: 1) :
+            UIColor(Color(hex: settings.beadColorMode == 2 ? settings.beadColor : settings.accent))
+        guard let beads = IKCodeBeadsView(code: "048210", tint: tint, classic: !settings.liquidGlass,
+                                          duration: Double(settings.beadStay), reduceMotion: UIAccessibility.isReduceMotionEnabled) else { return }
+        stage.beads = beads
+        stage.addSubview(beads)
+        stage.setNeedsLayout()
+        stage.layoutIfNeeded()
+        beads.demonstratesCopy = true
+        beads.onTap = { [weak beads] in beads?.showCopied() }
+        beads.onEnd = { [weak stage] in stage?.beads = nil }
+        beads.start()
+    }
+    static func dismantleUIView(_ stage: Stage, coordinator: ()) { stage.beads?.clear() }
 }
 
 // MARK: - 应用通知

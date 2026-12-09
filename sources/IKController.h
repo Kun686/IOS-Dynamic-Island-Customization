@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "IKCoverLayout.h"
+#import "IKBeadCopy.h"
 
 extern NSString *const IKSystemIslandDidChangeNotification;
 // 一条横屏横幅不再显示（飞完、队满被丢、被清空）时发出，userInfo 里 token 是它的编号。通知源据此解除这条通知的补图关联
@@ -34,11 +35,15 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 @property (nonatomic) UIInterfaceOrientation orientation;
 - (void)refresh;
 
-// 只有自定义胶囊范围内的触摸交给悬浮进程，其余区域继续走系统事件路径。
+// 可见胶囊和珠子接收触摸，其余区域继续走系统事件路径。
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source;
 
 // 该应用的通知是否由岛接管
 - (BOOL)shouldTakeBundle:(NSString *)bundleID;
+- (BOOL)acceptsOrdinaryPreview:(NSString *)bundleID;
+// A consumed preview, including one suppressed during capture, needs no avatar.
+- (BOOL)consumeBeadPreview:(NSString *)bundle title:(NSString *)title subtitle:(NSString *)subtitle
+                  message:(NSString *)message bulletinID:(NSString *)bulletinID token:(NSUInteger *)token;
 // avatar：发送者头像，没有就传 nil，会改用应用图标
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID
                            appName:(NSString *)appName

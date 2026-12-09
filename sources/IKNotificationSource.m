@@ -1476,6 +1476,8 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
 
         IKController *ctl = [IKController shared];
         if (![ctl shouldTakeBundle:bundleID]) return;
+        if ([ctl consumeBeadPreview:bundleID title:title subtitle:subtitle message:message bulletinID:bulletinID token:NULL] ||
+            ![ctl acceptsOrdinaryPreview:bundleID]) return;
 
         // 发送者头像（聊天类通知）。不同应用放的位置不一样，逐个地方找
         id context = IKValue(bulletin, @"communicationContext");
