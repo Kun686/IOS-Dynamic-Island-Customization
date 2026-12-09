@@ -167,7 +167,6 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 @property (nonatomic, strong) IKPortraitDelivery *liveNotification, *testNotification;
 @property (nonatomic, strong) IKCodeBeadsView *beads;
 @property (nonatomic, strong) IKBeadDelivery *beadDelivery, *pendingBeads;
-@property (nonatomic) uint64_t copyChallenge;
 @property (nonatomic, strong) UIView *portraitHost;
 @property (nonatomic, strong) UIViewPropertyAnimator *notificationAnimator;
 @property (nonatomic) NSUInteger notificationTouchToken, notificationDragToken;
@@ -330,7 +329,6 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)attachToContainerView:(UIView *)container {
     if (self.island) return;
     self.container = container;
-    IKBeadSetCopyState(NO, 0);
 
     // Keep interactive translation independent of the capsule's own resize/press animations.
     self.portraitHost = [[UIView alloc] initWithFrame:container.bounds];
@@ -569,33 +567,26 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (![self canDisplayBeads:delivery]) { [self clearBeads]; [self update]; return; }
     IKPrefs *p = IKPrefs.shared;
     BOOL test = delivery.copyTest;
-    BOOL canCopy = test || (p.beadTapCopy && self.copyChallenge && self.copyChallenge == IKBeadCopyState(NO) && IKBeadCopyVerified());
     if (p.beadHaptics) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    if (!canCopy) { [self.beads retract]; return; }
+    if (!test && !p.beadTapCopy) { [self.beads retract]; return; }
 
     // Only a tap writes to the general pasteboard. The challenge type lets
     // Settings verify the test item without reading any clipboard contents.
-    uint64_t nonce = test ? (((uint64_t)arc4random() << 32) | arc4random() | 1) : 0;
+    uint64_t nonce = ((uint64_t)arc4random() << 32) | arc4random() | 1;
+    NSString *marker = IKBeadItemType(nonce);
     BOOL written = NO;
     @try {
         UIPasteboard *board = UIPasteboard.generalPasteboard;
-        NSMutableDictionary *item = [@{@"public.utf8-plain-text":delivery.code} mutableCopy];
-        if (test) item[IKBeadSampleType(nonce)] = [NSData dataWithBytes:"1" length:1];
-        NSInteger before = board.changeCount;
+        NSDictionary *item = @{@"public.utf8-plain-text":delivery.code, marker:[NSData dataWithBytes:"1" length:1]};
         [board setItems:@[item] options:@{UIPasteboardOptionLocalOnly:@YES,
                                           UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
-        written = board && board.changeCount != before &&
-                  (!test || [board containsPasteboardTypes:@[IKBeadSampleType(nonce)]]);
+        written = [board containsPasteboardTypes:@[marker]];
     } @catch (__unused NSException *error) {}
-    if (test || !written) {
-        self.copyChallenge = written ? nonce : 0;
-        IKBeadSetCopyState(NO, self.copyChallenge);
-    }
     if (written) {
+        if (test) IKBeadPublishTestNonce(nonce);
         [self.beads showCopied];
     } else {
-        self.beads.accessibilityHint = @"复制不可用，向上轻扫可收回";
-        if (test) [self.beads retract];
+        [self.beads showCopyFailure];
     }
 }
 
@@ -610,9 +601,9 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     UIColor *tint = p.beadColorMode == 2 ? p.beadColor : p.beadColorMode == 1 ? [UIColor colorWithWhite:0.83 alpha:1] : p.accent;
     self.beadDelivery = delivery;
     self.beads = [[IKCodeBeadsView alloc] initWithCode:delivery.code tint:tint classic:!p.liquidGlass
-        duration:delivery.copyTest ? 8 : p.beadStay reduceMotion:UIAccessibilityIsReduceMotionEnabled()];
+        duration:delivery.copyTest ? 8 : p.beadStay reduceMotion:UIAccessibilityIsReduceMotionEnabled() style:p.codeStyle];
     self.beads.accessibilityHint = delivery.copyTest ? @"点按复制示例号码" :
-        (p.beadTapCopy && IKBeadCopyVerified() ? @"点按复制，向上轻扫收回" : @"点按或向上轻扫收回");
+        (p.beadTapCopy ? @"点按复制，向上轻扫收回" : @"点按或向上轻扫收回");
     __weak typeof(self) weak = self;
     if (self.shownState == IKStateLyric || self.shownState == IKStateLyricHang) {
         self.beads.canBegin = ^BOOL{

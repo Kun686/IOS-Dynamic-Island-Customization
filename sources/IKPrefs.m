@@ -152,6 +152,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.beadHaptics = b(@"beadHaptics", YES);
     self.beadHideCaptured = b(@"beadHideCaptured", YES);
     self.beadTapCopy = b(@"beadTapCopy", YES);
+    self.codeStyle = [d[@"codeStyle"] isEqual:@1] ? 1 : 0;
     NSNumber *stay = d[@"beadStay"], *mode = d[@"beadColorMode"];
     self.beadStay = [@[@0, @5, @8, @12] containsObject:stay ?: @(-1)] ? stay.integerValue : 8;
     self.beadColorMode = [@[@1, @2] containsObject:mode ?: @0] ? mode.integerValue : 0;

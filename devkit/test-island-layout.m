@@ -2,6 +2,7 @@
 #import "IKIslandView.h"
 #import "IKCoverLayout.h"
 #import "IKFrameRate.h"
+#import <ImageIO/ImageIO.h>
 
 @interface IKIslandView (LayoutFixture)
 - (void)layoutContentForSize:(CGSize)size;
@@ -1347,14 +1348,12 @@ static void verifyLyricChanges(void) {
 - (void)renderAt:(CFTimeInterval)now;
 @end
 
-static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, BOOL landscape) {
-    NSString *folder = NSProcessInfo.processInfo.environment[@"IK_BEAD_FRAMES"];
-    if (!folder.length) return;
+static UIImage *codeFrame(IKCodeBeadsView *stage, BOOL light, BOOL landscape, CGFloat scale) {
     CGSize size = stage.bounds.size;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    format.scale = 2;
+    format.scale = scale;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextRef cg = context.CGContext;
         UIColor *sky = light ? [UIColor colorWithRed:0.96 green:0.89 blue:0.78 alpha:1] :
                                [UIColor colorWithRed:0.055 green:0.10 blue:0.18 alpha:1];
@@ -1379,8 +1378,13 @@ static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, B
             [UIColor.blackColor setFill];
             [[UIBezierPath bezierPathWithRoundedRect:CGRectMake((size.width-125)/2, 11, 125, 37) cornerRadius:18.5] fill];
         }
-        [stage.layer renderInContext:cg];
+        if (stage.code) [stage.layer renderInContext:cg];
     }];
+}
+static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, BOOL landscape) {
+    NSString *folder = NSProcessInfo.processInfo.environment[@"IK_BEAD_FRAMES"];
+    if (!folder.length) return;
+    NSData *png = UIImagePNGRepresentation(codeFrame(stage, light, landscape, 2));
     NSString *path = [folder stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]];
     check([png writeToFile:path atomically:YES], "write production UIKit bead frame");
 }
@@ -1418,14 +1422,41 @@ static void verifyCodeLayout(void) {
     [v renderAt:tap+0.35];
     check([[v valueForKey:@"receipt"] alpha] == 1 && pearls.firstObject.alpha == 0, "copy receipt replaces the digits");
     writeBeadFrame(v, @"05-copied", NO, NO);
+    UIView *copied = [v valueForKey:@"receipt"];
+    CGFloat receiptY = copied.center.y;
     [v renderAt:tap+1.02+0.21];
-    check(pearls.lastObject.center.y < pearls.firstObject.center.y, "return is right to left");
-    [v renderAt:tap+1.02+0.47];
+    check(copied.center.y < receiptY && copied.alpha > 0 && copied.alpha < 1 &&
+          pearls.lastObject.alpha == 0, "the receipt returns as one piece without reviving copied digits");
+    [v renderAt:tap+1.02+0.32];
     writeBeadFrame(v, @"06-return", NO, NO);
     check([[v valueForKey:@"ripple"] alpha] > 0 && ![v pointInside:pearls.firstObject.center withEvent:nil],
           "return ripples without intercepting a touch");
     [v renderAt:tap+2];
     check(!v.code && !v.accessibilityValue, "retire characters and accessible value");
+    IKCodeBeadsView *interrupted = make(@"012345", NO, NO, NO);
+    [interrupted renderAt:[[interrupted valueForKey:@"began"] doubleValue]+0.30];
+    UIView *moving = [[interrupted valueForKey:@"pearls"] firstObject];
+    CGRect departure = moving.frame;
+    CGFloat alpha = moving.alpha;
+    [interrupted retract];
+    double returning = [[interrupted valueForKey:@"phaseStart"] doubleValue];
+    [interrupted renderAt:returning];
+    check(CGRectEqualToRect(departure, moving.frame) && moving.alpha == alpha, "mid-drop return starts at the visible position, scale and opacity");
+    [interrupted renderAt:returning+0.1];
+    check([[[interrupted valueForKey:@"pearls"] lastObject] alpha] == 0, "undelivered beads stay invisible on replacement");
+    [interrupted clear];
+    IKCodeBeadsView *partial = make(@"012345", NO, NO, NO);
+    [partial renderAt:[[partial valueForKey:@"began"] doubleValue]+1.8];
+    [partial showCopied];
+    [partial renderAt:[[partial valueForKey:@"phaseStart"] doubleValue]+0.13];
+    UIView *receipt = [partial valueForKey:@"receipt"];
+    CGRect receiptFrame = receipt.frame;
+    alpha = receipt.alpha;
+    [partial retract];
+    [partial renderAt:[[partial valueForKey:@"phaseStart"] doubleValue]];
+    check(alpha > 0 && alpha < 1 && CGRectEqualToRect(receiptFrame, receipt.frame) && alpha == receipt.alpha,
+          "interrupting the merge preserves receipt width and opacity");
+    [partial clear];
     for (NSString *code in @[@"0482", @"048210", @"04821039", @"aB07c2"]) {
         IKCodeBeadsView *stage = make(code, NO, NO, NO);
         [stage renderAt:[[stage valueForKey:@"began"] doubleValue]+1.2];
@@ -1467,10 +1498,97 @@ static void verifyCodeLayout(void) {
     printf("Bead motion: six phases, four formats on two backgrounds, reduced motion, landscape, classic and inline preview passed\n");
 }
 
+static void verifyCodeReels(void) {
+    for (NSString *code in @[@"0482", @"048210", @"04821039", @"aB07c2"]) {
+        BOOL reduced = code.length == 4, landscape = code.length == 8;
+        IKCodeBeadsView *stage = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor
+            classic:reduced duration:0 reduceMotion:reduced style:IKCodeDisplayStyleReel];
+        stage.frame = CGRectMake(0, 0, landscape ? 740 : 320, 144);
+        stage.islandBottom = landscape ? 0 : 48;
+        [stage start];
+        double began = [[stage valueForKey:@"began"] doubleValue];
+        UIView *reel = [stage valueForKey:@"reel"];
+        NSArray<UIView *> *strips = [reel valueForKey:@"strips"];
+        [stage renderAt:began+0.25];
+        check(strips.count == code.length && (reduced ? strips.firstObject.transform.ty == strips.lastObject.transform.ty :
+              strips.firstObject.transform.ty < strips.lastObject.transform.ty), "reel digits roll independently or show the final glyph immediately with reduced motion");
+        if ([code isEqual:@"aB07c2"]) writeBeadFrame(stage, @"reel-rolling", NO, landscape);
+        [stage renderAt:began+1.2];
+        NSMutableString *visible = [NSMutableString string];
+        for (UIView *strip in strips) {
+            UILabel *last = (UILabel *)strip.subviews.lastObject;
+            check(CGRectEqualToRect([last convertRect:last.bounds toView:strip.superview], strip.superview.bounds),
+                  "locked reel exposes exactly the final character");
+            [visible appendString:last.text];
+        }
+        check([visible isEqual:code] && CGRectContainsRect(stage.bounds, reel.frame) &&
+              [stage pointInside:reel.center withEvent:nil] && ![stage pointInside:CGPointMake(1, 140) withEvent:nil],
+              "reading order, zeroes, case, fit and touch passthrough on the locked reel");
+        if ([code isEqual:@"aB07c2"]) writeBeadFrame(stage, @"reel-locked", YES, landscape);
+        [stage showCopyFailure];
+        UIView *failure = [stage valueForKey:@"failure"];
+        check(!failure.hidden && [stage pointInside:failure.center withEvent:nil], "copy failure is visible and the retry hint is tappable");
+        [stage showCopied];
+        [stage renderAt:[[stage valueForKey:@"phaseStart"] doubleValue]+0.4];
+        check(reel.alpha == 0 && [[stage valueForKey:@"receipt"] alpha] == 1, "the reel hands off to the success receipt");
+        [stage retract];
+        [stage renderAt:[[stage valueForKey:@"phaseStart"] doubleValue]+1];
+        check(!stage.code && !stage.accessibilityValue && !reel.superview, "retraction clears the reel");
+    }
+    puts("Code reel: staggered drums, four formats, reduced motion, landscape, hit tests, retry and receipt passed");
+}
+
+// Replay an interrupted delivery and a reel tap with the shipping renderer.
+static void writeCodeClip(IKCodeDisplayStyle style) {
+    NSString *folder = NSProcessInfo.processInfo.environment[@"IK_CODE_CLIPS"];
+    if (!folder.length) return;
+    BOOL beads = style == IKCodeDisplayStyleBeads;
+    NSURL *url = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:beads ? @"落珠换码.gif" : @"拨轮滚字.gif"]];
+    NSUInteger frames = beads ? 80 : 60;
+    CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("com.compuserve.gif"), frames, NULL);
+    check(gif != NULL, "create motion evidence");
+    CGImageDestinationSetProperties(gif, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFLoopCount:@0}});
+    NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@0.05}};
+    IKCodeBeadsView *(^sample)(NSString *) = ^(NSString *code) {
+        IKCodeBeadsView *stage = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor classic:NO duration:8 reduceMotion:NO style:style];
+        stage.frame = CGRectMake(0, 0, 350, 134);
+        stage.islandBottom = 48;
+        [stage start];
+        return stage;
+    };
+    IKCodeBeadsView *stage = sample(beads ? @"048210" : @"aB07c2");
+    CFTimeInterval origin = [[stage valueForKey:@"began"] doubleValue];
+    BOOL waiting = NO;
+    for (NSUInteger i = 0; i < frames; i++) { @autoreleasepool {
+        double t = i*0.05;
+        if (beads && i == 10) {
+            [stage retract];
+            origin = [[stage valueForKey:@"phaseStart"] doubleValue] - t;
+            waiting = YES;
+        } else if (!stage.code && waiting) {
+            stage = sample(@"0735");
+            origin = [[stage valueForKey:@"began"] doubleValue] - t;
+            waiting = NO;
+        }
+        if (i == (beads ? 46 : 27)) {
+            [stage showCopied];
+            origin = [[stage valueForKey:@"phaseStart"] doubleValue] - t;
+        }
+        [stage renderAt:origin+t];
+        CGImageDestinationAddImage(gif, codeFrame(stage, !beads, NO, 1).CGImage, (__bridge CFDictionaryRef)timing);
+    }}
+    check(CGImageDestinationFinalize(gif), "write the full UIKit motion clip");
+    CFRelease(gif);
+    [stage clear];
+}
+
 int main(void) { @autoreleasepool {
     verifyAdaptiveLyrics();
     verifyLyricChanges();
     verifyCodeLayout();
+    verifyCodeReels();
+    writeCodeClip(IKCodeDisplayStyleBeads);
+    writeCodeClip(IKCodeDisplayStyleReel);
     verifyLyricFaces();
     verifyExpandedLyricClipping();
     verifyDroplet();

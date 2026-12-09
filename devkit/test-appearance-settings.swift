@@ -19,16 +19,16 @@ struct AppearanceSettingsTest {
         let defaults = Settings()
         let migrated = Settings(dict: ["notifApps": ["com.apple.MobileSMS", "com.google.Gmail", "example.chat"]])
         check(migrated.beadsEnabled && migrated.beadSources == ["com.apple.mobilesms", "com.google.gmail"] &&
-              migrated.beadHideCaptured && migrated.beadStay == 8, "old delivery choices migrate to beads")
+              migrated.beadHideCaptured && migrated.beadStay == 8 && migrated.codeStyle == 0, "old delivery choices migrate to beads")
         var custom = Settings(dict: ["notif": false, "beadsEnabled": true, "beadSources": ["com.apple.mobilemail"],
-                                     "beadStay": 0, "beadColorMode": 2, "beadColor": "#A012BC",
+                                     "beadStay": 0, "codeStyle": 1, "beadColorMode": 2, "beadColor": "#A012BC",
                                      "beadHaptics": false, "beadTapCopy": false, "beadHideCaptured": false])
         custom = Settings(dict: custom.dict)
         check(custom.beadsEnabled && !custom.notif && custom.beadSources == ["com.apple.mobilemail"] &&
-              custom.beadStay == 0 && custom.beadColorMode == 2 && custom.beadColor == "#A012BC" &&
+              custom.beadStay == 0 && custom.codeStyle == 1 && custom.beadColorMode == 2 && custom.beadColor == "#A012BC" &&
               !custom.beadHaptics && !custom.beadTapCopy && !custom.beadHideCaptured, "bead settings survive reopening")
-        let invalidBeads = Settings(dict: ["beadStay": -1, "beadColorMode": 99, "beadSources": ["example.chat"]])
-        check(invalidBeads.beadStay == 8 && invalidBeads.beadColorMode == 0 && invalidBeads.beadSources.isEmpty,
+        let invalidBeads = Settings(dict: ["beadStay": -1, "beadColorMode": 99, "codeStyle": -1, "beadSources": ["example.chat"]])
+        check(invalidBeads.beadStay == 8 && invalidBeads.beadColorMode == 0 && invalidBeads.codeStyle == 0 && invalidBeads.beadSources.isEmpty,
               "invalid choices fall back and unsupported sources stay excluded")
         check(resetStore.restore(.glass) == .alreadyDefault && !FileManager.default.fileExists(atPath: resetURL.path),
               "defaults need no write")

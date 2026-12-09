@@ -19,14 +19,21 @@ struct BeadSettingsCapture {
         }
         sample.play(in: stage)
         precondition(stage.beads === first)
+        store.s.codeStyle = 1
+        sample.settings = store.s
+        sample.play(in: stage)
+        guard let reel = stage.beads else { preconditionFailure("Missing reel preview") }
+        precondition(first.code == nil && reel.style == .reel)
+        sample.play(in: stage)
+        precondition(stage.beads === reel)
         sample.revision += 1
         sample.play(in: stage)
-        precondition(first.code == nil && stage.beads !== first)
+        precondition(reel.code == nil && stage.beads !== reel && stage.beads?.style == .reel)
         stage.beads?.onTap?()
         precondition(stage.beads?.accessibilityLabel == "已复制")
         BeadSample.dismantleUIView(stage, coordinator: ())
         precondition(stage.beads?.code == nil && stage.beads?.superview == nil)
-        print("Settings preview: play, refresh, replay, sample tap and teardown passed")
+        print("Settings preview: beads, live switch to reel, refresh, replay, sample tap and teardown passed")
         let page = BeadSettingsForm(picker: .constant(nil))
             .environmentObject(store).environmentObject(hud)
             .environment(\.horizontalSizeClass, .compact).environment(\.verticalSizeClass, .regular)

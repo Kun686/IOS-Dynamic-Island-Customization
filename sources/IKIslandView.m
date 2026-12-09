@@ -2604,6 +2604,7 @@ static void IKLayoutOverlay(UIView *overlay, UIView *container, UIInterfaceOrien
 @property (nonatomic, strong) CAGradientLayer *shine;
 @property (nonatomic) CGPoint departure;
 @property (nonatomic) CGFloat departureAlpha;
+@property (nonatomic) CGAffineTransform departureTransform;
 @end
 
 @implementation IKCodePearl
@@ -2653,25 +2654,121 @@ static const double IKBeadCharge = 0.18, IKBeadSpacingTime = 0.06, IKBeadFlight 
 static const double IKBeadMerge = 0.22, IKBeadReceipt = 0.8, IKBeadReturn = 0.28, IKBeadReverseStep = 0.04;
 static CGFloat IKUnit(CGFloat v) { return MIN(1, MAX(0, v)); }
 static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); }
+static CGFloat IKBeadMix(CGFloat a, CGFloat b, CGFloat t) { return a + (b-a)*t; }
+
+// Each strip ends in the exact character, including leading zeroes and case.
+// The drums share one clock and settle from left to right inside a fixed bezel.
+@interface IKCodeReel : UIView
+- (instancetype)initWithCode:(NSString *)code accent:(UIColor *)accent classic:(BOOL)classic;
+- (void)rollAt:(double)age reduced:(BOOL)reduced;
+@end
+
+static const CGFloat IKDrumWidth = 25, IKDrumHeight = 32;
+static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
+
+@implementation IKCodeReel {
+    NSArray<UIView *> *_strips;
+}
++ (Class)layerClass { return CAGradientLayer.class; }
+- (instancetype)initWithCode:(NSString *)code accent:(UIColor *)accent classic:(BOOL)classic {
+    CGFloat width = 22 + code.length*(IKDrumWidth+2) + (code.length % 2 == 0 ? 4 : 0);
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, width, IKDrumHeight+10)])) return nil;
+    self.userInteractionEnabled = NO;
+    CAGradientLayer *bezel = (CAGradientLayer *)self.layer;
+    bezel.cornerRadius = 11;
+    bezel.borderWidth = 1;
+    bezel.borderColor = [accent colorWithAlphaComponent:0.83].CGColor;
+    bezel.backgroundColor = UIColor.blackColor.CGColor;
+    if (!classic) {
+        bezel.colors = @[(id)[UIColor colorWithWhite:0.33 alpha:1].CGColor,
+                         (id)[UIColor colorWithWhite:0.09 alpha:1].CGColor,
+                         (id)[UIColor colorWithWhite:0.15 alpha:1].CGColor];
+        bezel.locations = @[@0, @0.35, @1];
+    }
+    bezel.shadowColor = UIColor.blackColor.CGColor;
+    bezel.shadowRadius = 3;
+    bezel.shadowOffset = CGSizeMake(0, 2);
+    bezel.shadowOpacity = 0.4;
+    bezel.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:11].CGPath;
+    NSMutableArray *strips = [NSMutableArray array];
+    for (NSUInteger i = 0; i < code.length; i++) {
+        CGFloat x = 12 + i*(IKDrumWidth+2) + (code.length % 2 == 0 && i >= code.length/2 ? 4 : 0);
+        UIView *window = [[UIView alloc] initWithFrame:CGRectMake(x, 5, IKDrumWidth, IKDrumHeight)];
+        window.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
+        window.layer.cornerRadius = 4;
+        window.clipsToBounds = YES;
+        [self addSubview:window];
+        UIView *strip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, IKDrumWidth, 4*IKDrumHeight)];
+        [window addSubview:strip];
+        unichar letter = [code characterAtIndex:i];
+        unichar first = letter >= 'a' ? 'a' : letter >= 'A' ? 'A' : '0';
+        NSInteger count = first == '0' ? 10 : 26;
+        for (NSInteger j = 0; j < 4; j++) {
+            UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, j*IKDrumHeight, IKDrumWidth, IKDrumHeight)];
+            label.text = [NSString stringWithFormat:@"%C", (unichar)(first + (letter-first+count+j-3)%count)];
+            label.font = [UIFont monospacedSystemFontOfSize:22 weight:UIFontWeightSemibold];
+            label.textAlignment = NSTextAlignmentCenter;
+            label.textColor = UIColor.whiteColor;
+            [strip addSubview:label];
+        }
+        CAGradientLayer *shade = [CAGradientLayer layer];
+        shade.frame = window.bounds;
+        shade.colors = @[(id)[UIColor.blackColor colorWithAlphaComponent:0.64].CGColor,
+                         (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor,
+                         (id)[UIColor.blackColor colorWithAlphaComponent:0.67].CGColor];
+        shade.locations = @[@0, @0.25, @0.75, @1];
+        [window.layer addSublayer:shade];
+        [strips addObject:strip];
+    }
+    _strips = strips;
+    for (NSNumber *x in @[@3, @(width-8)]) {
+        CALayer *index = [CALayer layer];
+        index.frame = CGRectMake(x.doubleValue, CGRectGetMidY(self.bounds)-1, 5, 2);
+        index.cornerRadius = 1;
+        index.backgroundColor = accent.CGColor;
+        [bezel addSublayer:index];
+    }
+    return self;
+}
+- (void)rollAt:(double)age reduced:(BOOL)reduced {
+    for (NSUInteger i = 0; i < _strips.count; i++) {
+        CGFloat t = reduced ? 1 : IKUnit((age-i*IKReelStep)/IKReelLockTime);
+        CGFloat travel = 1 - pow(1-t, 3);
+        _strips[i].transform = CGAffineTransformMakeTranslation(0, -3*IKDrumHeight*travel);
+    }
+}
+@end
 
 @implementation IKCodeBeadsView {
     NSArray<IKCodePearl *> *_pearls;
+    IKCodeReel *_reel;
     CAShapeLayer *_neck;
     UIView *_countdown, *_ripple;
-    UILabel *_receipt;
+    UILabel *_receipt, *_failure;
     CADisplayLink *_link;
     IKBeadPhase _phase;
-    CFTimeInterval _began, _phaseStart, _stay;
-    BOOL _reduced, _classic, _returnReceipt;
+    CFTimeInterval _began, _phaseStart, _stay, _failureUntil;
+    CGRect _receiptDeparture;
+    CGPoint _reelDeparture;
+    CGAffineTransform _reelTransform;
+    CGFloat _receiptOpacity, _reelOpacity, _lineOpacity, _neckOpacity;
+    NSInteger _lastReturningPearl;
+    BOOL _reduced, _classic, _settled;
 }
 
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
                     duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion {
+    return [self initWithCode:code tint:tint classic:classic duration:duration reduceMotion:reduceMotion style:IKCodeDisplayStyleBeads];
+}
+
+- (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
+                    duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion style:(IKCodeDisplayStyle)style {
     if (code.length < 4 || code.length > 8 || !(self = [super initWithFrame:CGRectZero])) return nil;
     _code = [code copy];
     _stay = duration;
     _reduced = reduceMotion;
     _classic = classic;
+    _style = style == IKCodeDisplayStyleReel ? style : IKCodeDisplayStyleBeads;
     self.backgroundColor = UIColor.clearColor;
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = @"验证码";
@@ -2687,15 +2784,21 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     _neck.shadowOffset = CGSizeZero;
     [self.layer addSublayer:_neck];
     CGFloat d = code.length < 7 ? 36 : 32;
-    NSMutableArray *pearls = [NSMutableArray arrayWithCapacity:code.length];
+    NSMutableArray *pearls = [NSMutableArray arrayWithCapacity:code.length], *letters = [NSMutableArray arrayWithCapacity:code.length];
     for (NSUInteger i = 0; i < code.length; i++) {
-        IKCodePearl *pearl = [[IKCodePearl alloc] initWithLetter:[code substringWithRange:NSMakeRange(i, 1)]
-                                                           tint:accent classic:classic diameter:d];
+        NSString *letter = [code substringWithRange:NSMakeRange(i, 1)];
+        [letters addObject:letter];
+        if (_style != IKCodeDisplayStyleBeads) continue;
+        IKCodePearl *pearl = [[IKCodePearl alloc] initWithLetter:letter tint:accent classic:classic diameter:d];
         [pearls addObject:pearl];
         [self addSubview:pearl];
     }
     _pearls = pearls;
-    self.accessibilityValue = [[pearls valueForKeyPath:@"letter.text"] componentsJoinedByString:@" "];
+    self.accessibilityValue = [letters componentsJoinedByString:@" "];
+    if (_style == IKCodeDisplayStyleReel) {
+        _reel = [[IKCodeReel alloc] initWithCode:code accent:accent classic:classic];
+        [self addSubview:_reel];
+    }
     _countdown = [UIView new];
     _countdown.userInteractionEnabled = NO;
     _countdown.backgroundColor = accent;
@@ -2716,6 +2819,16 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     _receipt.clipsToBounds = YES;
     _receipt.alpha = 0;
     [self addSubview:_receipt];
+    _failure = [UILabel new];
+    _failure.text = @"复制失败 · 点按重试";
+    _failure.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    _failure.textColor = UIColor.whiteColor;
+    _failure.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
+    _failure.textAlignment = NSTextAlignmentCenter;
+    _failure.layer.cornerRadius = 8;
+    _failure.clipsToBounds = YES;
+    _failure.hidden = YES;
+    [self addSubview:_failure];
     _ripple = [UIView new];
     _ripple.layer.borderColor = accent.CGColor;
     _ripple.layer.borderWidth = 1;
@@ -2737,7 +2850,7 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
 }
 
 - (void)start {
-    if (!_pearls.count || _link) return;
+    if (!_code || _link) return;
     _began = CACurrentMediaTime();
     self.hidden = self.canBegin != nil;
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
@@ -2751,13 +2864,18 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     if (_link) [self renderAt:CACurrentMediaTime()];
 }
 - (void)frame:(CADisplayLink *)link { [self renderAt:link.timestamp]; }
-- (void)tap { if (_phase == IKBeadFalling && self.onTap) self.onTap(); }
-- (BOOL)accessibilityActivate { [self tap]; return _phase != IKBeadReturning; }
+- (void)tap { [self accessibilityActivate]; }
+- (BOOL)accessibilityActivate {
+    if (self.hidden || _phase != IKBeadFalling || !_code || !self.onTap) return NO;
+    self.onTap();
+    return YES;
+}
 - (BOOL)accessibilityPerformEscape { [self retract]; return YES; }
 - (CGRect)accessibilityFrame {
     if (!_code || _phase == IKBeadReturning) return CGRectZero;
     CGRect region = _phase == IKBeadCopied ? _receipt.frame : CGRectNull;
     if (_phase == IKBeadFalling) {
+        if (_reel && _reel.alpha > 0.25) region = _reel.frame;
         for (IKCodePearl *pearl in _pearls)
             if (pearl.alpha > 0.25) region = CGRectUnion(region, pearl.frame);
     }
@@ -2768,7 +2886,16 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     for (IKCodePearl *pearl in _pearls) {
         pearl.departure = pearl.center;
         pearl.departureAlpha = pearl.alpha;
+        pearl.departureTransform = pearl.transform;
     }
+    _reelDeparture = _reel.center;
+    _reelTransform = _reel.transform;
+    _reelOpacity = _reel.alpha;
+    _receiptDeparture = _receipt.frame;
+    _receiptOpacity = _receipt.alpha;
+    _lineOpacity = _countdown.alpha;
+    _neckOpacity = _neck.hidden ? 0 : _neck.opacity;
+    _failure.hidden = YES;
     _link.paused = NO;
 }
 - (void)showCopied {
@@ -2778,10 +2905,22 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     _phaseStart = CACurrentMediaTime();
     self.accessibilityLabel = @"已复制";
     self.accessibilityValue = nil;
+    self.accessibilityHint = nil;
+    if (!self.demonstratesCopy) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"已复制");
+}
+- (void)showCopyFailure {
+    if (_phase != IKBeadFalling || !_code) return;
+    _failureUntil = CACurrentMediaTime() + 2.5;
+    _link.paused = NO;
+    self.accessibilityHint = @"复制失败，点按重试，或向上轻扫收回";
+    [self renderAt:CACurrentMediaTime()];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.accessibilityHint);
 }
 - (void)beginReturnAt:(CFTimeInterval)now {
     [self saveDeparture];
-    _returnReceipt = _phase == IKBeadCopied;
+    _lastReturningPearl = 0;
+    for (NSUInteger i = 0; i < _pearls.count; i++)
+        if (_pearls[i].departureAlpha > 0) _lastReturningPearl = i;
     _phase = IKBeadReturning;
     _phaseStart = now;
     self.isAccessibilityElement = NO;
@@ -2806,6 +2945,8 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     self.canBegin = nil;
     for (IKCodePearl *pearl in _pearls) { pearl.letter.text = nil; [pearl removeFromSuperview]; }
     _pearls = nil;
+    [_reel removeFromSuperview];
+    _reel = nil;
     [self removeFromSuperview];
 }
 - (void)willMoveToSuperview:(UIView *)parent {
@@ -2815,6 +2956,13 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (_phase == IKBeadReturning || self.hidden || self.alpha < 0.01 || !_code) return NO;
     if (_phase == IKBeadCopied) return CGRectContainsPoint(_receipt.frame, point);
+    if (!_failure.hidden && CGRectContainsPoint(_failure.frame, point)) return YES;
+    if (_reel) return _reel.alpha > 0.25 && CGRectContainsPoint(CGRectInset(_reel.frame, -2, -2), point);
+    if (_settled) {
+        CGRect row = CGRectUnion(_pearls.firstObject.frame, _pearls.lastObject.frame);
+        // Include the reading gap between the two groups and a 44 pt touch height.
+        return CGRectContainsPoint(CGRectInset(row, -2, -MAX(0, (44-row.size.height)/2)), point);
+    }
     for (IKCodePearl *pearl in _pearls) {
         CGFloat radius = MIN(22, pearl.frame.size.width / 2 + 3);
         if (pearl.alpha > 0.25 && hypot(point.x - pearl.center.x, point.y - pearl.center.y) <= radius) return YES;
@@ -2823,7 +2971,7 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
 }
 
 - (void)renderAt:(CFTimeInterval)now {
-    if (!_pearls.count) return;
+    if (!_code) return;
     if (self.canBegin) {
         // Let the music shell clear the lyric rows before the first drop.
         // An interrupted shell animation must not strand a pending string.
@@ -2832,32 +2980,37 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
         self.hidden = NO;
         _began = now;
     }
-    NSUInteger n = _pearls.count;
-    CGFloat d = _pearls.firstObject.bounds.size.width, cx = CGRectGetMidX(self.bounds);
+    NSUInteger n = _code.length;
+    CGFloat d = _reel ? _reel.bounds.size.height : _pearls.firstObject.bounds.size.width, cx = CGRectGetMidX(self.bounds);
     CGFloat gap = 4, group = n == 6 || n == 8 ? 7 : 0, span = n*d + (n-1)*gap + group;
+    if (_reel) span = _reel.bounds.size.width;
     CGFloat fit = MIN(1, MAX(0.1, (self.bounds.size.width - 12)/span));
     CGFloat top = self.islandBottom, row = top + 20 + d/2;
     CGFloat outlet = self.islandCenterX > 0 ? self.islandCenterX : cx;
     double t = MAX(0, now - _began);
-    double settled = _reduced ? 0.18 : IKBeadCharge + (n-1)*IKBeadSpacingTime + IKBeadFlight;
+    double settled = _reel ? IKReelLockTime + (n-1)*IKReelStep : IKBeadCharge + (n-1)*IKBeadSpacingTime + IKBeadFlight;
+    if (_reduced) settled = 0.18;
+    _settled = t >= settled;
     if (_phase == IKBeadFalling && self.demonstratesCopy && t >= settled + (_stay > 0 ? _stay - 0.3 : 4)) {
         [self showCopied];
         _phaseStart = _began + settled + (_stay > 0 ? _stay - 0.3 : 4);
     }
-    if (_phase == IKBeadFalling && _stay > 0 && t >= settled + _stay)
-        [self beginReturnAt:_began + settled + _stay];
+    double deadline = MAX(_began + settled + _stay, _failureUntil);
+    if (_phase == IKBeadFalling && _stay > 0 && now >= deadline)
+        [self beginReturnAt:deadline];
     if (_phase == IKBeadCopied && now >= _phaseStart + IKBeadMerge + IKBeadReceipt)
         [self beginReturnAt:_phaseStart + IKBeadMerge + IKBeadReceipt];
     double phaseTime = MAX(0, now - _phaseStart);
-    double returnFlight = _reduced ? 0.16 : IKBeadReturn + (n-1)*IKBeadReverseStep;
-    if (_phase == IKBeadReturning && phaseTime >= returnFlight + (_reduced ? 0 : 0.2)) {
+    double returnFlight = _reduced ? 0.16 : IKBeadReturn + _lastReturningPearl*IKBeadReverseStep;
+    if (_phase == IKBeadReturning && phaseTime >= returnFlight + (_reduced || _reel ? 0 : 0.2)) {
         [self finish];
         return;
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _neck.hidden = _reduced || _phase != IKBeadFalling || t >= settled;
-    if (!_neck.hidden) {
+    _neck.opacity = _phase == IKBeadFalling ? 1 : _neckOpacity*(1-IKBeadEase(phaseTime/0.14));
+    _neck.hidden = _reel || _reduced || (_phase == IKBeadFalling ? t >= settled : _neck.opacity <= 0);
+    if (!_neck.hidden && _phase == IKBeadFalling) {
         CGFloat depth = 16 * IKBeadEase(t / IKBeadCharge) * IKUnit((settled - t) / 0.22);
         if (t > IKBeadCharge) depth *= 0.75 + 0.25*cos(2*M_PI*(t-IKBeadCharge)/IKBeadSpacingTime);
         UIBezierPath *path = [UIBezierPath bezierPath];
@@ -2872,19 +3025,54 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
     double remaining = _stay > 0 ? IKUnit(1 - MAX(0, t - settled) / _stay) : 1;
     CGFloat width = (span - 12) * fit * remaining;
     _countdown.frame = CGRectMake(cx-width/2, row+d/2+7, width, 2);
-    _countdown.alpha = _phase == IKBeadFalling && _stay > 0 ? 0.8 * IKUnit((t - settled)/0.18) : 0;
+    _failure.hidden = _phase != IKBeadFalling || now >= _failureUntil;
+    _failure.bounds = CGRectMake(0, 0, 134, 22);
+    _failure.center = CGPointMake(cx, row+d/2+13);
+    _countdown.alpha = _phase == IKBeadFalling
+        ? (_stay > 0 && _failure.hidden ? 0.8 * IKUnit((t - settled)/0.18) : 0)
+        : _lineOpacity*(1-IKBeadEase(phaseTime/0.14));
     CGFloat merge = IKBeadEase(phaseTime / IKBeadMerge);
-    _receipt.alpha = _phase == IKBeadCopied ? IKUnit((merge - 0.35)/0.65) :
-        (_returnReceipt ? 1 - IKUnit(phaseTime/0.14) : 0);
-    _receipt.bounds = CGRectMake(0, 0, d+(100-d)*merge, d);
-    _receipt.center = CGPointMake(cx, row);
-    _receipt.layer.cornerRadius = d/2;
+    if (_phase == IKBeadReturning) {
+        CGFloat p = IKBeadEase(phaseTime / returnFlight);
+        _receipt.alpha = _receiptOpacity*(1-p);
+        if (!_reduced && _receiptOpacity > 0) {
+            _receipt.bounds = CGRectMake(0, 0, IKBeadMix(_receiptDeparture.size.width, 12, p),
+                                                IKBeadMix(_receiptDeparture.size.height, 8, p));
+            _receipt.center = CGPointMake(IKBeadMix(CGRectGetMidX(_receiptDeparture), outlet, p),
+                                         IKBeadMix(CGRectGetMidY(_receiptDeparture), top, p));
+        }
+    } else {
+        _receipt.alpha = _phase == IKBeadCopied ? IKBeadEase((merge - 0.25)/0.75) : 0;
+        _receipt.bounds = CGRectMake(0, 0, _reduced ? 100 : IKBeadMix(d, 100, merge), d);
+        _receipt.center = CGPointMake(cx, row);
+    }
+    _receipt.layer.cornerRadius = _receipt.bounds.size.height/2;
     CGFloat wave = IKUnit((phaseTime - returnFlight + 0.06)/0.26);
     _ripple.bounds = CGRectMake(0, 0, 8+58*wave, 2+9*wave);
     _ripple.center = CGPointMake(outlet, MAX(4, top));
     _ripple.layer.cornerRadius = _ripple.bounds.size.height/2;
-    _ripple.alpha = _phase == IKBeadReturning && !_reduced && wave > 0 ? 1-wave : 0;
-    for (NSUInteger i = 0; i < n; i++) {
+    _ripple.alpha = _phase == IKBeadReturning && !_reel && !_reduced ? sin(M_PI*wave)*(1-wave) : 0;
+    if (_reel) {
+        if (_phase == IKBeadFalling) {
+            CGFloat reveal = IKBeadEase(t/0.24);
+            _reel.center = CGPointMake(_reduced ? cx : IKBeadMix(outlet, cx, reveal),
+                                       _reduced ? row : IKBeadMix(top+d/4, row, reveal));
+            _reel.transform = CGAffineTransformMakeScale(fit*(_reduced ? 1 : IKBeadMix(0.28, 1, reveal)), fit);
+            _reel.alpha = IKBeadEase(t/0.18);
+            [_reel rollAt:t reduced:_reduced];
+        } else {
+            BOOL returning = _phase == IKBeadReturning;
+            CGFloat p = returning ? IKBeadEase(phaseTime/returnFlight) : merge;
+            CGFloat endX = returning ? outlet : cx, endY = returning ? top : row;
+            _reel.center = _reduced ? _reelDeparture : CGPointMake(IKBeadMix(_reelDeparture.x, endX, p),
+                                                                    IKBeadMix(_reelDeparture.y, endY, p));
+            _reel.transform = _reduced ? _reelTransform :
+                CGAffineTransformMakeScale(IKBeadMix(_reelTransform.a, returning ? 0.20 : 100/span, p),
+                                           IKBeadMix(_reelTransform.d, returning ? 0.35 : 1, p));
+            _reel.alpha = _reelOpacity*(1-p);
+        }
+    }
+    for (NSUInteger i = 0; i < _pearls.count; i++) {
         IKCodePearl *pearl = _pearls[i];
         CGFloat slot = cx + (-span/2 + d/2 + i*(d+gap) + (i >= n/2 ? group : 0))*fit;
         CGFloat x = slot, y = row, sx = fit, sy = fit, opacity = 1;
@@ -2896,7 +3084,7 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
                 CGFloat age = t - IKBeadCharge - i*IKBeadSpacingTime;
                 CGFloat flight = IKUnit(age / 0.32), bend = sin(M_PI*flight);
                 x = outlet + (slot-outlet)*IKBeadEase(flight);
-                y = top + (row-top)*flight*flight - 4*bend;
+                y = top + (row-top)*IKBeadEase(flight) - 6*bend*bend;
                 opacity = IKUnit(age/0.08);
                 CGFloat squash = sin(M_PI*IKUnit((age-0.32)/0.10));
                 sx *= 0.62 + 0.38*flight + 0.13*squash;
@@ -2908,31 +3096,27 @@ static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); 
                 sy *= shrink;
             }
         } else if (_phase == IKBeadCopied) {
-            if (!_reduced) {
-                x = pearl.departure.x + (cx-pearl.departure.x)*merge;
-                y = pearl.departure.y + (row-pearl.departure.y)*merge;
-            }
+            x = IKBeadMix(pearl.departure.x, cx, _reduced ? 0 : merge);
+            y = IKBeadMix(pearl.departure.y, row, _reduced ? 0 : merge);
+            sx = IKBeadMix(pearl.departureTransform.a, fit*0.70, _reduced ? 0 : merge);
+            sy = IKBeadMix(pearl.departureTransform.d, fit*0.86, _reduced ? 0 : merge);
             opacity = pearl.departureAlpha*(1-merge);
         } else {
             CGFloat p = _reduced ? IKUnit(phaseTime/returnFlight) :
-                IKUnit((phaseTime-(n-1-i)*IKBeadReverseStep)/IKBeadReturn);
-            if (!_reduced) {
-                CGFloat ease = IKBeadEase(p);
-                x = pearl.departure.x + (outlet-pearl.departure.x)*ease;
-                y = pearl.departure.y + (top-pearl.departure.y)*ease;
-                sx *= 1 - 0.67*ease;
-                sy *= 1 + 0.2*sin(M_PI*p) - 0.45*ease;
-            }
-            // A copied string returns as clear droplets, without flashing its digits again.
-            pearl.letter.hidden = _returnReceipt;
-            opacity = (_returnReceipt && !_reduced ? IKUnit(phaseTime/0.12) : pearl.departureAlpha) * (1-p);
+                IKUnit((phaseTime-MAX(0, _lastReturningPearl-(NSInteger)i)*IKBeadReverseStep)/IKBeadReturn);
+            CGFloat ease = _reduced ? 0 : IKBeadEase(p);
+            x = IKBeadMix(pearl.departure.x, outlet, ease);
+            y = IKBeadMix(pearl.departure.y, top, ease);
+            sx = IKBeadMix(pearl.departureTransform.a, fit*0.33, ease);
+            sy = IKBeadMix(pearl.departureTransform.d, fit*0.55, ease) + (_reduced ? 0 : fit*0.20*sin(M_PI*p));
+            opacity = pearl.departureAlpha*(1-IKBeadEase(p));
         }
         pearl.center = CGPointMake(x, y);
         pearl.transform = CGAffineTransformMakeScale(sx, sy);
         pearl.alpha = opacity;
     }
     _link.preferredFramesPerSecond = _phase == IKBeadFalling && t > settled + 1.4 ? 30 : 60;
-    _link.paused = _reduced && _stay == 0 && !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
+    _link.paused = (_reduced || _reel) && _failure.hidden && _stay == 0 && !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
     [CATransaction commit];
 }
 @end

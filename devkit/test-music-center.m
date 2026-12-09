@@ -533,7 +533,14 @@ static void testQQLink(IKMusicCenter *center) {
           "a real system clock and the same recording suffice when the current-line field disappears");
     [center receiveQQSnapshot:read(5500, 1)];
     check(center.lyricsBridgeActive && !center.bridgeLyric.length, "real QRC sentence gap stays empty");
-    [center receiveQQSnapshot:@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity"}];
+    for (NSString *reason in @[@"no_explicit_document_identity", @"ambiguous_document_identity", @"private free text"]) {
+        [center receiveQQSnapshot:@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity",
+            @"diagnostics":@{@"direct_link":@{@"reason":reason, @"candidate_document_ids":@[@"private identifier"]}}}];
+        NSDictionary *status = [center qqLinkStatus];
+        check(IKQQDocumentStatus(reason) ? [status[@"documentMatch"] isEqual:reason] : !status[@"documentMatch"],
+              "waiting status includes only a recognized plugin document-match reason");
+        check(![status.description containsString:@"private"], "plugin candidate identifiers and free text stay out of the report");
+    }
     check(![center.bridgeSource isEqual:@"qqLocal"], "switching song invalidates prior QQ words");
     NSDictionary *(^waitingFor)(NSString *) = ^NSDictionary *(NSString *title) {
         NSDictionary *waiting = @{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_song_identity",

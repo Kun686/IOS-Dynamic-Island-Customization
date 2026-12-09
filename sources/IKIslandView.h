@@ -140,9 +140,13 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 
 // A local presentation of one already recognized code. The owner handles taps
 // and releases the stage at the end of its return animation.
+typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) { IKCodeDisplayStyleBeads, IKCodeDisplayStyleReel };
 @interface IKCodeBeadsView : UIView
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
                     duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion;
+- (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
+                    duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion style:(IKCodeDisplayStyle)style;
+@property (nonatomic, readonly) IKCodeDisplayStyle style;
 @property (nonatomic, readonly, copy) NSString *code;
 @property (nonatomic, copy) void (^onTap)(void);
 @property (nonatomic, copy) void (^onEnd)(void);
@@ -154,6 +158,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 - (void)start;
 - (void)showCopied;
+- (void)showCopyFailure;
 - (void)retract;
 - (void)clear;
 @end

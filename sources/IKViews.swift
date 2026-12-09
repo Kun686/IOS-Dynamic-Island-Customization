@@ -142,7 +142,7 @@ struct HomeView: View {
             Section {
                 IKHomeLink(title: "应用通知", systemImage: "bell.badge.fill", color: .red, status: notifStatus) { NotifyView() }
                 IKHomeLink(title: "验证码", systemImage: "drop.fill", color: .teal,
-                           status: store.s.beadsEnabled ? "落珠" : "关闭") { BeadSettingsView() }
+                           status: store.s.beadsEnabled ? BeadPicker.style.label(in: store.s) : "关闭") { BeadSettingsView() }
                 IKHomeLink(title: "歌词", systemImage: "music.mic", color: .pink, status: lyricStatus) { LyricView() }
                 IKHomeLink(title: "封面与进度", systemImage: "opticaldisc", color: .orange, status: coverStatus) { CoverView() }
                 IKHomeLink(title: "外观与动画", systemImage: "sparkles", color: .indigo, status: appearanceStatus) { AppearanceView() }
@@ -358,15 +358,25 @@ struct BeadSettingsView: View {
     }
 }
 
-enum BeadPicker: String, CaseIterable {
-    case stay = "停留时长", color = "珠子颜色"
+enum BeadPicker: String {
+    case style = "显示样式", stay = "停留时长", color = "显示颜色"
     var choices: [(Int, String)] {
         switch self {
+        case .style: return [(0, "落珠"), (1, "拨轮滚字")]
         case .stay: return [(5, "5 秒"), (8, "8 秒"), (12, "12 秒"), (0, "直到点按")]
         case .color: return [(0, "跟随强调色"), (1, "玻璃"), (2, "自定义")]
         }
     }
-    var field: WritableKeyPath<Settings, Int> { self == .stay ? \.beadStay : \.beadColorMode }
+    var field: WritableKeyPath<Settings, Int> {
+        switch self {
+        case .style: return \.codeStyle
+        case .stay: return \.beadStay
+        case .color: return \.beadColorMode
+        }
+    }
+    func label(in settings: Settings) -> String {
+        choices.first { $0.0 == settings[keyPath: field] }?.1 ?? ""
+    }
 }
 
 @available(iOS 16.0, *)
@@ -377,10 +387,15 @@ struct BeadSettingsForm: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = 0
     @State private var checkingCopy = false
-    @State private var verified = false
+    @AppStorage("beadCopyVerifiedEnvironment") private var verifiedEnvironment = ""
+    @State private var previousNonce: UInt64 = 0
     @State private var testExpired = false
     @State private var testNumber = 0
     private let apps = ["信息", "邮件", "Gmail", "Outlook", "QQ 邮箱", "网易邮箱大师"]
+    private var copyEnvironment: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(build)/\(UIDevice.current.systemVersion)"
+    }
 
     private func group<Rows: View>(_ title: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -396,11 +411,22 @@ struct BeadSettingsForm: View {
             .accessibilityRepresentation { Toggle(title, isOn: value) }
     }
 
+    private func choiceRow(_ choice: BeadPicker) -> some View {
+        Button { picker = choice } label: {
+            LabeledContent(choice.rawValue) {
+                Text(choice.label(in: store.s))
+                Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             group {
-                toggle("显示验证码落珠", $store.s.beadsEnabled)
+                toggle("显示验证码", $store.s.beadsEnabled)
                 Divider()
+                choiceRow(.style)
                 Button {
                     preview += 1
                 } label: {
@@ -411,7 +437,7 @@ struct BeadSettingsForm: View {
                         .frame(height: 110)
                         .background { PreviewWallpaper() }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .accessibilityLabel("落珠动效示例")
+                        .accessibilityLabel("\(BeadPicker.style.label(in: store.s))动效示例")
                     Text("示例动效会自动演示复制和收回。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -423,24 +449,19 @@ struct BeadSettingsForm: View {
                 }
             }
             group("外观与停留") {
-                ForEach(BeadPicker.allCases, id: \.self) { choice in
-                    Button { picker = choice } label: {
-                        LabeledContent(choice.rawValue) {
-                            Text(choice.choices.first { $0.0 == store.s[keyPath: choice.field] }?.1 ?? "")
-                            Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
+                choiceRow(.stay)
+                choiceRow(.color)
                 if store.s.beadColorMode == 2 { IKSettingsColor("自定义颜色", color: \.beadColor) }
             }
             group("交互与隐私") {
                 toggle("录屏时隐藏", $store.s.beadHideCaptured)
                 toggle("触感反馈", $store.s.beadHaptics)
-                if verified && hud.state == .running {
-                    toggle("点按复制", $store.s.beadTapCopy)
-                } else if hud.state == .running {
+                if hud.state == .running {
+                    if verifiedEnvironment == copyEnvironment || !store.s.beadTapCopy {
+                        toggle("点按复制", $store.s.beadTapCopy)
+                    }
                     Button("测试复制示例号码") {
+                        previousNonce = IKBeadTestNonce()
                         checkingCopy = true
                         testExpired = false
                         testNumber += 1
@@ -450,32 +471,28 @@ struct BeadSettingsForm: View {
                 }
             }
             Group {
-                if checkingCopy { Text("轻点屏幕顶部的示例珠子，会把示例号码写入本机剪贴板。") }
+                if checkingCopy { Text("轻点屏幕顶部的示例号码，验证悬浮窗和设置能否共享剪贴板。") }
                 else if testExpired { Text("未确认剪贴板可用。可在悬浮窗运行时重新测试。") }
-                else if verified { Text("向上轻扫珠串可收回。复制的号码在本机剪贴板保留一分钟。") }
-                else if hud.state == .running { Text("向上轻扫珠串可收回。测试成功后可开启点按复制。") }
-                else { Text("向上轻扫珠串可收回。开启悬浮窗后可以测试点按复制。") }
+                else if verifiedEnvironment == copyEnvironment { Text("已验证跨应用复制。向上轻扫可收回验证码。") }
+                else { Text("默认轻点验证码即可复制，在本机剪贴板保留一分钟。向上轻扫可收回。") }
             }.font(.footnote).foregroundStyle(.secondary)
         }
         .padding(16)
         .task(id: scenePhase) {
-            if scenePhase == .active { await hud.refresh(for: .active); verified = IKBeadCopyVerified() }
+            if scenePhase == .active { await hud.refresh(for: .active) }
         }
         .task(id: testNumber) {
             guard checkingCopy else { return }
             for _ in 0..<30 {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-                if scenePhase == .active && IKBeadVerifySample() {
-                    verified = true
+                if scenePhase == .active && IKBeadVerifyNewSample(previousNonce) {
+                    verifiedEnvironment = copyEnvironment
                     checkingCopy = false
                     return
                 }
             }
             checkingCopy = false
             testExpired = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .beadClipboardChanged)) { _ in
-            verified = IKBeadCopyVerified()
         }
     }
 }
@@ -489,6 +506,7 @@ struct BeadSample: UIViewRepresentable {
         let island = UIView()
         var beads: IKCodeBeadsView?
         var revision = 0
+        var codeStyle = -1
         override func layoutSubviews() {
             super.layoutSubviews()
             island.frame = CGRect(x: (bounds.width - 88) / 2, y: 7, width: 88, height: 24)
@@ -507,13 +525,15 @@ struct BeadSample: UIViewRepresentable {
         play(in: stage)
     }
     func play(in stage: Stage) {
-        guard stage.revision != revision else { return }
+        guard stage.revision != revision || stage.codeStyle != settings.codeStyle else { return }
         stage.revision = revision
+        stage.codeStyle = settings.codeStyle
         stage.beads?.clear()
         let tint = settings.beadColorMode == 1 ? UIColor(white: 0.83, alpha: 1) :
             UIColor(Color(hex: settings.beadColorMode == 2 ? settings.beadColor : settings.accent))
         guard let beads = IKCodeBeadsView(code: "048210", tint: tint, classic: !settings.liquidGlass,
-                                          duration: Double(settings.beadStay), reduceMotion: UIAccessibility.isReduceMotionEnabled) else { return }
+                                          duration: Double(settings.beadStay), reduceMotion: UIAccessibility.isReduceMotionEnabled,
+                                          style: IKCodeDisplayStyle(rawValue: settings.codeStyle) ?? .beads) else { return }
         stage.beads = beads
         stage.addSubview(beads)
         stage.setNeedsLayout()

@@ -296,7 +296,6 @@ struct CapsuleAdjustment: Equatable {
 }
 
 extension Notification.Name {
-    static let beadClipboardChanged = Notification.Name("IKBeadClipboardChanged")
 }
 
 // 与插件共用的配置文件。键名要和 Tweak/IKPrefs.m 保持一致
@@ -306,6 +305,7 @@ struct Settings {
     var beadsEnabled = false
     var beadSources: Set<String> = ["com.apple.mobilesms", "com.apple.mobilemail"]
     var beadStay = 8
+    var codeStyle = 0
     var beadColorMode = 0
     var beadColor = "#30B0C7"
     var beadHaptics = true
@@ -460,6 +460,7 @@ struct Settings {
             .intersection(IKBeadSourceIDs())
         beadsEnabled = d["beadsEnabled"] as? Bool ?? (notif && !notifApps.isEmpty && !beadSources.isEmpty)
         if let stay = d["beadStay"] as? Int, [0, 5, 8, 12].contains(stay) { beadStay = stay }
+        if let style = d["codeStyle"] as? Int, style == 1 { codeStyle = style }
         if let mode = d["beadColorMode"] as? Int, (0...2).contains(mode) { beadColorMode = mode }
         beadColor = d["beadColor"] as? String ?? beadColor
         beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics
@@ -471,7 +472,7 @@ struct Settings {
     var dict: [String: Any] {
         [
             "enabled": enabled, "notif": notif, "lyric": lyric, "spin": spin,
-            "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay,
+            "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay, "codeStyle": codeStyle,
             "beadColorMode": beadColorMode, "beadColor": beadColor, "beadHaptics": beadHaptics,
             "beadHideCaptured": beadHideCaptured, "beadTapCopy": beadTapCopy,
             "pauseStops": pauseStops, "lyricLines": lyricLines, "showPastLyrics": showPastLyrics,
@@ -626,11 +627,6 @@ final class Store: ObservableObject {
             save()
         }
         guard preferencesPath == Store.path else { return }
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
-            { _, _, _, _, _ in
-                DispatchQueue.main.async { NotificationCenter.default.post(name: .beadClipboardChanged, object: nil) }
-            }, "com.islandkit.beads/copy-challenge" as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
             { _, observer, _, _, _ in

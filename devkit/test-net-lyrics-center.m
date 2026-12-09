@@ -171,7 +171,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSDictionary *inMemory = m.netTimeline;
     check([inMemory[@"source"] isEqual:@"net"] && [inMemory[@"lines"] count] == 24 &&
           IKSameRecording(m.recording, inMemory) && !netFiles(), "one in-memory timeline and no cache file");
-    check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings shows the net timeline mode");
+    check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（QQ 音乐）"], "settings names the active QQ provider");
+    NSString *(^snapshot)(void) = ^NSString *{
+        [m recordHUDPlaybackState:2 hiddenRows:0 visible:YES lyricText:YES lyricRow:2 geometry:@{}];
+        return IKHUDPlaybackSummary(m.hudPlaybackSnapshot);
+    };
+    check([snapshot() containsString:@"lyricSource=net provider=qq（QQ 音乐）"], "report identifies the active QQ score");
 
     // 2. 同一会话复用时间轴。重播开启新会话并重新取得歌词。
     play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"ElapsedTime":@30.4, @"QueueIndex":@1});
@@ -203,6 +208,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSString *session = m.recording[@"playSession"];
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@0.5, @"QueueIndex":@2});
     check(![session isEqual:m.recording[@"playSession"]] && !m.lyricsBridgeActive && !m.netTimeline, "new session drops the old timeline");
+    check(![snapshot() containsString:@"provider="], "a new session does not inherit a network provider");
     pump(0.5);
     check(requests.count == 4 && m.lyricsBridgeActive && !netFiles(), "replay matches again and writes no lyrics");
 
@@ -253,6 +259,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     holdReplies = NO;
 
     // 6. 歌名纠正：查询中途歌名变了，旧结果作废、按新歌名再查
+    check([settingsTarget()[@"mode"] isEqual:@"联网时间轴（网易云音乐）"] &&
+          [snapshot() containsString:@"lyricSource=net provider=netease"], "settings and report name the actual NetEase hit");
     holdReplies = YES;
     play(@{@"Title":@"十年", @"Artist":@"歌手乙", @"Duration":@300, @"ElapsedTime":@0, @"QueueIndex":@9});
     pump(0.5);
@@ -277,10 +285,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check([m refreshLyricsBridge] && !m.lyricsBridgeActive, "turning the switch off drops the net timeline");
     [@{@"networkFallbackWhenMissing":@NO} writeToFile:prefsFile atomically:YES];
     NSDictionary *target = settingsTarget();
-    check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "settings mode follows the switch on disk");
+    check(target && ![target[@"mode"] hasPrefix:@"联网时间轴"], "settings mode follows the switch on disk");
     [NSFileManager.defaultManager removeItemAtPath:prefsFile error:nil];
     target = settingsTarget();
-    check(target && ![target[@"mode"] isEqual:@"联网时间轴（QQ 音乐/网易云）"], "without the key the settings page treats matching as off");
+    check(target && ![target[@"mode"] hasPrefix:@"联网时间轴"], "without the key the settings page treats matching as off");
     mark = requests.count;
     play(@{@"Title":@"关着开关的歌", @"Artist":@"歌手", @"Duration":@180, @"ElapsedTime":@0, @"QueueIndex":@11});
     pump(0.6);
@@ -299,6 +307,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [m refresh];
     check([m.bridgeLyric isEqual:@"导入当前"] && [m.bridgeSource isEqual:@"import"] &&
           [settingsTarget()[@"mode"] isEqual:@"已绑定本地时间轴"], "import beats the current network timeline");
+    check(![snapshot() containsString:@"provider="], "a local score cannot advertise the in-memory network provider");
     [fm removeItemAtURL:lrc error:nil];
     m.loadedKey = nil;
     [m refresh];

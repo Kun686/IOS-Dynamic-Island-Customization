@@ -134,8 +134,17 @@ static BOOL IKSyncPlayerOptions(NSString *playerPath) {
     return [wanted writeToFile:file atomically:YES];
 }
 
-static BOOL IKNetProviderName(id value) {
-    return [value isEqual:IKNetProviderQQ] || [value isEqual:IKNetProviderNetease];
+static NSString *IKNetProviderName(id value) {
+    if ([value isEqual:IKNetProviderQQ]) return @"QQ 音乐";
+    if ([value isEqual:IKNetProviderNetease]) return @"网易云音乐";
+    return nil;
+}
+
+static NSString *IKQQDocumentStatus(id reason) {
+    if ([reason isEqual:@"no_explicit_document_identity"]) return @"缺少能确认属于本曲的歌词文档";
+    if ([reason isEqual:@"ambiguous_document_identity"]) return @"多个候选文档，无法唯一匹配";
+    if ([reason isEqual:@"ready"]) return @"已匹配唯一文档，等待可用时间轴";
+    return nil;
 }
 
 // 日志只记播放器、提供方、结果、句数和时长差，不记歌名、歌手和歌词
@@ -160,6 +169,7 @@ static NSDictionary *IKNetTimelinePacket(NSString *bid, NSDictionary *track, IKN
     d[@"bundleID"] = bid;
     d[@"lines"] = result.lines;
     d[@"source"] = @"net";
+    if (IKNetProviderName(result.provider)) d[@"provider"] = result.provider;
     return d;
 }
 
@@ -465,9 +475,16 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
         NSProcessInfo.processInfo.systemUptime - self.qqLastResponseAt < 4) state = @"reconnecting";
     BOOL matched = timeline || IKQQMusicMatchesTrack(self.qqSnapshot,self.recording,self.mediaApplicationID) || [self qqWaitingPresentation] != nil;
     if (!timeline && ([state isEqual:@"active"] || [state isEqual:@"gap"])) state = matched ? @"stale" : @"waiting_for_song_identity";
-    return @{@"state":state, @"matched":@(matched),
+    NSMutableDictionary *status = [@{@"state":state, @"matched":@(matched),
         @"ready":@(timeline != nil), @"wordLines":@(IKKaraokeLineCount(timeline[@"lines"])),
-        @"file":(timeline && ![self.qqSnapshot[@"available"] boolValue]) ? (self.qqConfirmedFile ? @"cached" : @"cachedLines") : self.qqFileState ?: @"waiting"};
+        @"file":(timeline && ![self.qqSnapshot[@"available"] boolValue]) ? (self.qqConfirmedFile ? @"cached" : @"cachedLines") : self.qqFileState ?: @"waiting"} mutableCopy];
+    if (!timeline && [state hasPrefix:@"waiting_"] && [state isEqual:self.qqSnapshot[@"state"]]) {
+        NSDictionary *details = self.qqSnapshot[@"diagnostics"];
+        id direct = [details isKindOfClass:NSDictionary.class] ? details[@"direct_link"] : nil;
+        id reason = [direct isKindOfClass:NSDictionary.class] ? direct[@"reason"] : nil;
+        if (IKQQDocumentStatus(reason)) status[@"documentMatch"] = reason;
+    }
+    return status;
 }
 
 - (void)resetQQCharacters {
@@ -678,6 +695,13 @@ static NSURL *IKActiveRecordingDirectory(void) {
     return @"none";
 }
 
+- (NSString *)activeNetProvider {
+    if (![self.bridgeSource isEqual:@"net"]) return nil;
+    NSDictionary *selected = self.loadedKey[@"network"];
+    id provider = [selected isKindOfClass:NSDictionary.class] ? selected[@"provider"] : nil;
+    return IKNetProviderName(provider) ? provider : nil;
+}
+
 - (void)publishActiveRecording {
     double now = NSProcessInfo.processInfo.systemUptime;
     if (!self.activeRecordingPublisher && IKSupportedPlayer(self.mediaApplicationID) && now >= self.activeRecordingRetryAt) {
@@ -690,6 +714,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
     if (self.recording) [recording addEntriesFromDictionary:self.recording];
     NSMutableDictionary *status = [@{@"recording":recording ?: @{}, @"source":self.currentLyricSource,
         @"importFailure":self.importFailure ?: @""} mutableCopy];
+    NSString *provider = [self activeNetProvider];
+    if (provider) status[@"netProvider"] = provider;
     NSDictionary *link = [self qqLinkStatus];
     if (link) status[@"qqLink"] = link;
     [self.activeRecordingPublisher publishSnapshot:status];
@@ -1415,7 +1441,8 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     BOOL reported = !self.bridgeLyric.length && self.reportedLyricCue != nil;
     BOOL networkTimed = reported && [self.reportedLyricCue[@"networkTimed"] boolValue];
     self.hudPlaybackSnapshot = @{@"state":@(state), @"hiddenRows":@(hiddenRows), @"visible":@(visible), @"lyricText":@(lyricText), @"lyricRow":@(lyricRow),
-        @"lyricSource":self.currentLyricSource, @"estimatedLine":@(reported && !networkTimed), @"networkTimedLine":@(networkTimed),
+        @"lyricSource":self.currentLyricSource, @"netProvider":[self activeNetProvider] ?: @"",
+        @"estimatedLine":@(reported && !networkTimed), @"networkTimedLine":@(networkTimed),
         @"clock":@(reading.source), @"systemPosition":@(self.systemHasPosition), @"playing":@(self.isPlaying),
         @"lines":@(self.bridgeLines.count), @"selected":@(selected), @"uptime":@(uptime), @"wall":@(NSDate.date.timeIntervalSince1970),
         @"position":@(reading.position), @"selection":@(self.lyricSelectionPosition), @"rate":@(reading.rate),
@@ -1659,8 +1686,10 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
         target[@"mode"] = @"本机联动 · 系统播放信息当前句";
     if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"qqLine"])
         target[@"mode"] = @"QQ 音乐已发布当前句 · 句时长估算";
-    if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"net"])
-        target[@"mode"] = @"联网时间轴（QQ 音乐/网易云）";
+    if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"net"]) {
+        NSString *provider = IKNetProviderName(hud[@"netProvider"]);
+        target[@"mode"] = provider ? [NSString stringWithFormat:@"联网时间轴（%@）", provider] : @"联网时间轴";
+    }
     if (sameHUD && [hud[@"source"] isEqual:@"qqLocal"])
         target[@"mode"] = [hud[@"qqLink"][@"wordLines"] unsignedIntegerValue] > 0 ? @"QQ 音乐本机逐字时间轴" : @"QQ 音乐本机逐句时间轴";
     // A manual binding points to the source file; it also accepts legacy imported timelines.
@@ -1788,6 +1817,8 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
             [sample[@"lyricRow"] isKindOfClass:NSNumber.class] ? [sample[@"lyricRow"] unsignedLongValue] : 0UL];
     if ([@[@"systemLine", @"playerLine", @"qqLine", @"player", @"qqLocal", @"import", @"legacy", @"net", @"none"] containsObject:sample[@"lyricSource"] ?: @""])
         summary = [summary stringByAppendingFormat:@"\n  lyricSource=%@", sample[@"lyricSource"]];
+    if ([sample[@"lyricSource"] isEqual:@"net"] && IKNetProviderName(sample[@"netProvider"]))
+        summary = [summary stringByAppendingFormat:@" provider=%@（%@）", sample[@"netProvider"], IKNetProviderName(sample[@"netProvider"])];
     NSDictionary *geometry = [sample[@"geometry"] isKindOfClass:NSDictionary.class] ? sample[@"geometry"] : nil;
     if (!geometry.count) return summary;
     if ([@[@"word", @"wordUnknown", @"line", @"currentOnly", @"upcoming"] containsObject:geometry[@"lyricTiming"] ?: @""])
@@ -1851,6 +1882,8 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
             @"format":@"逐字文件格式校验失败", @"identity":@"逐字文件曲目信息不一致", @"count":@"逐字文件行数不一致",
             @"line":@"逐字文件行文本不匹配或超长", @"waiting":@"尚未取得已关联的逐字文件"};
         NSString *fileState = files[qq[@"file"] ?: @""];
+        NSString *document = IKQQDocumentStatus(qq[@"documentMatch"]);
+        if (document && ![qq[@"ready"] boolValue]) fileState = [@"插件最近一次文档匹配 · " stringByAppendingString:document];
         [parts addObject:[NSString stringWithFormat:@"QQ 本机联动 %@ matched=%d ready=%d wordLines=%lu%@",
             QLSStateMessage(qq[@"state"]), [qq[@"matched"] boolValue], [qq[@"ready"] boolValue],
             (unsigned long)[qq[@"wordLines"] unsignedIntegerValue],

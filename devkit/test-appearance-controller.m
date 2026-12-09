@@ -2,6 +2,7 @@
 #import "HarnessStubs.h"
 #import "IKPrefs.h"
 #import "IKIslandView.h"
+#import <objc/runtime.h>
 
 // Exercise the shipping plist reader and controller against a local fixture.
 static NSString *fixtureDirectory;
@@ -36,6 +37,25 @@ static NSString *fixtureDirectory;
 - (UIGestureRecognizerState)state { return self.testState; }
 - (CGPoint)translationInView:(UIView *)view { return self.movement; }
 - (CGPoint)velocityInView:(UIView *)view { return self.speed; }
+@end
+
+// A process-local board lets the real tap handler exercise success and denial
+// without altering the developer's general pasteboard.
+@interface IKFixtureBoard : NSObject
+@property (nonatomic) NSUInteger writes;
+@property (nonatomic) NSInteger changeCount;
+@property (nonatomic) BOOL denied;
+@property (nonatomic, copy) NSDictionary *item, *options;
+@end
+@implementation IKFixtureBoard
+- (void)setItems:(NSArray *)items options:(NSDictionary *)options {
+    self.writes++;
+    if (self.denied) return;
+    self.item = items.firstObject;
+    self.options = options;
+    self.changeCount++;
+}
+- (BOOL)containsPasteboardTypes:(NSArray *)types { return self.item[types.firstObject] != nil; }
 @end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
@@ -155,6 +175,8 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     CGPoint hit = [old convertPoint:pearl.center toView:root];
     check([controller touchTargetAtPoint:hit fromView:root] == old &&
           ![controller touchTargetAtPoint:CGPointMake(3, 350) fromView:root], "until-tap hit follows only the visible beads");
+    CGPoint middle = [old convertPoint:CGPointMake(CGRectGetMidX(old.bounds), pearl.center.y) toView:root];
+    check([controller touchTargetAtPoint:middle fromView:root] == old, "a tap in the 3+3 reading gap hits the code");
     NSUInteger second = deliver(mail, @"B", @"验证码 002222", @"");
     NSUInteger newest = deliver(sms, @"C", nil, @"验证码 003333");
     check(second && newest && ![controller isCurrentNotificationToken:second] &&
@@ -178,12 +200,44 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [beads(controller) renderAt:CACurrentMediaTime()+2];
     check([controller isCurrentNotificationToken:queued] && [beads(controller).code isEqual:@"000321"],
           "another settings request cannot overtake a real code in the queue");
-    [controller tapBeads];
-    [beads(controller) renderAt:CACurrentMediaTime()+1];
-    check(!beads(controller), "tap without verified clipboard capability dismisses without a success receipt");
+    IKFixtureBoard *board = [IKFixtureBoard new];
+    Method general = class_getClassMethod(UIPasteboard.class, @selector(generalPasteboard));
+    IMP fake = imp_implementationWithBlock(^id(id sender) { return board; });
+    IMP original = method_setImplementation(general, fake);
+    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+    [beads(controller) accessibilityActivate];
+    check(board.writes == 1 && [board.item[@"public.utf8-plain-text"] isEqual:@"000321"] &&
+          [board.options[UIPasteboardOptionLocalOnly] isEqual:@YES] &&
+          fabs([board.options[UIPasteboardOptionExpirationDate] timeIntervalSinceNow] - 60) < 1 &&
+          [beads(controller).accessibilityLabel isEqual:@"已复制"], "first live tap after HUD startup copies without a settings rehearsal");
+    returnBeads(controller);
+    board.denied = YES;
+    prefs.codeStyle = 1;
+    deliver(mail, @"D", nil, @"验证码 004444");
+    check(beads(controller).style == IKCodeDisplayStyleReel, "the live HUD instantiates the selected reel style");
+    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+    [beads(controller) accessibilityActivate];
+    check(board.writes == 2 && [beads(controller).code isEqual:@"004444"] &&
+          [beads(controller).accessibilityHint containsString:@"重试"], "a denied write keeps the code and offers retry");
+    board.denied = NO;
+    [beads(controller) accessibilityActivate];
+    check(board.writes == 3 && [board.item[@"public.utf8-plain-text"] isEqual:@"004444"] &&
+          [beads(controller).accessibilityLabel isEqual:@"已复制"], "retry writes the displayed code");
+    returnBeads(controller);
+    prefs.beadTapCopy = NO;
+    deliver(sms, @"D", nil, @"验证码 004444");
+    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+    [beads(controller) accessibilityActivate];
+    [beads(controller) renderAt:CACurrentMediaTime()+2];
+    check(board.writes == 3 && !beads(controller), "copy opt-out dismisses on tap without writing");
+    prefs.beadTapCopy = YES;
     deliver(mail, @"C", nil, @"验证码 003333");
     deliver(sms, @"D", nil, @"验证码 004444");
     [controller setPreviewScreenLocked:YES];
+    [controller tapBeads];
+    check(board.writes == 3, "late tap after locking cannot write");
+    method_setImplementation(general, original);
+    imp_removeBlock(fake);
     check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
     [controller setPreviewScreenLocked:NO];
     check(!beads(controller), "unlock does not replay a code");
@@ -217,7 +271,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
                                                  encoding:NSUTF8StringEncoding error:nil];
     check(events.length && ![events containsString:@"003333"] && ![events containsString:@"000321"] &&
           ![events containsString:@"048210"], "live and test digits are absent from the HUD event log");
-    printf("Bead HUD: migration, independent sources, music, notifications, replacement, hit tests, capture and lock passed\n");
+    printf("Code HUD: first tap, denied write and retry, opt-out, replacement, music, hits, capture and lock passed\n");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {
