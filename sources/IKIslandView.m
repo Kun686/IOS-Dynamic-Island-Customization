@@ -2809,7 +2809,6 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _countdown.layer.shadowOffset = CGSizeZero;
     [self addSubview:_countdown];
     _receipt = [UILabel new];
-    _receipt.text = @"✓  已复制";
     _receipt.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     _receipt.textColor = UIColor.whiteColor;
     _receipt.textAlignment = NSTextAlignmentCenter;
@@ -2899,14 +2898,18 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _link.paused = NO;
 }
 - (void)showCopied {
+    [self showCopyReceipt:@"已复制"];
+}
+- (void)showCopyReceipt:(NSString *)message {
     if (_phase != IKBeadFalling || !_code) return;
     [self saveDeparture];
     _phase = IKBeadCopied;
     _phaseStart = CACurrentMediaTime();
-    self.accessibilityLabel = @"已复制";
+    _receipt.text = [message isEqual:@"已复制"] ? @"✓  已复制" : message;
+    self.accessibilityLabel = message;
     self.accessibilityValue = nil;
     self.accessibilityHint = nil;
-    if (!self.demonstratesCopy) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"已复制");
+    if (!self.demonstratesCopy) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
 }
 - (void)showCopyFailure {
     if (_phase != IKBeadFalling || !_code) return;

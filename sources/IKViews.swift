@@ -387,15 +387,10 @@ struct BeadSettingsForm: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = 0
     @State private var checkingCopy = false
-    @AppStorage("beadCopyVerifiedEnvironment") private var verifiedEnvironment = ""
     @State private var previousNonce: UInt64 = 0
     @State private var testExpired = false
     @State private var testNumber = 0
     private let apps = ["信息", "邮件", "Gmail", "Outlook", "QQ 邮箱", "网易邮箱大师"]
-    private var copyEnvironment: String {
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "\(build)/\(UIDevice.current.systemVersion)"
-    }
 
     private func group<Rows: View>(_ title: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -456,11 +451,10 @@ struct BeadSettingsForm: View {
             group("交互与隐私") {
                 toggle("录屏时隐藏", $store.s.beadHideCaptured)
                 toggle("触感反馈", $store.s.beadHaptics)
+                toggle("点按复制", $store.s.beadTapCopy)
                 if hud.state == .running {
-                    if verifiedEnvironment == copyEnvironment || !store.s.beadTapCopy {
-                        toggle("点按复制", $store.s.beadTapCopy)
-                    }
                     Button("测试复制示例号码") {
+                        if !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
                         previousNonce = IKBeadTestNonce()
                         checkingCopy = true
                         testExpired = false
@@ -473,8 +467,12 @@ struct BeadSettingsForm: View {
             Group {
                 if checkingCopy { Text("轻点屏幕顶部的示例号码，验证悬浮窗和设置能否共享剪贴板。") }
                 else if testExpired { Text("未确认剪贴板可用。可在悬浮窗运行时重新测试。") }
-                else if verifiedEnvironment == copyEnvironment { Text("已验证跨应用复制。向上轻扫可收回验证码。") }
-                else { Text("默认轻点验证码即可复制，在本机剪贴板保留一分钟。向上轻扫可收回。") }
+                else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
+                else if let environment = IKBeadCopyEnvironment(), store.s.beadCopyVerifiedEnvironment == environment {
+                    Text("已验证跨应用复制。号码在本机剪贴板最多保留一分钟。")
+                } else {
+                    Text("轻点验证码会尝试复制。写入成功后，号码在本机剪贴板最多保留一分钟。可在悬浮窗运行时测试跨应用粘贴。")
+                }
             }.font(.footnote).foregroundStyle(.secondary)
         }
         .padding(16)
@@ -485,8 +483,8 @@ struct BeadSettingsForm: View {
             guard checkingCopy else { return }
             for _ in 0..<30 {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-                if scenePhase == .active && IKBeadVerifyNewSample(previousNonce) {
-                    verifiedEnvironment = copyEnvironment
+                if scenePhase == .active, IKBeadVerifyNewSample(previousNonce), let environment = IKBeadCopyEnvironment() {
+                    store.s.beadCopyVerifiedEnvironment = environment
                     checkingCopy = false
                     return
                 }

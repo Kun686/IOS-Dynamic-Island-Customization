@@ -1,8 +1,71 @@
 import SwiftUI
 import UIKit
+import PDFKit
 
 @main
 struct BeadSettingsCapture {
+    @MainActor static func page(store: Store, hud: HUDRunStatus) -> some View {
+        BeadSettingsForm(picker: .constant(nil))
+            .environmentObject(store).environmentObject(hud)
+            .environment(\.horizontalSizeClass, .compact).environment(\.verticalSizeClass, .regular)
+            .environment(\.locale, Locale(identifier: "zh_Hans"))
+            .environment(\.colorScheme, .light)
+            .frame(width: 393)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    // Inspect the actual SwiftUI labels, including rows conditional on HUD state.
+    @MainActor static func pageText(store: Store, hud: HUDRunStatus) throws -> String {
+        let data = NSMutableData()
+        let renderer = ImageRenderer(content: page(store: store, hud: hud))
+        renderer.render { size, draw in
+            var box = CGRect(origin: .zero, size: size)
+            guard let consumer = CGDataConsumer(data: data),
+                  let pdf = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
+            pdf.beginPDFPage(nil)
+            draw(pdf)
+            pdf.endPDFPage()
+            pdf.closePDF()
+        }
+        guard let text = PDFDocument(data: data as Data)?.string else { throw CocoaError(.fileReadCorruptFile) }
+        // PDFKit can extract 用 as the visually identical Kangxi radical ⽤.
+        return text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+    }
+
+    @MainActor static func checkCopyControls(store: Store, fixture: URL, running: HUDRunStatus, stopped: HUDRunStatus) throws {
+        guard let environment = IKBeadCopyEnvironment(),
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            fatalError("Missing harness build or system version")
+        }
+        precondition(store.s.beadTapCopy && store.s.beadCopyVerifiedEnvironment.isEmpty, "Fresh install defaults")
+        for saved in ["", "previous-build/" + UIDevice.current.systemVersion, build + "/previous-system", environment] {
+            store.s.beadCopyVerifiedEnvironment = saved
+            for enabled in [true, false] {
+                store.s.beadTapCopy = enabled
+                let reopened = Store(preferencesPath: fixture.path)
+                precondition(reopened.s.beadTapCopy == enabled && reopened.s.beadCopyVerifiedEnvironment == saved,
+                             "Copy choice and validation result must persist independently")
+                for status in [running, stopped] {
+                    let text = try pageText(store: reopened, hud: status)
+                    precondition(text.contains("触感反馈"), "Rendered form did not include the privacy controls")
+                    guard text.contains("点按复制") else {
+                        fputs("FAIL missing 点按复制 row (running=\(status.state == .running), enabled=\(enabled))\n", stderr)
+                        exit(1)
+                    }
+                    precondition(text.contains("测试复制示例号码") == (status.state == .running),
+                                 "Only a running HUD can present the sample")
+                    precondition(text.contains("已验证跨应用复制") == (enabled && saved == environment),
+                                 "The footer must reflect the current build and system")
+                    precondition(text.contains("只会收回") == !enabled, "Describe the saved opt-out on reopening")
+                }
+            }
+        }
+        store.s.beadCopyVerifiedEnvironment = ""
+        store.s.beadTapCopy = true
+        print("Copy settings: row visible in 16/16 states; opt-out persists on reopen; sample button and footer passed")
+    }
+
     @MainActor static func main() async throws {
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -11,6 +74,9 @@ struct BeadSettingsCapture {
         store.s.beadsEnabled = true
         let hud = HUDRunStatus(read: { .running }, setEnabled: { _ in })
         await hud.refresh(for: .active)
+        let stopped = HUDRunStatus(read: { .stopped }, setEnabled: { _ in })
+        await stopped.refresh(for: .active)
+        try checkCopyControls(store: store, fixture: fixture, running: hud, stopped: stopped)
         let stage = BeadSample.Stage(frame: CGRect(x: 0, y: 0, width: 361, height: 110))
         var sample = BeadSample(revision: 1, settings: store.s)
         sample.play(in: stage)
@@ -34,15 +100,7 @@ struct BeadSettingsCapture {
         BeadSample.dismantleUIView(stage, coordinator: ())
         precondition(stage.beads?.code == nil && stage.beads?.superview == nil)
         print("Settings preview: beads, live switch to reel, refresh, replay, sample tap and teardown passed")
-        let page = BeadSettingsForm(picker: .constant(nil))
-            .environmentObject(store).environmentObject(hud)
-            .environment(\.horizontalSizeClass, .compact).environment(\.verticalSizeClass, .regular)
-            .environment(\.locale, Locale(identifier: "zh_Hans"))
-            .environment(\.colorScheme, .light)
-            .frame(width: 393)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Color(uiColor: .systemGroupedBackground))
-        let renderer = ImageRenderer(content: page)
+        let renderer = ImageRenderer(content: page(store: store, hud: hud))
         renderer.scale = 2
         guard let image = renderer.uiImage, let cgImage = image.cgImage, let png = image.pngData() else {
             throw CocoaError(.fileWriteUnknown)

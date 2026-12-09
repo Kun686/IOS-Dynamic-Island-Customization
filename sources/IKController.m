@@ -582,11 +582,15 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                                           UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
         written = [board containsPasteboardTypes:@[marker]];
     } @catch (__unused NSException *error) {}
-    if (written) {
-        if (test) IKBeadPublishTestNonce(nonce);
+    if (!written) {
+        [self.beads showCopyFailure];
+    } else if (test) {
+        IKBeadPublishTestNonce(nonce);
+        [self.beads showCopyReceipt:@"等待设置确认"];
+    } else if (p.beadCopyVerified) {
         [self.beads showCopied];
     } else {
-        [self.beads showCopyFailure];
+        [self.beads showCopyReceipt:@"请粘贴确认"];
     }
 }
 

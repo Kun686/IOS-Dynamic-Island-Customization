@@ -36,6 +36,7 @@ typedef struct {
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) BOOL notifEnabled;
 @property (nonatomic) BOOL beadsEnabled, beadHaptics, beadHideCaptured, beadTapCopy;
+@property (nonatomic, readonly) BOOL beadCopyVerified;
 @property (nonatomic, copy) NSSet<NSString *> *beadSources;
 @property (nonatomic) NSInteger beadStay, beadColorMode, codeStyle;
 @property (nonatomic, strong) UIColor *beadColor;

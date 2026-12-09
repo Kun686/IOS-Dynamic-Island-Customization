@@ -95,8 +95,12 @@ static BOOL settlesTo(IKIslandView *island, IKState state) {
 
 static void verifyCodeNotifications(IKController *controller, IKIslandView *island, UIImage *icon) {
     NSString *sms = @"com.apple.MobileSMS", *mail = @"com.apple.mobilemail";
-    [@{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES} writeToFile:IKPrefsPath atomically:YES];
+    NSMutableDictionary *settings = [@{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES,
+        @"beadCopyVerifiedEnvironment":[@"previous-build/" stringByAppendingString:UIDevice.currentDevice.systemVersion]} mutableCopy];
+    check([settings writeToFile:IKPrefsPath atomically:YES], "prepare the previous build's copy settings");
     [IKPrefs.shared reload];
+    check(IKPrefs.shared.beadTapCopy && !IKPrefs.shared.beadCopyVerified,
+          "an old build's verification does not change the default tap choice or attest to this build");
     NSUInteger (^deliver)(NSString *, NSString *, NSString *, NSString *) =
         ^NSUInteger(NSString *bundle, NSString *title, NSString *subject, NSString *body) {
             return [controller showNotificationWithBundle:bundle appName:@"App" title:title subtitle:subject message:body avatar:icon
@@ -209,8 +213,14 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     check(board.writes == 1 && [board.item[@"public.utf8-plain-text"] isEqual:@"000321"] &&
           [board.options[UIPasteboardOptionLocalOnly] isEqual:@YES] &&
           fabs([board.options[UIPasteboardOptionExpirationDate] timeIntervalSinceNow] - 60) < 1 &&
-          [beads(controller).accessibilityLabel isEqual:@"已复制"], "first live tap after HUD startup copies without a settings rehearsal");
+          [beads(controller).accessibilityLabel isEqual:@"请粘贴确认"], "a local write alone gives a neutral receipt");
     returnBeads(controller);
+    NSString *environment = IKBeadCopyEnvironment();
+    check(environment.length > 0, "harness supplies the same bundle and OS metadata as the settings reader");
+    settings[@"beadCopyVerifiedEnvironment"] = environment;
+    check([settings writeToFile:IKPrefsPath atomically:YES], "save settings confirmation for this build");
+    [prefs reload];
+    check(prefs.beadCopyVerified && prefs.beadTapCopy, "HUD loads the current verification independently of the switch");
     board.denied = YES;
     prefs.codeStyle = 1;
     deliver(mail, @"D", nil, @"验证码 004444");
@@ -222,20 +232,33 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     board.denied = NO;
     [beads(controller) accessibilityActivate];
     check(board.writes == 3 && [board.item[@"public.utf8-plain-text"] isEqual:@"004444"] &&
-          [beads(controller).accessibilityLabel isEqual:@"已复制"], "retry writes the displayed code");
+          [beads(controller).accessibilityLabel isEqual:@"已复制"], "a verified environment reports success after retry");
     returnBeads(controller);
-    prefs.beadTapCopy = NO;
-    deliver(sms, @"D", nil, @"验证码 004444");
+    settings[@"beadTapCopy"] = @NO;
+    check([settings writeToFile:IKPrefsPath atomically:YES], "save a copy opt-out on a verified build");
+    [prefs reload];
+    check(!prefs.beadTapCopy && prefs.beadCopyVerified, "an existing verification cannot re-enable copy");
+    for (NSNumber *style in @[@(IKCodeDisplayStyleBeads), @(IKCodeDisplayStyleReel)]) {
+        prefs.codeStyle = style.integerValue;
+        deliver(sms, @"D", nil, @"验证码 004444");
+        check(beads(controller) && beads(controller).style == style.integerValue, "opt-out still presents the selected style");
+        [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+        [beads(controller) accessibilityActivate];
+        [beads(controller) renderAt:CACurrentMediaTime()+2];
+        check(board.writes == 3 && !beads(controller), "copy opt-out dismisses on tap without writing");
+    }
+    [controller previewBeadCopy];
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
     [beads(controller) accessibilityActivate];
-    [beads(controller) renderAt:CACurrentMediaTime()+2];
-    check(board.writes == 3 && !beads(controller), "copy opt-out dismisses on tap without writing");
+    check(board.writes == 4 && [beads(controller).accessibilityLabel isEqual:@"等待设置确认"] && !prefs.beadTapCopy,
+          "an explicit sample waits for the settings process and leaves real-code copying off");
+    returnBeads(controller);
     prefs.beadTapCopy = YES;
     deliver(mail, @"C", nil, @"验证码 003333");
     deliver(sms, @"D", nil, @"验证码 004444");
     [controller setPreviewScreenLocked:YES];
     [controller tapBeads];
-    check(board.writes == 3, "late tap after locking cannot write");
+    check(board.writes == 4, "late tap after locking cannot write");
     method_setImplementation(general, original);
     imp_removeBlock(fake);
     check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
@@ -271,7 +294,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
                                                  encoding:NSUTF8StringEncoding error:nil];
     check(events.length && ![events containsString:@"003333"] && ![events containsString:@"000321"] &&
           ![events containsString:@"048210"], "live and test digits are absent from the HUD event log");
-    printf("Code HUD: first tap, denied write and retry, opt-out, replacement, music, hits, capture and lock passed\n");
+    printf("Code HUD: unverified and verified receipts, denied write and retry, both opt-outs, sample, replacement, music, hits, capture and lock passed\n");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {

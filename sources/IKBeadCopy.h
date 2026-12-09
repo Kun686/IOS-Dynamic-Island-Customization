@@ -1,9 +1,18 @@
 #import <UIKit/UIKit.h>
 #import <notify.h>
 
-// An optional cross-process test publishes only its nonce. A real tap can
-// verify its own write directly and never publishes the item type or text.
+// Only an explicit sample test publishes a nonce to Settings. The HUD's
+// local check on a real tap only confirms that the writer sees its own item.
 #define IKBeadCopyChallenge "com.islandkit.beads/copy-challenge"
+
+// Settings and the HUD use the same app build and OS version for a successful
+// sample. Older results cannot attest to the current runtime.
+static inline NSString * _Nullable IKBeadCopyEnvironment(void) {
+    id build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    NSString *system = UIDevice.currentDevice.systemVersion;
+    if (![build isKindOfClass:NSString.class] || ![build length] || !system.length) return nil;
+    return [NSString stringWithFormat:@"%@/%@", build, system];
+}
 
 static inline int IKBeadNotifyToken(void) {
     static int challenge = -1;
@@ -22,7 +31,7 @@ static inline void IKBeadPublishTestNonce(uint64_t value) {
     int token = IKBeadNotifyToken();
     if (token >= 0) notify_set_state(token, value);
 }
-static inline NSString *IKBeadItemType(uint64_t nonce) {
+static inline NSString * _Nonnull IKBeadItemType(uint64_t nonce) {
     return [NSString stringWithFormat:@"com.islandkit.bead-test.x%llx", (unsigned long long)nonce];
 }
 static inline BOOL IKBeadVerifyNewSample(uint64_t previous) {

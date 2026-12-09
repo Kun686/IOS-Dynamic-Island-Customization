@@ -25,5 +25,6 @@ compile_catalyst -Iheaders -Isupports -Idevkit/sim-harness -include supports/hud
     -Wno-incomplete-implementation -Wno-nullability-completeness -Wno-deprecated-declarations \
     devkit/test-appearance-controller.m sources/IKController.m sources/IKIslandView.m sources/HUDBackdropView.mm \
     sources/IKLyricsTimeline.m sources/IKLocalAvatar.m devkit/sim-harness/HarnessStubs.m \
-    -framework UIKit -framework CoreGraphics -framework ImageIO -framework QuartzCore -lc++ -o "$out/test-controller"
+    -framework UIKit -framework CoreGraphics -framework ImageIO -framework QuartzCore -lc++ \
+    -Wl,-sectcreate,__TEXT,__info_plist,devkit/sim-harness/Info.plist -o "$out/test-controller"
 "$out/test-controller" "$PWD/$out"

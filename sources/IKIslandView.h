@@ -158,6 +158,7 @@ typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) { IKCodeDisplayStyleBeads, IKCode
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 - (void)start;
 - (void)showCopied;
+- (void)showCopyReceipt:(NSString *)message;
 - (void)showCopyFailure;
 - (void)retract;
 - (void)clear;

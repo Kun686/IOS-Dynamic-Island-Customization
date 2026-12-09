@@ -17,5 +17,6 @@ xcrun swiftc -target "$target" -sdk "$sdk" -module-cache-path "$out/modules" -F 
     -L "$sdk/System/iOSSupport/usr/lib" -Xcc -iframework -Xcc "$frameworks" -Isources -Iheaders -Isupports \
     -import-objc-header supports/hudapp-bridging-header.h -parse-as-library \
     sources/IKStore.swift sources/IKComponents.swift sources/IKGlassControls.swift sources/IKViews.swift \
-    devkit/test-bead-settings.swift "$out"/*.o -framework ImageIO -lc++ -o "$out/capture"
+    devkit/test-bead-settings.swift "$out"/*.o -framework ImageIO -lc++ \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker devkit/sim-harness/Info.plist -o "$out/capture"
 "$out/capture" "${1:-$out/settings.png}"
