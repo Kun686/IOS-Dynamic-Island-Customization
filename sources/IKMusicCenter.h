@@ -32,6 +32,7 @@ extern NSString *const IKMusicDidChangeNotification;
 // Nearest first. A local single line can borrow neighbors from a score matched at the playhead.
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before;
 @property (nonatomic, readonly) NSUInteger lyricLineNumber; // One-based in the selected score, zero between cues.
+@property (nonatomic, readonly, copy) NSString *lyricTimelineID; // Line numbers are comparable only within this loaded score.
 - (BOOL)refreshLyricsBridge;
 // 用已缓存的时间轴推进当前句，不读文件；由悬浮窗的 0.25 秒计时器调用。
 - (void)advanceLyricsBridge;

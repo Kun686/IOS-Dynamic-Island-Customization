@@ -12,6 +12,12 @@
 @interface IKController (LyricReplay)
 - (void)refreshLyricText;
 @end
+// The Catalyst CLI has no window server. Enable the shipping visible-row transition path.
+@interface IKReplayIsland : IKIslandView
+@end
+@implementation IKReplayIsland
+- (BOOL)isTextContentVisible { return YES; }
+@end
 // The playback-only fixture supplies no notification feed.
 @implementation IKNotificationSource
 + (instancetype)shared { return nil; }
@@ -256,18 +262,21 @@ static void testNetworkHandoffLayout(IKMusicCenter *center, IKController *contro
     playing = YES;
     void (^publish)(NSString *, double) = ^(NSString *line, double position) {
         metadata = @{@"Title":line ?: @"回放", @"Artist":line ? @"回放 — 歌手" : @"歌手",
-                     @"Duration":@145, @"ElapsedTime":@(position), @"PlaybackRate":@1};
+                     @"Duration":@216, @"ElapsedTime":@(position), @"PlaybackRate":@(playing ? 1 : 0)};
         [center refresh];
     };
     publish(nil, 87.329);
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSUInteger i = 0; i < 29; i++)
-        [rows addObject:@{@"start":@(5*i), @"end":@(5*i + 5), @"text":[NSString stringWithFormat:@"合成歌词%lu", (unsigned long)i]}];
+    for (NSUInteger i = 0; i < 29; i++) {
+        NSMutableDictionary *cue = [@{@"start":@(i == 28 ? 210 : 7*i), @"text":[NSString stringWithFormat:@"合成歌词%lu", (unsigned long)i]} mutableCopy];
+        if (i == 8) cue[@"end"] = @58; // Five seconds before the next cue at 63.
+        [rows addObject:cue];
+    }
     IKNetLyricsResult *net = [IKNetLyricsResult new];
     net.status = @"hit";
-    net.lines = IKNormalizeLyricLines(rows, NO, 145);
+    net.lines = IKNormalizeLyricLines(rows, NO, 216);
     fixtureNetEnabled = YES;
-    [center finishNetLookup:net token:center.netToken identity:@[bundle.lowercaseString, @"回放", @"歌手", @145]];
+    [center finishNetLookup:net token:center.netToken identity:@[bundle.lowercaseString, @"回放", @"歌手", @216]];
     NSArray *loaded = center.bridgeLines;
     check(loaded.count == 29, "load the synthetic 29-line score through the normal network completion");
     island.frame = CGRectMake(35, 9.8, 360, 142.7);
@@ -276,25 +285,63 @@ static void testNetworkHandoffLayout(IKMusicCenter *center, IKController *contro
     UIView *row = [island valueForKey:@"row2"];
     CGFloat startY = 0;
     for (NSUInteger i = 0; i < 12; i++) {
-        publish(i % 2 ? nil : @"合成 歌词17！", 87.329 + 0.03 * i);
+        publish(i % 2 ? nil : @"合成 歌词12！", 87.329 + 0.03 * i);
         [controller refreshLyricText];
         [island layoutIfNeeded];
         NSDictionary *geometry = [island playbackGeometryForLyricRow:2];
         CGFloat y = CGRectGetMidY([row convertRect:row.bounds toView:island.superview]);
         if (!i) startY = y;
-        check(center.bridgeLines == loaded && center.lyricLineNumber == 18 && [island showsLyricText] &&
-              [[row valueForKey:@"text"] isEqual:@"合成 歌词17！"] && fabs(y - startY) < 0.01 &&
+        check(center.bridgeLines == loaded && center.lyricLineNumber == 13 && [island showsLyricText] &&
+              [[row valueForKey:@"text"] isEqual:@"合成 歌词12！"] && fabs(y - startY) < 0.01 &&
               [geometry[@"visibleBefore"] unsignedIntegerValue] && [geometry[@"visibleAfter"] unsignedIntegerValue],
               "alternating QQ publications retain the loaded score, active ink and both neighbors at the reported geometry");
     }
     printf("Network HUD: 29 lines, 12 handoffs, reloads=0, missingRows=0, activeY=%.2f pt\n", startY);
+    // #801: two publications can be seconds apart or arrive out of order after a seek.
+    NSUInteger firstEvent = messages.count, missing = 0, wrong = 0, seeks = 0;
+    NSUInteger previous = center.lyricLineNumber;
+    for (NSArray *event in @[@[@128.902, @"合成歌词17"], @[@129.2, @"播放器临时文案"], @[@129.3, @"播放器 临时文案！"],
+                             @[@129.4, @""], @[@130, @"合成歌词18"], @[@131, @"合成歌词19"], @[@133.1, @"合成歌词19"],
+                             @[@44, @"合成歌词19"], @[@44.1, @"合成歌词5"], @[@44.2, @"合成歌词6"],
+                             @[@128.902, @""], @[@128.902, @"合成歌词18"]]) {
+        double position = [event[0] doubleValue];
+        playing = position != 128.902;
+        publish([event[1] length] ? event[1] : nil, position);
+        [center advanceLyricsBridge];
+        [controller refreshLyricText];
+        [island layoutIfNeeded];
+        NSDictionary *geometry = [island playbackGeometryForLyricRow:2];
+        if (![island showsLyricText] || ![geometry[@"visibleBefore"] boolValue] || ![geometry[@"visibleAfter"] boolValue]) missing++;
+        NSUInteger index = IKCurrentLyricIndex(loaded, position);
+        if (index == NSNotFound || center.lyricLineNumber != index + 1 ||
+            ![IKLyricFold([row valueForKey:@"text"]) isEqual:IKLyricFold(loaded[index][@"text"])]) wrong++;
+        NSInteger step = (NSInteger)center.lyricLineNumber - (NSInteger)previous;
+        if (previous && center.lyricLineNumber && labs(step) > 1) {
+            CABasicAnimation *move = (id)[row.superview.layer animationForKey:@"ik.lyricMove"];
+            check([move.fromValue doubleValue] * step > 0, "the production HUD animates the seek reported by the system clock in the correct direction");
+            seeks++;
+        }
+        previous = center.lyricLineNumber;
+    }
+    NSArray *events = [messages subarrayWithRange:NSMakeRange(firstEvent, messages.count - firstEvent)];
+    NSUInteger reloads = [events filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", @"lyrics timeline app="]].count;
+    printf("Network seek replay: reloads=%lu missingRows=%lu wrongCue=%lu finalLine=%lu directionalSeeks=%lu\n",
+           (unsigned long)reloads, (unsigned long)missing, (unsigned long)wrong, (unsigned long)center.lyricLineNumber, (unsigned long)seeks);
+    check(!reloads && !missing && !wrong && seeks == 3 && center.bridgeLines == loaded && center.lyricLineNumber == 19,
+          "late, early, transient, missing and paused reports keep the scored lyrics at the actual seek position");
+    for (NSString *report in @[@"", @"一条临时文案", @"", @"合成歌词9"]) {
+        publish(report.length ? report : nil, 60);
+        [controller refreshLyricText];
+        check(center.bridgeLines == loaded && !center.lyricLineNumber && !center.reportedLyricCue &&
+              [[row valueForKey:@"text"] isEqual:@"合成歌词9"], "an unconfirmed report cannot flash over the next lyric during a scored rest");
+    }
     fixtureNetEnabled = NO;
     [center clearPlayerScope];
 }
 
 static void testQQSeekLayout(IKMusicCenter *center) {
     UIView *host = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
-    IKIslandView *island = [[IKIslandView alloc] initWithFrame:CGRectMake(35, 76, 360, 184.5)];
+    IKIslandView *island = [[IKReplayIsland alloc] initWithFrame:CGRectMake(35, 76, 360, 184.5)];
     [host addSubview:island];
     island.state = IKStateLyric;
     island.lyricLines = 2;
@@ -1350,7 +1397,9 @@ static void testNativeSync(void) {
                          "11-29 12:00:14 lyrics timeline app=com.tencent.QQMusic source=qqLocal lines=59 karaoke=1 reload=recording,imports,qqRevision\n"
                          "11-29 12:00:15 lyrics timeline app=com.tencent.QQMusic source=qqLocal lines=59 karaoke=1 reload=qqOn,privateSongTitle\n"
                          "11-29 12:00:16 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=qqOff qqDrop=identity\n"
-                         "11-29 12:00:17 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=qqOff qqDrop=privateText\n"];
+                         "11-29 12:00:17 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=qqOff qqDrop=privateText\n"
+                         "11-29 12:00:18 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=network netDrop=localConflict\n"
+                         "11-29 12:00:19 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=network netDrop=privateText\n"];
     for (int i = 0; i < 60; i++)
         [noisy appendString:@"11-29 12:00:14 glass material=transition\n11-29 12:00:15 glass material=meshConfigured\n"];
     [noisy writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -1367,6 +1416,7 @@ static void testNativeSync(void) {
     check([report containsString:@"key=KSQrcLyricParser.setLyricContent lines=81 karaoke=1"], "the karaoke flag is exported");
     check([report containsString:@"source=none lines=0 karaoke=0 reload=qqOff"] &&
           [report containsString:@"reload=recording,imports,qqRevision"] && [report containsString:@"qqDrop=identity"] &&
+          [report containsString:@"reload=network netDrop=localConflict"] &&
           ![report containsString:@"privateSongTitle"] && ![report containsString:@"privateText"],
           "reload diagnostics export only named causes, including withdrawal and simultaneous changes");
     [noisy appendString:@"11-29 12:01:00 glass material=rimResample reason=mapKeysMissing parameters=readback visual=unverified\n"

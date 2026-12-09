@@ -188,11 +188,18 @@ int main(int argc, const char **argv) { @autoreleasepool {
     netEnabled = YES;
     [m refreshLyricsBridge];
     check([m.reportedLyricCue isEqual:cue], "re-enabling matching reuses the in-session cue");
-    play(@{@"Title":@"晴天", @"Artist":@"现场版的当前句", @"Duration":@269.4, @"ElapsedTime":@33, @"QueueIndex":@1});
-    pump(0.5);
-    check(requests.count == 2 && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"现场版的当前句"] &&
-          ![m.reportedLyricCue[@"networkTimed"] boolValue] && [m.reportedLyricCue[@"text"] isEqual:@"现场版的当前句"] &&
-          [settingsTarget()[@"mode"] isEqual:@"本机联动 · 系统播放信息当前句"], "a device line supersedes even an already matched timeline");
+    double nextStart = [inMemory[@"lines"][IKCurrentLyricIndex(inMemory[@"lines"], 30.4) + 1][@"start"] doubleValue];
+    play(@{@"Title":@"晴天", @"Artist":@"现场版的当前句", @"Duration":@269.4, @"ElapsedTime":@(nextStart - 0.3), @"QueueIndex":@1});
+    [m advanceLyricsBridge];
+    check(m.lyricsBridgeActive && [m.bridgeSource isEqual:@"net"], "one stray report cannot evict an admitted timeline on a poll");
+    play(@{@"Title":@"晴天", @"Artist":@"同位置的其他文字", @"Duration":@269.4, @"ElapsedTime":@(nextStart - 0.2), @"QueueIndex":@1});
+    check(m.lyricsBridgeActive, "different strings at one cue position do not count as independent conflicts");
+    play(@{@"Title":@"晴天", @"Artist":@"现场版的第二句", @"Duration":@269.4, @"ElapsedTime":@(nextStart + 0.1), @"QueueIndex":@1});
+    check(requests.count == 2 && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"现场版的第二句"] &&
+          ![m.reportedLyricCue[@"networkTimed"] boolValue] && [m.reportedLyricCue[@"text"] isEqual:@"现场版的第二句"] &&
+          [settingsTarget()[@"mode"] isEqual:@"本机联动 · 系统播放信息当前句"], "two distinct conflicts select the local version");
+    check(logged(@"lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=network netDrop=localConflict"),
+          "a real network withdrawal records its specific fixed reason");
     NSString *session = m.recording[@"playSession"];
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"ElapsedTime":@0.5, @"QueueIndex":@2});
     check(![session isEqual:m.recording[@"playSession"]] && !m.lyricsBridgeActive && !m.netTimeline, "new session drops the old timeline");
@@ -416,9 +423,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(m.lyricLineNumber == current + 1 && [m.bridgeLyric isEqual:score[current][@"text"]] &&
           [messages filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", @"lyrics timeline"]].count == reloads,
           "a backward seek selects the right scored row even before the old publication changes");
-    play(@{@"Title":@"晴天", @"Artist":@"别的版本", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
-    check(![m contextBeforeLyric:NO].count, "mismatching local text cannot borrow future lines");
-    play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31.2});
+    reportAt(@"别的版本", boundary - 0.2);
+    check([m.bridgeSource isEqual:@"net"] && ![m.bridgeLyric isEqual:@"别的版本"],
+          "an isolated conflicting report never replaces the text at the playhead");
+    reportAt(@"另一个版本的下一句", boundary + 0.1);
+    check(![m contextBeforeLyric:NO].count, "a conflicting local version cannot borrow future lines");
+    reportAt(@"周杰伦", boundary + 0.2);
     check(!m.lyricsBridgeActive, "conflicting local lyrics disqualify the network score during a subsequent gap");
     play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@30.5});
     netEnabled = NO;

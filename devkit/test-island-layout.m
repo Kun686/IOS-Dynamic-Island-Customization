@@ -1150,6 +1150,53 @@ static void verifyExpandedLyricClipping(void) {
     }
 }
 
+static void verifySeekScroll(UIView *clip, UIView *content, UIView *outgoing, NSInteger direction) {
+    CABasicAnimation *incoming = (id)[content.layer animationForKey:@"ik.lyricMove"];
+    CABasicAnimation *leaving = (id)[outgoing.layer animationForKey:@"ik.lyricMove"];
+    CGFloat travel = [incoming.fromValue doubleValue];
+    check(incoming && leaving && near(direction * travel, clip.bounds.size.height, 0.1) &&
+          near([leaving.toValue doubleValue], -travel, 0.1) && near(incoming.duration, leaving.duration, 0.001) &&
+          incoming.duration > 0.12 && incoming.duration <= 0.25, "a seek scrolls one clipped page in the playback direction");
+    check(![content.layer animationForKey:@"ik.lyricFade"] && ![outgoing.layer animationForKey:@"ik.lyricFade"] &&
+          outgoing.alpha == 1 && clip.subviews.count == 2, "a seek keeps both pages legible with a single departing snapshot");
+}
+
+static void verifySeekFrames(IKIslandView *island, UIView *clip, UIView *content, void (^show)(NSUInteger)) {
+    CGFloat w = island.bounds.size.width, h = ceil(island.bounds.size.height) + 26;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(3*w, 2*h)];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    UIImage *sheet = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor colorWithWhite:0.14 alpha:1] setFill];
+        UIRectFill(CGRectMake(0, 0, 3*w, 2*h));
+        for (NSUInteger pass = 0; pass < 2; pass++) {
+            show(pass ? 1 : 6);
+            verifySeekScroll(clip, content, [island valueForKey:@"outgoingLyrics"], pass ? -1 : 1);
+            double minInk = INFINITY, firstInk = 0, lastInk = 0;
+            for (NSUInteger i = 0; i <= 8; i++) {
+                sampleLyricAnimations(clip.layer, i / 8.0);
+                lastInk = lyricInkInRect(clip.layer, clip.bounds);
+                minInk = MIN(minInk, lastInk);
+                if (!i) firstInk = lastInk;
+                if (i % 4) continue;
+                CGPoint origin = CGPointMake((i/4)*w, pass*h);
+                NSString *label = [NSString stringWithFormat:@"%@ · 位移 %lu%%", pass ? @"回拖" : @"快进", (unsigned long)(i*100/8)];
+                [label drawAtPoint:CGPointMake(origin.x + 12, origin.y + 4) withAttributes:
+                    @{NSFontAttributeName:[UIFont systemFontOfSize:12], NSForegroundColorAttributeName:UIColor.whiteColor}];
+                CGContextSaveGState(ctx.CGContext);
+                CGContextTranslateCTM(ctx.CGContext, origin.x, origin.y + 24);
+                [island.layer renderInContext:ctx.CGContext];
+                CGContextRestoreGState(ctx.CGContext);
+            }
+            check(firstInk > 100 && lastInk > 100 && minInk > 0.15 * MIN(firstInk, lastInk),
+                  "ink remains visible across all nine samples of the clipped seek");
+        }
+    }];
+    [CATransaction commit];
+    NSString *path = NSProcessInfo.processInfo.environment[@"IK_SEEK_FRAMES"];
+    if (path.length) check([UIImagePNGRepresentation(sheet) writeToFile:path atomically:YES], "write both seek directions from real lyric layers");
+}
+
 static void verifyLyricChanges(void) {
     CGRect frame = CGRectMake(0, 0, 335, 220);
     IKMotionFixture *v = [[IKMotionFixture alloc] initWithFrame:frame];
@@ -1207,9 +1254,8 @@ static void verifyLyricChanges(void) {
     show(3);
     check([v valueForKey:@"outgoingLyrics"] == out, "a repeated playback tick leaves the transition running");
     show(2);
-    check(!out.superview && clip.subviews.count == 2 &&
-          ![content.layer animationForKey:@"ik.lyricMove"] && [content.layer animationForKey:@"ik.lyricFade"],
-          "reversing an unfinished slide crossfades in place without a second row jump");
+    check(!out.superview, "a reversal retires the interrupted snapshot");
+    verifySeekScroll(clip, content, [v valueForKey:@"outgoingLyrics"], -1);
     v.lyricEffect = 0;
     show(3);
     v.lyricEffect = 1;
@@ -1223,11 +1269,12 @@ static void verifyLyricChanges(void) {
     [v layoutIfNeeded];
     check(![v valueForKey:@"outgoingLyrics"] && clip.hidden && row.superview == title.superview,
           "shrinking to two rows cancels the outgoing block without disturbing the current lyric");
-    v.frame = frame;
+    v.frame = CGRectMake(0, 0, 360, 142.7);
+    v.cutoutBand = 48 - 9.8;
     [v layoutIfNeeded];
-    show(6);
-    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
-          "a discontinuous seek fades without scrolling through unrelated lyrics");
+    verifySeekFrames(v, clip, content, show);
+    check([[row valueForKey:@"text"] isEqual:lyrics[1]] && ![title.layer animationForKey:@"ik.lyricMove"],
+          "a fast reverse seek immediately selects the destination and leaves the heading fixed");
     v.reduced = YES;
     show(5);
     check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
@@ -1255,8 +1302,10 @@ static void verifyLyricChanges(void) {
     v.lyricEffect = 1;
     [v setLyricContextBefore:@[@"副歌", @"前奏", @"起拍"] after:@[@"尾声", @"余音"] lineNumber:25 playSession:@"chorus"];
     [v setLyric:@"副歌" title:@"海岸线" lineDuration:4 elapsed:1 playing:NO];
-    check([content.layer animationForKey:@"ik.lyricFade"] && ![content.layer animationForKey:@"ik.lyricMove"],
-          "seeking to the same chorus twenty cues away does not invent a one-row slide");
+    verifySeekScroll(clip, content, [v valueForKey:@"outgoingLyrics"], 1);
+    [v setLyricContextBefore:@[] after:@[@"次句"] lineNumber:1 playSession:@"different recording"];
+    [v setLyric:@"新歌开头" title:@"另一首歌" lineDuration:4 elapsed:0 playing:NO];
+    check(![content.layer animationForKey:@"ik.lyricMove"], "line numbers from different recordings never supply a seek direction");
     elapsed = 2;
     NSString *prefix = @"Wi", *fontLine = @"Wi山海之间";
     NSArray *words = @[@{@"location":@0, @"length":@(prefix.length), @"start":@0, @"end":@0.6},

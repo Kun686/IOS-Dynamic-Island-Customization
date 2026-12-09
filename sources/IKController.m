@@ -429,7 +429,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     BOOL preview = !timed && !cue && m.nextLyricLineNumber && following.count && ![m.recording[@"live"] boolValue];
     if (preview) {
         [self.island setLyricContextBefore:previous after:[following subarrayWithRange:NSMakeRange(1, following.count - 1)]
-                                lineNumber:m.nextLyricLineNumber playSession:m.recording[@"playSession"]];
+                                lineNumber:m.nextLyricLineNumber playSession:m.lyricTimelineID];
         [self.island setUpcomingLyric:following.firstObject title:m.bridgeTitle ?: song artist:artist];
         return;
     }
@@ -437,7 +437,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
     }
-    [self.island setLyricContextBefore:previous after:following lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
+    [self.island setLyricContextBefore:previous after:following lineNumber:m.lyricLineNumber playSession:m.lyricTimelineID];
     double rate = m.playbackSpeed;
     double speed = rate > 0 ? rate : 1;
     double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];
