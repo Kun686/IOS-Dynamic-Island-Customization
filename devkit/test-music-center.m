@@ -21,7 +21,7 @@
 
 static NSString *store, *bundle;
 static NSDictionary *metadata;
-static BOOL playing, delayBundle;
+static BOOL playing, delayBundle, fixtureNetEnabled;
 static void (^bundleReply)(NSString *);
 static NSMutableArray<NSString *> *messages;
 
@@ -38,7 +38,7 @@ static NSMutableArray<NSString *> *messages;
     if (!prefs) { prefs = [IKPrefs new]; prefs.showPastLyrics = YES; }
     return prefs;
 }
-- (BOOL)netLyrics { return NO; }
+- (BOOL)netLyrics { return fixtureNetEnabled; }
 + (void)log:(NSString *)message { [messages addObject:message]; }
 @end
 
@@ -250,6 +250,48 @@ static void testQQSystemCorrections(IKMusicCenter *center, void (^render)(void))
 }
 
 #if TARGET_OS_MACCATALYST
+static void testNetworkHandoffLayout(IKMusicCenter *center, IKController *controller, IKIslandView *island) {
+    [center clearPlayerScope];
+    bundle = @"com.tencent.QQMusic";
+    playing = YES;
+    void (^publish)(NSString *, double) = ^(NSString *line, double position) {
+        metadata = @{@"Title":line ?: @"回放", @"Artist":line ? @"回放 — 歌手" : @"歌手",
+                     @"Duration":@145, @"ElapsedTime":@(position), @"PlaybackRate":@1};
+        [center refresh];
+    };
+    publish(nil, 87.329);
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 29; i++)
+        [rows addObject:@{@"start":@(5*i), @"end":@(5*i + 5), @"text":[NSString stringWithFormat:@"合成歌词%lu", (unsigned long)i]}];
+    IKNetLyricsResult *net = [IKNetLyricsResult new];
+    net.status = @"hit";
+    net.lines = IKNormalizeLyricLines(rows, NO, 145);
+    fixtureNetEnabled = YES;
+    [center finishNetLookup:net token:center.netToken identity:@[bundle.lowercaseString, @"回放", @"歌手", @145]];
+    NSArray *loaded = center.bridgeLines;
+    check(loaded.count == 29, "load the synthetic 29-line score through the normal network completion");
+    island.frame = CGRectMake(35, 9.8, 360, 142.7);
+    island.coversCutout = YES;
+    island.cutoutBand = 48 - 9.8;
+    UIView *row = [island valueForKey:@"row2"];
+    CGFloat startY = 0;
+    for (NSUInteger i = 0; i < 12; i++) {
+        publish(i % 2 ? nil : @"合成 歌词17！", 87.329 + 0.03 * i);
+        [controller refreshLyricText];
+        [island layoutIfNeeded];
+        NSDictionary *geometry = [island playbackGeometryForLyricRow:2];
+        CGFloat y = CGRectGetMidY([row convertRect:row.bounds toView:island.superview]);
+        if (!i) startY = y;
+        check(center.bridgeLines == loaded && center.lyricLineNumber == 18 && [island showsLyricText] &&
+              [[row valueForKey:@"text"] isEqual:@"合成 歌词17！"] && fabs(y - startY) < 0.01 &&
+              [geometry[@"visibleBefore"] unsignedIntegerValue] && [geometry[@"visibleAfter"] unsignedIntegerValue],
+              "alternating QQ publications retain the loaded score, active ink and both neighbors at the reported geometry");
+    }
+    printf("Network HUD: 29 lines, 12 handoffs, reloads=0, missingRows=0, activeY=%.2f pt\n", startY);
+    fixtureNetEnabled = NO;
+    [center clearPlayerScope];
+}
+
 static void testQQSeekLayout(IKMusicCenter *center) {
     UIView *host = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
     IKIslandView *island = [[IKIslandView alloc] initWithFrame:CGRectMake(35, 76, 360, 184.5)];
@@ -352,6 +394,7 @@ static void testQQSeekLayout(IKMusicCenter *center) {
     check([[active valueForKey:@"text"] isEqual:@"歌手"] && [[heading valueForKey:@"text"] isEqual:@"间奏测试"],
           "after the last cue track identity returns");
     puts("Forward lyrics HUD: intro, 11-second gap, pause, exact word onset, rewind and outro passed");
+    testNetworkHandoffLayout(center, controller, island);
 }
 #endif
 
@@ -627,7 +670,10 @@ static void testQQLink(IKMusicCenter *center) {
     check([center.bridgeSource isEqual:@"qqLocal"] && !center.bridgeLyricWords && center.lyricReading.source == IKPlaybackClockSystem,
           "the sentence score survives before the independent word file has arrived");
     [center receiveQQSnapshot:@{@"available":@NO, @"state":@"invalid_response", @"transport_error":@{}}];
-    check(![center.bridgeSource isEqual:@"qqLocal"], "a failed protocol check withdraws the score");
+    check([center.bridgeSource isEqual:@"qqLocal"] && center.lyricReading.source == IKPlaybackClockSystem,
+          "one malformed reply has no new observation and preserves the confirmed score");
+    [center receiveQQSnapshot:@{@"available":@NO, @"state":@"authorization_error", @"transport_error":@{}}];
+    check(![center.bridgeSource isEqual:@"qqLocal"], "an explicit authorization failure withdraws the confirmed score");
     [center clearPlayerScope];
     stoppedReply(QQCharacterFixture(), nil);
     check(!center.qqPendingTimeline && !center.qqTimeline, "stop invalidates in-flight character completion");

@@ -37,7 +37,7 @@ static BOOL presentedAsSender, requestedPortraitWait, fixtureIslandRoute;
 }
 @end
 
-static NSString *presentedBulletinID, *removedSection, *removedBulletinID;
+static NSString *presentedBulletinID, *presentedSubject, *removedSection, *removedBulletinID;
 static BOOL removedSingleFeed;
 
 @implementation IKController
@@ -52,9 +52,10 @@ static BOOL removedSingleFeed;
     return token != 0 && (token == activeNotificationToken || [flyingTokens containsObject:@(token)]);
 }
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
-                                  title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
+                                  title:(NSString *)title subtitle:(NSString *)subtitle message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)isSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
     presentedBulletinID = [bulletinID copy];
+    presentedSubject = [subtitle copy];
     presentedImage = avatar;
     presentedAsSender = isSender;
     requestedPortraitWait = awaitingPortrait;
@@ -85,7 +86,7 @@ static BOOL removedSingleFeed;
 @end
 
 @interface FixtureBulletin : NSObject
-@property(nonatomic, copy) NSString *sectionID, *bulletinID, *title, *message;
+@property(nonatomic, copy) NSString *sectionID, *bulletinID, *title, *subtitle, *message;
 @property(nonatomic, copy) NSDictionary *userInfo;
 @property(nonatomic, copy) NSDictionary *context;
 @property(nonatomic, copy) NSDictionary *communicationContext;
@@ -928,6 +929,17 @@ int main(int argc, char **argv) { @autoreleasepool {
     [linked observer:nil removeBulletin:revoked];
     waitFor(^BOOL{ return !removedSingleFeed && [removedSection isEqual:wx] && [removedBulletinID isEqual:presentedBulletinID]; },
             "pass global withdrawal to the HUD");
+    FixtureBulletin *mail = bulletin(nil, nil);
+    mail.sectionID = @"com.apple.mobilemail";
+    mail.title = @"Fixture sender";
+    mail.subtitle = @"Verification code: 08C700";
+    mail.message = @"Please confirm in the app.";
+    shown = presentations;
+    [linked handleBulletin:mail feed:1 fresh:YES];
+    waitFor(^BOOL{ return presentations > shown; }, "deliver a mail preview with a sender and a distinct subject");
+    check([presentedSubject isEqual:mail.subtitle], "the normal notification entry point passes the mail subject through");
+    NSString *mailLog = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
+    check(mailLog && ![mailLog containsString:@"08C700"], "notification diagnostics exclude the verification code");
     printf("Notification payload images: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

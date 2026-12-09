@@ -60,6 +60,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 @property (nonatomic) NSInteger lyricFontStyle; // 0 system, 1 light, 2 heavy, 3 outline
 
 // 通知：第一行标题，第二行正文。过长时截断
+@property (nonatomic, copy) NSString *verificationCode;
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message;
 // 播放器没有上报歌词时：第一行歌名，第二行歌手。不填色，过长时来回滚动
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle playing:(BOOL)playing;

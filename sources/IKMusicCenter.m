@@ -275,7 +275,8 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 @property(nonatomic) NSUInteger netToken;
 @property(nonatomic, strong) NSProgress *netLookup;
 @property(nonatomic, copy) NSDictionary *netTimeline;
-@property(nonatomic) BOOL netLineMatched;
+@property(nonatomic) NSUInteger matchedNetworkLine;
+@property(nonatomic, copy) NSString *matchedNetworkText;
 @property(nonatomic, strong) NSTimer *netTimer;
 // A local publication controls lookup consent and has priority over network text.
 @property(nonatomic, copy) NSString *localLineSession;
@@ -517,7 +518,11 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     NSString *oldReported = self.qqPublishedLine;
     if (!transportFailure) self.qqLastResponseAt = NSProcessInfo.processInfo.systemUptime;
     self.qqPollState = snapshot[@"state"] ?: @"connecting";
-    if (!transportFailure || ![self.qqPollState isEqual:@"connection_error"]) {
+    id detail = snapshot[@"transport_error"];
+    id http = [detail isKindOfClass:NSDictionary.class] ? detail[@"http_status"] : nil;
+    BOOL missedObservation = transportFailure && ![http isEqual:@401] && ![http isEqual:@403] &&
+        ([self.qqPollState isEqual:@"connection_error"] || [self.qqPollState isEqual:@"invalid_response"]);
+    if (!missedObservation) {
         NSArray *key = IKQQMusicDocumentKey(snapshot);
         NSDictionary *score = key.firstObject;
         BOOL sameDocument = key && [key isEqual:self.qqDocumentKey];
@@ -846,11 +851,18 @@ static NSURL *IKActiveRecordingDirectory(void) {
     return self.netTimeline[@"lines"];
 }
 
-static NSUInteger IKMatchingLineAtPosition(NSArray *lines, double position, NSString *text) {
-    NSUInteger i = IKCurrentLyricIndex(lines, position);
-    if (i == NSNotFound || !text.length) return NSNotFound;
+static NSUInteger IKMatchingLine(NSArray *lines, double position, double tolerance, NSString *text) {
+    if (!text.length || !lines.count) return NSNotFound;
     NSString *folded = IKLyricFold(text);
-    return folded.length && [folded isEqual:IKLyricFold(lines[i][@"text"])] ? i : NSNotFound;
+    if (!folded.length) return NSNotFound;
+    NSUInteger next = IKNextLyricIndex(lines, position - tolerance);
+    for (NSUInteger i = next ? next - 1 : 0; i < lines.count; i++) {
+        NSDictionary *line = lines[i];
+        if ([line[@"start"] doubleValue] > position + tolerance) break;
+        if ([line[@"displayEnd"] ?: line[@"end"] doubleValue] > position - tolerance &&
+            [folded isEqual:IKLyricFold(line[@"text"])]) return i;
+    }
+    return NSNotFound;
 }
 
 // A single-line publication supplies text but no end time. Anchor each new
@@ -882,9 +894,10 @@ static NSUInteger IKMatchingLineAtPosition(NSArray *lines, double position, NSSt
     NSDictionary *previous = self.reportedLyricCue;
     // A previously fetched score may supply this local line's bounds. Keep its text,
     // require the same recording and match at the playhead, including the user's offset.
-    NSArray *lines = self.lyricsBridgeActive ? nil : [self networkLinesForCurrentRecording];
+    NSArray *lines = [self.bridgeSource isEqual:@"net"] ? self.bridgeLines :
+        (self.lyricsBridgeActive ? nil : [self networkLinesForCurrentRecording]);
     if (lines.count) {
-        NSUInteger i = IKMatchingLineAtPosition(lines, self.lyricSelectionPosition, text);
+        NSUInteger i = IKMatchingLine(lines, self.lyricSelectionPosition, 0, text);
         if (i != NSNotFound) {
             double begin = [lines[i][@"start"] doubleValue];
             duration = [lines[i][@"end"] doubleValue] - begin;
@@ -896,7 +909,6 @@ static NSUInteger IKMatchingLineAtPosition(NSArray *lines, double position, NSSt
             return;
         }
     }
-    if (!self.lyricsBridgeActive) self.netLineMatched = networkTimed;
     if (sameLine && networkTimed == [previous[@"networkTimed"] boolValue] &&
         start == [previous[@"start"] doubleValue] && duration == [previous[@"duration"] doubleValue]) return;
     self.reportedLyricCue = @{@"text":text, @"start":@(start), @"duration":@(duration), @"networkTimed":@(networkTimed)};
@@ -924,13 +936,35 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     return [reasons componentsJoinedByString:@","];
 }
 
-- (NSDictionary *)networkFallbackForReport:(NSString *)reported {
-    if (!self.netTimeline || ![self.netSession isEqual:self.tracker.recording[@"playSession"]] || !IKNetLyricsEnabled()) return nil;
+- (void)setNetTimeline:(NSDictionary *)timeline {
+    _netTimeline = [timeline copy];
+    self.matchedNetworkLine = 0;
+    self.matchedNetworkText = nil;
+}
+
+- (NSDictionary *)networkScoreForReport:(NSString *)reported reading:(IKPlaybackReading)reading {
+    if (!self.netTimeline || ![self.netSession isEqual:self.tracker.recording[@"playSession"]] ||
+        !IKNetLyricsEnabled() || !IKSameRecording(self.netTimeline, self.recording)) return nil;
     if (!self.localLineSession) return self.netTimeline;
-    // A local line owns its text. Once it has corroborated this score at the
-    // playhead, the score can cover a gap in local publications.
-    BOOL missing = !reported.length || [reported isEqual:self.lineBeforeSeek];
-    return self.netLineMatched && self.systemHasPosition && missing ? self.netTimeline : nil;
+    if (reading.source == IKPlaybackClockEstimated) return nil;
+    if (!reported.length || [reported isEqual:self.lineBeforeSeek])
+        return self.matchedNetworkLine ? self.netTimeline : nil;
+
+    NSArray *lines = self.netTimeline[@"lines"];
+    double position = reading.position + [self lyricShift];
+    NSUInteger i = IKMatchingLine(lines, position, 0, reported);
+    if (i != NSNotFound) {
+        self.matchedNetworkLine = i + 1;
+        self.matchedNetworkText = reported;
+        return self.netTimeline;
+    }
+    // An unchanged publication can be stale. A newly reported adjacent cue can
+    // also arrive just across its boundary, even when the cue is very short.
+    if (self.matchedNetworkLine && ([reported isEqual:self.matchedNetworkText] ||
+        IKMatchingLine(lines, position, 0.75, reported) != NSNotFound)) return self.netTimeline;
+    self.matchedNetworkLine = 0;
+    self.matchedNetworkText = nil;
+    return nil;
 }
 
 - (BOOL)refreshLyricsBridge {
@@ -954,7 +988,7 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
         }
     }
     NSDictionary *qq = [self usableQQTimeline];
-    NSDictionary *net = qq ? nil : [self networkFallbackForReport:reported];
+    NSDictionary *net = !qq && self.netTimeline ? [self networkScoreForReport:reported reading:[self playbackReading]] : nil;
     NSString *legacy = [IKDataDir stringByAppendingPathComponent:@"lyrics.plist"];
     NSMutableArray *files = [NSMutableArray array];
     for (NSURL *url in imports) [files addObject:url.path];
@@ -1088,7 +1122,6 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
         [self.netLookup cancel];
         self.netLookup = nil;
         self.netTimeline = nil;
-        self.netLineMatched = NO;
     }
     NSString *bid = self.mediaApplicationID;
     NSDictionary *track = self.recording;
@@ -1157,7 +1190,6 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
             [IKPrefs log:IKNetLogLine(bid, a[@"provider"], a[@"status"], [a[@"lines"] unsignedIntegerValue], a[@"dt"], a[@"reason"])];
     }
     if (![result.status isEqual:@"hit"]) return;   // 继续显示车载单句
-    self.netLineMatched = NO;
     self.netTimeline = IKNetTimelinePacket(bid, track, result);
     if ([self refreshLyricsBridge] || self.reportedLyricCue || self.singleCue)
         [NSNotificationCenter.defaultCenter postNotificationName:IKMusicDidChangeNotification object:self];
@@ -1196,7 +1228,7 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     NSUInteger anchor = self.lyricLineNumber, next = self.nextLyricLineNumber;
     if (!next && (!score.count || self.singleCue)) {
         NSArray *network = [self networkLinesForCurrentRecording];
-        NSUInteger i = IKMatchingLineAtPosition(network, self.lyricSelectionPosition, self.bridgeLyric ?: self.reportedLyricCue[@"text"]);
+        NSUInteger i = IKMatchingLine(network, self.lyricSelectionPosition, 0, self.bridgeLyric ?: self.reportedLyricCue[@"text"]);
         if (i != NSNotFound) {
             score = network;
             anchor = i + 1;
@@ -1223,15 +1255,19 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
 }
 
 - (void)advanceLyricsBridge {
-    // A dated publication can expire between callbacks. Re-select once when
-    // that opens a gap for an already matched network score.
-    BOOL localExpired = !self.bridgeSource && self.netLineMatched && self.loadedKey[@"network"] == NSNull.null &&
-        [self networkFallbackForReport:self.reportedLyric] != nil;
-    if ((localExpired || [self.bridgeSource isEqual:@"qqLocal"]) && ![self usableQQTimeline]) {
+    // Recheck at the playhead as well as on callbacks. An early publication
+    // can become the current cue without another metadata event.
+    BOOL reconsider = NO;
+    IKPlaybackReading reading = [self playbackReading];
+    NSDictionary *qq = [self usableQQTimeline];
+    if (self.netTimeline && self.loadedKey && !qq) {
+        BOOL useNetwork = [self networkScoreForReport:self.reportedLyric reading:reading] != nil;
+        reconsider = useNetwork != (self.loadedKey[@"network"] != NSNull.null);
+    }
+    if (reconsider || ([self.bridgeSource isEqual:@"qqLocal"] && !qq)) {
         [self refreshLyricsBridge];
         return;
     }
-    IKPlaybackReading reading = [self playbackReading];
     double pos = reading.position + [self lyricShift];
     NSUInteger index = IKCurrentLyricIndex(self.bridgeLines, pos);
     NSUInteger next = IKNextLyricIndex(self.bridgeLines, pos);
@@ -1248,7 +1284,8 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     self.lyricLineNumber = line ? index + 1 : 0;
     [self logLyricGapAtUptime:self.lyricSelectionUptime];
     if (self.singleCue) self.lyricsBridgeActive = line != nil;
-    self.bridgeLyric = line[@"text"];
+    self.bridgeLyric = line && [self.bridgeSource isEqual:@"net"] && self.lyricLineNumber == self.matchedNetworkLine
+        ? self.matchedNetworkText : line[@"text"];
     double start = [line[@"start"] doubleValue];
     self.bridgeLyricDuration = line ? [line[@"end"] doubleValue]-start : 0;
     self.bridgeLyricElapsed = MIN(self.bridgeLyricDuration, MAX(0,pos-start));
@@ -1503,7 +1540,6 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     self.bridgeSource = nil;
     self.importFailure = nil;
     self.netTimeline = nil;
-    self.netLineMatched = NO;
     self.lyricGapSession = nil;
     self.lyricGapSince = 0;
     self.lyricGapLogged = NO;

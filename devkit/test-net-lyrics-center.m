@@ -177,7 +177,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"ElapsedTime":@30.4, @"QueueIndex":@1});
     NSDictionary *line = inMemory[@"lines"][IKCurrentLyricIndex(inMemory[@"lines"], 30.4)];
     NSDictionary *cue = m.reportedLyricCue;
-    check(!m.lyricsBridgeActive && [cue[@"text"] isEqual:line[@"text"]] && [cue[@"networkTimed"] boolValue] &&
+    check(m.lyricsBridgeActive && [m.bridgeLyric isEqual:line[@"text"]] && [cue[@"networkTimed"] boolValue] &&
           [cue[@"start"] isEqual:line[@"start"]] && fabs([cue[@"duration"] doubleValue] -
           ([line[@"end"] doubleValue] - [line[@"start"] doubleValue])) < 0.001 && requests.count == 2,
           "matching device text borrows the actual current sentence bounds without a request");
@@ -369,13 +369,23 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pump(0.7);
     NSArray *score = m.netTimeline[@"lines"];
     NSUInteger current = IKCurrentLyricIndex(score, 30.4);
-    check(requests.count == mark + 2 && current != NSNotFound && [m.currentLyricSource isEqual:@"systemLine"] &&
+    NSArray *following = [m contextBeforeLyric:NO];
+    NSUInteger reloads = [messages filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", @"lyrics timeline"]].count;
+    for (NSUInteger i = 0; i < 12; i++) {
+        play(@{@"Title":@"晴天", @"Artist":i % 2 ? @"故事的 小黄花！" : @"周杰伦", @"Duration":@269.4,
+               @"QueueIndex":@18, @"ElapsedTime":@(30.42 + 0.02 * i)});
+        check([m.bridgeLyric isEqual:@"故事的 小黄花！"] && m.lyricLineNumber == current + 1 &&
+              [[m contextBeforeLyric:NO] isEqual:following], "a matched line, its spelling and neighbors survive every metadata handoff");
+    }
+    check([messages filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", @"lyrics timeline"]].count == reloads,
+          "alternating a local line and a missing report never reloads the score");
+    check(requests.count == mark + 2 && current != NSNotFound && [m.bridgeSource isEqual:@"net"] &&
           [m.reportedLyricCue[@"text"] isEqual:@"故事的 小黄花！"] && [m.reportedLyricCue[@"networkTimed"] boolValue],
           "opt-in fetches a score while preserving local text and matching punctuation at the playhead");
     check([[m contextBeforeLyric:NO] isEqual:[[score subarrayWithRange:NSMakeRange(current + 1, 8)] valueForKey:@"text"]],
           "the matched score supplies the eight closest real future rows in order");
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
-    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:score[current][@"text"]] &&
+    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:@"故事的 小黄花！"] &&
           requests.count == mark + 2, "when local text disappears a corroborated in-session score continues without another request");
     NSMutableDictionary *published = [@{@"schema":@"qqmusic_live_v1", @"available":@NO, @"state":@"waiting_for_document",
         @"capture_session":@"fixture", @"server_uptime_seconds":@(NSProcessInfo.processInfo.systemUptime),
@@ -384,13 +394,28 @@ int main(int argc, const char **argv) { @autoreleasepool {
             @"playing":@YES, @"clock_source":@"published_metadata_estimate"},
         @"observed_lyric":@{@"text":score[current][@"text"], @"source":@"now_playing", @"reported_position_ms":@31000}} mutableCopy];
     [m receiveQQSnapshot:QLSReadSnapshot(json(published), nil)];
-    check([m.currentLyricSource isEqual:@"qqLine"] && [m.reportedLyricCue[@"networkTimed"] boolValue],
-          "a new QQ current line takes priority again");
+    check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:m.qqPublishedLine] &&
+          [m.reportedLyricCue[@"networkTimed"] boolValue], "the QQ spelling uses the same scored row");
     published[@"server_uptime_seconds"] = @(NSProcessInfo.processInfo.systemUptime - 5);
     m.qqSnapshot = published;
     [m advanceLyricsBridge];
     check([m.bridgeSource isEqual:@"net"] && [m.bridgeLyric isEqual:score[current][@"text"]],
           "the normal HUD tick resumes the verified score when a publication expires without a callback");
+    double boundary = [score[current + 1][@"start"] doubleValue];
+    void (^reportAt)(NSString *, double) = ^(NSString *text, double position) {
+        play(@{@"Title":@"晴天", @"Artist":text, @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@(position)});
+    };
+    reportAt(score[current + 1][@"text"], boundary - 0.25);
+    check(m.lyricLineNumber == current + 1 && [[m contextBeforeLyric:NO].firstObject isEqual:score[current + 1][@"text"]],
+          "an early report leaves the preceding cue and its lookahead on screen until the boundary");
+    reportAt(score[current][@"text"], boundary + 0.25);
+    check(m.lyricLineNumber == current + 2 && [m.bridgeLyric isEqual:score[current + 1][@"text"]],
+          "a late report leaves the newly playing line and neighbors on the timeline");
+    reportAt(score[current + 1][@"text"], boundary + 0.5);
+    reportAt(score[current + 1][@"text"], 29.5);
+    check(m.lyricLineNumber == current + 1 && [m.bridgeLyric isEqual:score[current][@"text"]] &&
+          [messages filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@", @"lyrics timeline"]].count == reloads,
+          "a backward seek selects the right scored row even before the old publication changes");
     play(@{@"Title":@"晴天", @"Artist":@"别的版本", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
     check(![m contextBeforeLyric:NO].count, "mismatching local text cannot borrow future lines");
     play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31.2});

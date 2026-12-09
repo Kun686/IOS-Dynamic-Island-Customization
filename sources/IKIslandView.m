@@ -867,6 +867,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CGRect _startCover, _startBars;
     UIView *_textPlane, *_outgoingClip;
     UIView *_lyricViewport, *_lyricContent, *_outgoingLyrics;
+    UIStackView *_codeStrip;
     BOOL _lyricContextChanged, _previewingUpcomingLyric;
     NSString *_contextSession;
     NSUInteger _contextLineNumber;
@@ -1045,6 +1046,14 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     self.row2.highlightColor = h2;
     self.row2.truncates = truncates;
     self.appLabel.textColor = self.notifTitleColor ?: [UIColor colorWithWhite:1 alpha:0.66];
+    if (_codeStrip) {
+        UIColor *ink = self.notifTitleColor ?: UIColor.whiteColor;
+        UIColor *tile = [ink colorWithAlphaComponent:0.16];
+        for (UILabel *character in _codeStrip.arrangedSubviews) {
+            character.textColor = ink;
+            character.backgroundColor = tile;
+        }
+    }
     self.ring.layer.borderColor = (self.ringColor ?: self.accent).CGColor;
 }
 
@@ -1584,12 +1593,49 @@ static UIFont *IKLyricFont(CGFloat size, UIFontWeight weight, NSInteger style) {
     [self.row2 invalidate];
 }
 
+- (void)setVerificationCode:(NSString *)code {
+    if (_verificationCode == code || [_verificationCode isEqual:code]) return;
+    [_codeStrip removeFromSuperview];
+    _codeStrip = nil;
+    _verificationCode = [code copy];
+    if (!code.length) return;
+    [self.row2 cancelTextTransition];
+    [self.row2.layer removeAnimationForKey:@"notificationEntrance"];
+    [self.row2.layer removeAnimationForKey:@"notificationEntranceFade"];
+    UIStackView *strip = [UIStackView new];
+    strip.distribution = UIStackViewDistributionFillEqually;
+    strip.spacing = 2;
+    strip.userInteractionEnabled = NO;
+    strip.isAccessibilityElement = YES;
+    strip.accessibilityLabel = @"验证码";
+    UIFont *font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightBold];
+    for (NSUInteger i = 0; i < code.length; i++) {
+        UILabel *letter = [UILabel new];
+        letter.text = [code substringWithRange:NSMakeRange(i, 1)];
+        letter.font = font;
+        letter.textAlignment = NSTextAlignmentCenter;
+        letter.adjustsFontSizeToFitWidth = YES;
+        letter.isAccessibilityElement = NO;
+        letter.clipsToBounds = YES;
+        letter.layer.cornerRadius = 4;
+        letter.layer.cornerCurve = kCACornerCurveContinuous;
+        [strip addArrangedSubview:letter];
+    }
+    if (code.length == 6 || code.length == 8)
+        [strip setCustomSpacing:5 afterView:strip.arrangedSubviews[code.length / 2 - 1]];
+    strip.accessibilityValue = [[strip.arrangedSubviews valueForKey:@"text"] componentsJoinedByString:@" "];
+    _codeStrip = strip;
+    [self.row2 addSubview:strip];
+    [self applyTextStyles];
+    [self setNeedsLayout];
+}
+
 - (void)setNotifTitle:(NSString *)title message:(NSString *)message {
     [self setLyricContextBefore:nil after:nil];
     self.textKind = IKTextKindNotif;
     [self applyTextStyles];
     [self.row1 setText:title change:IKLineChangeFade];
-    [self.row2 setText:message change:IKLineChangeFade];
+    [self.row2 setText:message change:_codeStrip ? IKLineChangeNone : IKLineChangeFade];
     [self.row1 setDuration:0 elapsed:0 playing:NO fill:NO];
     [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
 }
@@ -1710,7 +1756,8 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
             duration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing upcoming:(BOOL)upcoming {
     BOOL two = self.lyricLines >= 2;
     IKLineView *lyricRow = two ? self.row2 : self.row1;
-    BOOL newCue = _lyricContextChanged || ![lyricRow.text isEqual:lyric ?: @""];
+    BOOL sameTimedCue = self.textKind == IKTextKindLyric && _contextLineNumber && !_lyricContextChanged;
+    BOOL newCue = _lyricContextChanged || (!sameTimedCue && ![lyricRow.text isEqual:lyric ?: @""]);
     _lyricContextChanged = NO;
     IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone :
         (self.lyricEffect == 2 || [self reduceGlassMotion] ? IKLineChangeFade : IKLineChangePush);
@@ -1750,7 +1797,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         [self.row2 setText:@"" change:IKLineChangeNone];
         [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
     }
-    [lyricRow setText:lyric change:outgoing ? IKLineChangeNone : change];
+    [lyricRow setText:lyric change:(outgoing || sameTimedCue) ? IKLineChangeNone : change];
     [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(!upcoming && self.lyricEffect == 1) words:words];
     _contextStep = 0;
     if (outgoing) {
@@ -1993,6 +2040,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
 // 只加显示用的动画，不改视图的布局值，所以胶囊正在变形时播也没关系。
 // delay 之前各元素保持“还没出现”的样子（fillMode backwards），不会先以完整大小闪一下
 - (void)playNotifEntranceAfter:(NSTimeInterval)delay {
+    if (_codeStrip && [self reduceGlassMotion]) return;
     void (^add)(CALayer *, CAAnimation *, NSString *, NSTimeInterval) = ^(CALayer *layer, CAAnimation *a, NSString *key, NSTimeInterval wait) {
         a.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay + wait;
         a.fillMode = kCAFillModeBackwards;
@@ -2011,7 +2059,7 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
     iconFade.toValue = @1;
     iconFade.duration = 0.16;
     add(self.iconView.layer, iconFade, @"notificationEntranceFade", 0);
-    NSArray<UIView *> *texts = @[self.row1, self.appLabel, self.row2];
+    NSArray<UIView *> *texts = _codeStrip ? @[self.row1, self.appLabel] : @[self.row1, self.appLabel, self.row2];
     for (NSUInteger i = 0; i < texts.count; i++) {
         NSTimeInterval wait = 0.06 + 0.05 * i;
         CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
@@ -2025,6 +2073,30 @@ static CGFloat IKShellRadius(CGSize size, BOOL coversCutout) {
         fade.toValue = @1;
         fade.duration = 0.22;
         add(texts[i].layer, fade, @"notificationEntranceFade", wait);
+    }
+    if (!_codeStrip) return;
+    // The two middle tiles surface first. Each pair opens outward, crests just
+    // above the baseline, then settles; only the presentation layer moves.
+    CGFloat middle = (_codeStrip.arrangedSubviews.count - 1) / 2.0;
+    for (NSUInteger i = 0; i < _codeStrip.arrangedSubviews.count; i++) {
+        CALayer *layer = _codeStrip.arrangedSubviews[i].layer;
+        CGFloat offset = (CGFloat)i - middle;
+        CATransform3D start = CATransform3DScale(CATransform3DMakeTranslation(-3 * offset, 8, 0), 0.78, 0.78, 1);
+        CAKeyframeAnimation *rise = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+        rise.values = @[[NSValue valueWithCATransform3D:start],
+                        [NSValue valueWithCATransform3D:CATransform3DMakeTranslation(0, -1.5, 0)],
+                        [NSValue valueWithCATransform3D:CATransform3DIdentity]];
+        rise.keyTimes = @[@0, @0.70, @1];
+        rise.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                                 [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+        rise.duration = 0.31;
+        NSTimeInterval wait = 0.08 + 0.035 * fabs(offset);
+        add(layer, rise, @"ik.codeRise", wait);
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @0;
+        fade.toValue = @1;
+        fade.duration = 0.14;
+        add(layer, fade, @"ik.codeAppear", wait);
     }
 }
 
@@ -2391,8 +2463,9 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         } else if (notif) {
             self.iconView.frame = CGRectMake(8, (H - 42) / 2, 42, 42);
             CGFloat x = 60, w = W - x - 18;
-            self.appLabel.frame = CGRectMake(W - 18 - 96, H / 2 - 19, 96, 16);
-            self.row1.frame = CGRectMake(x, H / 2 - 21, MAX(0,w - 102), 22);
+            CGFloat appWidth = _codeStrip ? MAX(0, MIN(96, w - 64)) : 96;
+            self.appLabel.frame = CGRectMake(W - 18 - appWidth, H / 2 - 19, appWidth, 16);
+            self.row1.frame = CGRectMake(x, H / 2 - 21, MAX(0,w - appWidth - 6), 22);
             self.row2.frame = CGRectMake(x, H / 2 + 2, w, 18);
         } else if (hang) {
             CGFloat a = MAX(0, MIN(20, H - 8));
@@ -2454,6 +2527,18 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     self.recordDot.layer.cornerRadius = self.recordDot.bounds.size.width / 2;
     [self placeTextForSize:size lyric:(lyric || hang) two:two band:(hang ? bandHeight - 2 : bandHeight)];
     [self layoutLyricContextForSize:size fit:fit two:two band:bandHeight];
+    if (notif && _codeStrip) {
+        CGRect codeRow = self.row2.frame;
+        codeRow.size.height = MAX(0, MIN(26, H - 2 - codeRow.origin.y));
+        self.row2.frame = codeRow;
+        _codeStrip.frame = CGRectMake(0, 0, MIN(codeRow.size.width, 25 * _verificationCode.length), codeRow.size.height);
+        CGFloat pointSize = MAX(12, MIN(19, codeRow.size.height - 2));
+        UILabel *first = _codeStrip.arrangedSubviews.firstObject;
+        if (first.font.pointSize != pointSize) {
+            UIFont *font = [UIFont monospacedDigitSystemFontOfSize:pointSize weight:UIFontWeightBold];
+            for (UILabel *letter in _codeStrip.arrangedSubviews) letter.font = font;
+        }
+    }
     if (_changingGlassStyle && _dropMoving) [self layoutChangingStyleForSize:size];
     self.iconView.layer.cornerRadius = self.iconRound ? self.iconView.bounds.size.width / 2 : 11;
     [self.content layoutIfNeeded];

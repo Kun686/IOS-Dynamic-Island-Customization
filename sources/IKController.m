@@ -88,8 +88,54 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 
 #pragma mark - 控制器
 
+// Match only the preview delivered for a selected messaging or mail app.
+static BOOL IKCodeNotificationSource(NSString *bundle) {
+    static NSSet *sources;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sources = [NSSet setWithArray:@[@"com.apple.mobilesms", @"com.apple.mobilemail", @"com.google.gmail",
+                                       @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"]];
+    });
+    return bundle.length && [sources containsObject:bundle.lowercaseString];
+}
+
+static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *body) {
+    static NSRegularExpression *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *cue = @"(?:验证码|校验码|动态码|动态口令|登录码|驗證碼|校驗碼|動態碼|登入碼|"
+                         "\\b(?:verification code|security code|login code|sign[- ]in code|authentication code|"
+                         "one[- ]time (?:code|password|passcode|PIN)|confirmation code|Apple ID code|2FA code|your code|OTP(?: code)?)\\b)";
+        NSString *token = @"(?<![A-Za-z0-9*•●…-])(?<![0-9][.,/])(?:G-)?"
+                           "([0-9]{3}[ -][0-9]{3}|(?=[A-Za-z0-9]{0,7}[0-9])[A-Za-z0-9]{4,8})"
+                           "(?![A-Za-z0-9*•●…-]|[.,/][0-9])";
+        NSString *expression = [NSString stringWithFormat:
+            @"%@\\s{0,8}(?:为|是|為|is)?[\\s:：=【(\\[]{0,12}%@|%@\\h{0,8}(?:是(?:您|你)?的?|为您的|為您的|"
+             "is\\h+(?:(?:your|the)\\h+)?(?:[A-Za-z]+\\h+){0,2})%@", cue, token, token, cue];
+        pattern = [NSRegularExpression regularExpressionWithPattern:expression options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSMutableArray *fields = [NSMutableArray array];
+    for (NSString *field in @[title ?: @"", subject ?: @"", body ?: @""]) {
+        if (!field.length) continue;
+        // A preview is short. Skip unusually long fields instead of cutting a token in half.
+        if (field.length <= 4096) [fields addObject:field];
+    }
+    NSString *preview = [[fields componentsJoinedByString:@"\n"] stringByFoldingWithOptions:NSWidthInsensitiveSearch locale:nil];
+    NSString *code = nil;
+    for (NSTextCheckingResult *match in [pattern matchesInString:preview options:0 range:NSMakeRange(0, preview.length)]) {
+        NSRange range = [match rangeAtIndex:1];
+        if (range.location == NSNotFound) range = [match rangeAtIndex:2];
+        NSString *value = [preview substringWithRange:range];
+        value = [[value componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" -"]] componentsJoinedByString:@""];
+        if (code && ![code isEqual:value]) return nil;
+        code = value;
+    }
+    return code;
+}
+
 @interface IKPortraitDelivery : NSObject
 @property (nonatomic, copy) NSString *bundle, *bulletinID, *appName, *title, *message;
+@property (nonatomic, copy) NSString *verificationCode;
 @property (nonatomic, strong) UIImage *image;
 @property (nonatomic) BOOL sender;
 @property (nonatomic) NSUInteger token;
@@ -233,8 +279,14 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (void)setPreviewScreenLocked:(BOOL)locked {
     _previewScreenLocked = locked;
-    if (locked) [self setNotificationPreviewForDuration:0];
-    else [self update];
+    if (locked) {
+        [self.flyStage removeAllItems];
+        if (self.liveNotification.verificationCode) {
+            [self resetNotificationDrag];
+            self.liveNotification = nil;
+        }
+        [self setNotificationPreviewForDuration:0];
+    } else [self update];
 }
 
 - (BOOL)notifActive { return self.liveNotification != nil; }
@@ -451,7 +503,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (BOOL)shouldTakeBundle:(NSString *)bundleID {
     IKPrefs *p = [IKPrefs shared];
-    if (!(self.island && p.enabled && p.notifEnabled && bundleID.length && [p.notifApps containsObject:bundleID])) return NO;
+    if (!(self.island && !self.previewScreenLocked && p.enabled && p.notifEnabled && bundleID.length && [p.notifApps containsObject:bundleID])) return NO;
     return (!self.suspended && [self isPortrait]) || [self fliesInLandscape];
 }
 
@@ -539,20 +591,35 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
+    return [self showNotificationWithBundle:bundleID appName:appName title:title subtitle:nil message:message avatar:avatar
+                              avatarIsSender:avatarIsSender awaitingPortrait:awaitingPortrait bulletinID:bulletinID];
+}
+
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title subtitle:(NSString *)subtitle message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID {
+    if (self.previewScreenLocked) return 0;
+    NSString *code = nil;
+    if (IKCodeNotificationSource(bundleID)) {
+        if (![self shouldTakeBundle:bundleID]) return 0;
+        code = IKCodeInPreview(title, subtitle, message);
+    }
     UIImage *icon = avatar;
     if (!icon && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
         icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
     }
     // 横屏：岛不显示，消息从屏幕上方飞过
     if ([self fliesInLandscape])
-        return [self flyNotificationWithBundle:bundleID appName:appName title:title message:message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
+        return [self flyNotificationWithBundle:bundleID appName:appName title:code ?: (title.length ? title : subtitle)
+                                       message:code ? @"验证码" : message icon:icon round:avatarIsSender awaitingPortrait:awaitingPortrait];
     BOOL replay = (self.notifActive || self.shownState == IKStateNotif) && self.island.contentAlpha > 0;
     IKPortraitDelivery *delivery = [IKPortraitDelivery new];
     delivery.bundle = bundleID;
     delivery.bulletinID = bulletinID;
     delivery.appName = appName;
-    delivery.title = title.length ? title : appName;
+    delivery.title = title.length ? title : (subtitle.length ? subtitle : appName);
     delivery.message = message ?: @"";
+    delivery.verificationCode = code;
     delivery.image = icon;
     delivery.sender = avatarIsSender;
     NSUInteger token = ++self.notifToken;
@@ -1239,6 +1306,8 @@ static const UIViewAnimationOptions IKAnimOptions =
     if (style == 4) { duration = 0.85; damping = 0.4; velocity = 1.2; }
     if (style == 3) { duration = 0.5; damping = 0.58; velocity = 0.8; }
     [self resizeTo:target frame:frame duration:duration damping:damping velocity:velocity alongside:settle];
+    // The tucked frame above already carries the notification state.
+    if (target == IKStateNotif && island.verificationCode) [island playNotifEntrance];
 }
 
 // 按所选过渡风格“弹出来”的弹簧参数（和从开孔里长出来时一样）
@@ -1478,7 +1547,10 @@ static NSInteger IKStateKind(IKState state) {
     // 换一类内容（音乐 ↔ 通知 ↔ 录屏）：在换文字之前给旧内容拍一张快照淡出，新内容随胶囊变形淡入
     BOOL kindChanged = target != IKStateHidden && self.shownState != IKStateHidden &&
         IKStateKind(target) != IKStateKind(self.shownState);
-    if (kindChanged && !preview) [self.island crossfadeContent];
+    // Remove transient digits before making an outgoing content snapshot.
+    BOOL retiringCode = target != IKStateNotif && self.island.verificationCode.length;
+    if (retiringCode) self.island.verificationCode = nil;
+    if (kindChanged && !preview && !retiringCode) [self.island crossfadeContent];
     // 内容
     CGRect frame = [self frameForState:target musicOn:musicOn];
     self.island.accent = p.accent;
@@ -1549,7 +1621,9 @@ static NSInteger IKStateKind(IKState state) {
             [self.island setNotifIcon:delivery.image appName:delivery.appName round:delivery.sender];
             self.displayedNotification = delivery;
         }
-        [self.island setNotifTitle:delivery.title message:delivery.message];
+        self.island.verificationCode = delivery.verificationCode;
+        [self.island setNotifTitle:delivery.verificationCode ? @"验证码" : delivery.title
+                           message:delivery.verificationCode ? @"" : delivery.message];
     } else if (demo && !musicOn) {
         // 没有在放歌：用一句示例歌词，顺便能看到歌名和歌词各自的颜色、填色和滚动
         [self.island setLyricContextBefore:nil after:nil];

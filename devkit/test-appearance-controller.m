@@ -53,6 +53,64 @@ static void installSystemFrames(NSArray<NSValue *> *frames) {
     check([IKSystemIslandMonitor.shared.frames isEqual:frames], "system island monitor received fixture coordinates");
 }
 
+static void verifyCodeNotifications(IKController *controller, IKIslandView *island, UIImage *icon) {
+    NSString *sms = @"com.apple.MobileSMS", *mail = @"com.apple.mobilemail";
+    [@{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES} writeToFile:IKPrefsPath atomically:YES];
+    [IKPrefs.shared reload];
+    NSUInteger (^deliver)(NSString *, NSString *, NSString *, NSString *) =
+        ^NSUInteger(NSString *bundle, NSString *title, NSString *subject, NSString *body) {
+            return [controller showNotificationWithBundle:bundle appName:@"App" title:title subtitle:subject message:body avatar:icon
+                                             avatarIsSender:NO awaitingPortrait:NO bulletinID:nil];
+        };
+    NSArray *samples = @[
+        @[sms, @"服务通知", @"", @"订单 765432，验证码为【０１２４８６】，5 分钟有效。", @"012486"],
+        @[mail, @"发件人", @"Your sign-in code", @"aB07c2", @"aB07c2"],
+        @[mail, @"发件人", @"Verification code: 0057", @"Please enter it in the app.", @"0057"],
+        @[sms, @"通知", @"", @"G-012345 is your Google verification code.", @"012345"],
+        @[mail, @"发件人", @"", @"OTP: 123-456", @"123456"],
+        @[sms, @"通知", @"", @"订单号 123456，金额 1000 元", @""],
+        @[sms, @"通知", @"", @"验证码：1234567890", @""],
+        @[sms, @"通知", @"", @"验证码：2026-12-09", @""],
+        @[sms, @"通知", @"", @"验证码：2026/12/09", @""],
+        @[sms, @"通知", @"", @"验证码：••••", @""],
+        @[sms, @"通知", @"", @"验证码：1234••", @""],
+        @[sms, @"通知", @"", @"验证码：123456，验证码：654321", @""],
+        @[@"example.chat", @"聊天", @"", @"验证码：012345", @""],
+    ];
+    for (NSArray *sample in samples) {
+        check(deliver(sample[0], sample[1], sample[2], sample[3]) != 0, "deliver a notification from an enabled app");
+        check([(island.verificationCode ?: @"") isEqual:sample[4]], "recognize only an unambiguous verification token in the preview");
+        NSString *body = [sample[4] length] ? @"" : sample[3];
+        check([[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:body], "ordinary previews keep their original body");
+    }
+    check(!deliver(@"com.google.Gmail", @"验证码", nil, @"012345"), "a mail app outside the selection gets no code banner");
+    NSUInteger first = deliver(sms, @"A", nil, @"验证码 001111");
+    NSUInteger second = deliver(mail, @"B", @"验证码 002222", @"");
+    UIView *strip = [island valueForKey:@"codeStrip"];
+    [controller expireNotification:first];
+    [controller refresh];
+    check([controller isCurrentNotificationToken:second] && [island.verificationCode isEqual:@"002222"] &&
+          strip == [island valueForKey:@"codeStrip"], "replacing a code ignores the old expiry and refresh preserves its tiles");
+    [controller expireNotification:second];
+    check(!island.verificationCode && !strip.superview, "expiry removes the displayed characters");
+    NSUInteger locked = deliver(mail, @"C", nil, @"验证码 003333");
+    [controller setPreviewScreenLocked:YES];
+    check(![controller isCurrentNotificationToken:locked] && !island.verificationCode &&
+          !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears the code and suppresses arrivals");
+    [controller setPreviewScreenLocked:NO];
+    check(!island.verificationCode, "unlocking does not replay the previous code");
+    controller.orientation = UIInterfaceOrientationLandscapeRight;
+    NSUInteger flying = deliver(sms, @"E", nil, @"验证码 005555");
+    IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
+    IKFlyByItem *item = [[stage valueForKey:@"items"] firstObject];
+    check(item.live && flying == item.token && [[item valueForKeyPath:@"titleLabel.text"] isEqual:@"005555"] &&
+          [[item valueForKeyPath:@"messageLabel.text"] isEqual:@"验证码"], "landscape flight gives the code the leading label");
+    [controller setPreviewScreenLocked:YES];
+    check(![controller isCurrentNotificationToken:flying], "locking clears flying and queued deliveries");
+    [controller setPreviewScreenLocked:NO];
+    controller.orientation = UIInterfaceOrientationPortrait;
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
     fixtureDirectory = [NSString stringWithUTF8String:argv[1]];
@@ -505,6 +563,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller removeNotificationForBundle:@"example.chat" bulletinID:@"live" fromSingleFeed:NO];
     check(![controller isCurrentNotificationToken:live] && [[controller valueForKey:@"shownState"] integerValue] == originalState,
           "withdraw the matching live delivery");
+    verifyCodeNotifications(controller, island, portrait);
     printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
     return 0;
 } }

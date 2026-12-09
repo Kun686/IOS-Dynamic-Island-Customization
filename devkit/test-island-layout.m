@@ -1182,6 +1182,10 @@ static void verifyLyricChanges(void) {
         visible++;
     }
     check(visible >= 3, "expanded test exercises several neighbor rows");
+    [v setLyric:[lyrics[2] stringByAppendingString:@"！"] title:@"海岸线" lineDuration:4 elapsed:elapsed playing:NO];
+    check(![v valueForKey:@"outgoingLyrics"] && ![row valueForKey:@"ghost"] &&
+          ![content.layer animationForKey:@"ik.lyricFade"], "a local punctuation update on the same scored row creates no exit or fade");
+    show(2);
     UIView *neighborBefore = [content viewWithTag:2];
     CGRect oldNeighbor = [neighborBefore convertRect:neighborBefore.bounds toView:clip];
     elapsed = 0;
@@ -1290,9 +1294,58 @@ static void verifyLyricChanges(void) {
     puts("Expanded lyrics: forward, reverse, seek, repeat, reduce motion, fade, no effect, two inks and four fonts passed");
 }
 
+static void verifyCodeLayout(void) {
+    IKMotionFixture *v = [[IKMotionFixture alloc] initWithFrame:CGRectMake(0, 0, 200, 44)];
+    v.state = IKStateNotif;
+    [v setNotifIcon:[UIImage systemImageNamed:@"message.fill"] appName:@"信息" round:NO];
+    [v setNotifTitle:@"验证码" message:@""];
+    for (NSNumber *covered in @[@NO, @YES]) {
+        v.coversCutout = covered.boolValue;
+        v.frame = v.coversCutout ? CGRectMake(0, 0, 300, 94) : CGRectMake(0, 0, 200, 44);
+        for (NSString *code in @[@"0482", @"048210", @"0a21BC78"]) {
+            v.verificationCode = code;
+            [v layoutContentForSize:v.bounds.size];
+            UIStackView *strip = [v valueForKey:@"codeStrip"];
+            [strip layoutIfNeeded];
+            CGRect tiles = [strip convertRect:strip.bounds toView:v];
+            check(!strip.superview.hidden && CGRectContainsRect(v.bounds, tiles) && (!v.coversCutout || tiles.origin.y > v.cutoutBand),
+                  "code tiles fit the minimum banner and stay below the cutout");
+            check([[[strip.arrangedSubviews valueForKey:@"text"] componentsJoinedByString:@""] isEqual:code] &&
+                  strip.isAccessibilityElement, "each character has a readable cell and a single accessibility element");
+            for (UILabel *letter in strip.arrangedSubviews)
+                check(letter.bounds.size.width >= 10 && letter.bounds.size.height >= 15, "all code characters have visible space");
+            [v playNotifEntranceAfter:0.12];
+            NSUInteger center = (code.length - 1) / 2;
+            CAKeyframeAnimation *inner = (id)[strip.arrangedSubviews[center].layer animationForKey:@"ik.codeRise"];
+            CAAnimation *outer = [strip.arrangedSubviews.firstObject.layer animationForKey:@"ik.codeRise"];
+            check(inner.values.count == 3 && inner.beginTime < outer.beginTime &&
+                  CATransform3DIsIdentity([inner.values.lastObject CATransform3DValue]) &&
+                  [outer.fillMode isEqual:kCAFillModeBackwards], "the center pair rises first and every tile settles at identity");
+        }
+    }
+    v.verificationCode = @"048210";
+    v.reduced = YES;
+    [v layoutContentForSize:v.bounds.size];
+    [v playNotifEntrance];
+    UIStackView *strip = [v valueForKey:@"codeStrip"];
+    check(![strip.arrangedSubviews.firstObject.layer animationForKey:@"ik.codeRise"] &&
+          [strip.accessibilityValue isEqual:@"0 4 8 2 1 0"], "reduced motion shows a static, speakable code");
+    NSString *path = NSProcessInfo.processInfo.environment[@"IK_CODE_FRAME"];
+    if (path.length) {
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:v.bounds.size];
+        NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [v.layer renderInContext:ctx.CGContext];
+        }];
+        check([png writeToFile:path atomically:YES], "write the settled UIKit code banner");
+    }
+    v.verificationCode = nil;
+    check(!strip.superview && ![v valueForKey:@"codeStrip"], "clearing the banner drops the character views");
+}
+
 int main(void) { @autoreleasepool {
     verifyAdaptiveLyrics();
     verifyLyricChanges();
+    verifyCodeLayout();
     verifyLyricFaces();
     verifyExpandedLyricClipping();
     verifyDroplet();

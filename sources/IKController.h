@@ -58,6 +58,9 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 - (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
                                   title:(NSString *)title message:(NSString *)message avatar:(UIImage *)avatar
                          avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID;
+- (NSUInteger)showNotificationWithBundle:(NSString *)bundleID appName:(NSString *)appName
+                                  title:(NSString *)title subtitle:(NSString *)subtitle message:(NSString *)message avatar:(UIImage *)avatar
+                         avatarIsSender:(BOOL)avatarIsSender awaitingPortrait:(BOOL)awaitingPortrait bulletinID:(NSString *)bulletinID;
 // Returns YES when the removal matches the live delivery, including a single-feed removal.
 - (BOOL)removeNotificationForBundle:(NSString *)bundleID bulletinID:(NSString *)bulletinID fromSingleFeed:(BOOL)singleFeed;
 - (void)setPreviewScreenLocked:(BOOL)locked;

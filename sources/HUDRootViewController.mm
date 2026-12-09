@@ -86,12 +86,9 @@ static void SpringBoardLockStatusChanged
     {
         mach_port_t sbsPort = SBSSpringBoardServerPort();
 
-        if (sbsPort == MACH_PORT_NULL)
-            return;
-
-        BOOL isLocked;
-        BOOL isPasscodeSet;
-        SBGetScreenLockStatus(sbsPort, &isLocked, &isPasscodeSet);
+        BOOL isLocked = YES, isPasscodeSet = NO;
+        if (sbsPort != MACH_PORT_NULL)
+            SBGetScreenLockStatus(sbsPort, &isLocked, &isPasscodeSet);
 
         [IKController.shared setPreviewScreenLocked:isLocked];
         if (!isLocked)
@@ -910,6 +907,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     _islandContainer.backgroundColor = [UIColor clearColor];
     _islandContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_islandContainer];
+    SpringBoardLockStatusChanged(NULL, (__bridge void *)self, CFSTR(NOTIFY_UI_LOCKSTATE), NULL, NULL);
     [[IKController shared] attachToContainerView:_islandContainer];
 
 #if ISLANDKIT_DISABLE_SPEED_HUD

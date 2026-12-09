@@ -1614,7 +1614,8 @@ typedef BOOL (^IKApplyPortrait)(UIImage *image);
         BOOL linkAllowed = IKPortraitLinkEnabled(candidate, bundleID);
         NSUInteger notificationToken = [ctl showNotificationWithBundle:bundleID
                                                                 appName:appName ?: bundleID
-                                                                  title:title.length ? title : subtitle
+                                                                  title:title
+                                                               subtitle:subtitle
                                                                 message:message
                                                                  avatar:avatar
                                                          avatarIsSender:avatarIsSender
