@@ -437,7 +437,7 @@ private struct PreviewCapsule: UIViewRepresentable {
             let lines = Self.lyrics
             let index = reduceMotion ? 0 : Int(lineStart.timeIntervalSinceReferenceDate / 5) % lines.count
             func line(_ offset: Int) -> String { lines[(index + offset + lines.count) % lines.count] }
-            view.setLyricContextBefore([line(-1), line(-2)], after: [line(1), line(2), line(3)])
+            view.setLyricContextBefore([], after: (1..<lines.count).map(line))
             let elapsed = reduceMotion ? 2 : min(5, max(0, -lineStart.timeIntervalSinceNow) + 0.55)
             view.setLyric(line(0), title: "海岸线", artist: "示例歌手", words: Self.words, lineDuration: 5,
                           elapsed: elapsed, playing: !reduceMotion)

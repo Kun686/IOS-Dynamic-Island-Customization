@@ -41,6 +41,7 @@ NSString *const IKMusicDidChangeNotification = @"IKMusicDidChangeNotification";
 - (NSString *)reportedLyric { return self.tracker.carLyric; }
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before { return @[]; }
 - (NSUInteger)lyricLineNumber { return 0; }
+- (NSUInteger)nextLyricLineNumber { return 0; }
 - (double)playbackSpeed { return self.isPlaying ? 1 : 0; }
 - (NSString *)recentReportedLyric { return self.reportedLyric; }
 - (BOOL)hasTrack { return self.title.length > 0; }

@@ -867,7 +867,7 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
     CGRect _startCover, _startBars;
     UIView *_textPlane, *_outgoingClip;
     UIView *_lyricViewport, *_lyricContent, *_outgoingLyrics;
-    BOOL _lyricContextChanged;
+    BOOL _lyricContextChanged, _previewingUpcomingLyric;
     NSString *_contextSession;
     NSUInteger _contextLineNumber;
     NSInteger _contextStep;
@@ -1023,6 +1023,10 @@ static void IKStepDropAxis(IKDropAxis *axis, CGFloat goal, CGFloat frequency, CG
             // 双行：第一行歌名（自己的颜色，不带高亮），第二行歌词。单行：只有歌词
             if (self.lyricLines >= 2) { c2 = self.lyricBaseColor ?: dim; h2 = lyric; }
             else { c1 = self.lyricBaseColor ?: dim; h1 = lyric; }
+            if (_previewingUpcomingLyric) {
+                if (self.lyricLines >= 2) { c2 = [c2 colorWithAlphaComponent:1]; h2 = nil; }
+                else { c1 = [c1 colorWithAlphaComponent:1]; h1 = nil; }
+            }
             break;
         case IKTextKindPlain:
             c2 = self.artistColor ?: self.accent;
@@ -1629,7 +1633,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     geometry[@"availableBefore"] = @(self.lyricsBefore.count);
     geometry[@"availableAfter"] = @(self.lyricsAfter.count);
     if (line && self.textKind == IKTextKindLyric) {
-        NSString *timing = line.duration <= 0 ? @"currentOnly" : line.words == nil ? @"line" :
+        NSString *timing = _previewingUpcomingLyric ? @"upcoming" : line.duration <= 0 ? @"currentOnly" : line.words == nil ? @"line" :
             line.words.count ? @"word" : @"wordUnknown";
         geometry[@"lyricTiming"] = timing;
         geometry[@"fillEnabled"] = @(line.fill);
@@ -1674,10 +1678,9 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     NSMutableDictionary *frames = [NSMutableDictionary dictionary];
     for (UILabel *label in self.contextLabels) {
         NSInteger offset = label.tag - step;
-        if (label.hidden || !offset) continue;
-        NSArray *lines = offset < 0 ? self.lyricsBefore : self.lyricsAfter;
-        NSUInteger index = (NSUInteger)labs(offset) - 1;
-        if (index >= lines.count || ![label.text isEqual:lines[index]]) continue;
+        if (label.hidden || offset <= 0) continue;
+        NSUInteger index = (NSUInteger)offset - 1;
+        if (index >= self.lyricsAfter.count || ![label.text isEqual:self.lyricsAfter[index]]) continue;
         frames[@(offset)] = [NSValue valueWithCGRect:label.frame];
     }
     return frames;
@@ -1690,6 +1693,15 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
 
 - (void)setLyric:(NSString *)lyric title:(NSString *)title artist:(NSString *)artist words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing {
+    [self displayLyric:lyric title:title artist:artist words:words duration:lineDuration elapsed:elapsed playing:playing upcoming:NO];
+}
+
+- (void)setUpcomingLyric:(NSString *)lyric title:(NSString *)title artist:(NSString *)artist {
+    [self displayLyric:lyric title:title artist:artist words:nil duration:0 elapsed:0 playing:NO upcoming:YES];
+}
+
+- (void)displayLyric:(NSString *)lyric title:(NSString *)title artist:(NSString *)artist words:(NSArray<NSDictionary *> *)words
+            duration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing upcoming:(BOOL)upcoming {
     BOOL two = self.lyricLines >= 2;
     IKLineView *lyricRow = two ? self.row2 : self.row1;
     BOOL newCue = _lyricContextChanged || ![lyricRow.text isEqual:lyric ?: @""];
@@ -1704,8 +1716,9 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         // While scrubbing, dissolve from the actual in-flight image at its current
         // position. Starting another full row slide here would reverse it mid-flight.
         if (change == IKLineChangePush && !_outgoingLyrics) {
+            UILabel *oldNext = self.contextLabels.firstObject;
             NSInteger neighbor = _contextSession.length && _contextLineNumber ? _contextStep :
-                [self.lyricsBefore.firstObject isEqual:lyricRow.text] ? 1 :
+                (!oldNext.hidden && [oldNext.text isEqual:lyric]) ? 1 :
                 ([self.lyricsAfter.firstObject isEqual:lyricRow.text] ? -1 : 0);
             if (neighbor == 1 || neighbor == -1) {
                 fromY = CGRectGetMidY(lyricRow.frame) + neighbor * MAX(lyricRow.bounds.size.height, ceil(self.contextFont.lineHeight) + 3);
@@ -1720,6 +1733,8 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         [self cancelLyricTransition];
         [lyricRow cancelTextTransition];
     }
+    if (_previewingUpcomingLyric != upcoming) [self setNeedsLayout];
+    _previewingUpcomingLyric = upcoming;
     self.textKind = IKTextKindLyric;
     [self applyTextStyles];
     if (two) {
@@ -1730,7 +1745,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
         [self.row2 setDuration:0 elapsed:0 playing:NO fill:NO];
     }
     [lyricRow setText:lyric change:outgoing ? IKLineChangeNone : change];
-    [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(self.lyricEffect == 1) words:words];
+    [lyricRow setDuration:lineDuration elapsed:elapsed playing:playing fill:(!upcoming && self.lyricEffect == 1) words:words];
     _contextStep = 0;
     if (outgoing) {
         [self setNeedsLayout];
@@ -2438,8 +2453,8 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
     [self.content layoutIfNeeded];
 }
 
-// Reserve a fixed grid for this capsule and font. Missing neighbors at the
-// ends of a song leave empty slots; they cannot recenter the heading or singer.
+// Allocate rows below the current cue. Geometry determines the anchors even
+// when a smaller source window arrives or the final cue has no successors.
 - (void)layoutLyricContextForSize:(CGSize)size fit:(CGSize)fit two:(BOOL)two band:(CGFloat)band {
     IKLineView *current = two ? self.row2 : self.row1;
     CGFloat top = self.coversCutout ? band + 3 : 4;
@@ -2454,29 +2469,25 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         slots = MIN(8, floor(freeHeight / pitch));
     CGRect row = current.frame;
     CGFloat activeSlotY = 0;
-    NSInteger before = 0, after = 0;
+    NSInteger count = 0;
     if (slots) {
-        // Slot positions depend only on geometry. A seek can temporarily empty
-        // both neighbor lists while leaving the active lyric on screen.
-        CGFloat remainder = freeHeight - slots * pitch;
-        CGFloat above = (slots / 2) * pitch;
-        if (slots == 8) above += remainder / 2;
-        else if (slots % 2) above += remainder;
-        if (self.lyricAlignment == 3) above = MAX(0, MIN(freeHeight, above + self.lyricOffsetY));
+        CGFloat above = MAX(0, (freeHeight - 8 * pitch) / 2);
+        // Even at the largest custom downward offset, reserve the first two
+        // following rows whenever the capsule can fit them.
+        if (self.lyricAlignment == 3)
+            above = MAX(0, MIN(MAX(0, freeHeight - 2 * pitch), above + self.lyricOffsetY));
         if (two) {
             CGRect title = self.row1.frame;
-            title.origin.y = top + MAX(0, above - 4 * pitch);
+            title.origin.y = top + above;
             self.row1.frame = title;
         }
         activeSlotY = top + heading + above;
         row.origin.y = activeSlotY + (pitch - active) / 2;
         current.frame = row;
-        before = MIN((NSInteger)self.lyricsBefore.count, MIN(4, floor((above + 0.001) / pitch)));
-        after = MIN((NSInteger)self.lyricsAfter.count, MIN(4, floor((freeHeight - above + 0.001) / pitch)));
+        count = MIN((NSInteger)self.lyricsAfter.count, MIN(slots, floor((freeHeight - above + 0.001) / pitch)));
     }
-    NSInteger count = before + after;
     for (NSInteger i = count; i < (NSInteger)self.contextLabels.count; ++i) self.contextLabels[i].hidden = YES;
-    if (!count) {
+    if (!slots) {
         if (!_lyricViewport.hidden) {
             [self cancelLyricTransition];
             for (IKLineView *line in @[self.row1, self.row2])
@@ -2507,11 +2518,10 @@ static CGRect IKBlendRect(CGRect a, CGRect b, CGFloat t) {
         }
         UILabel *label = self.contextLabels[i];
         label.hidden = NO;
-        label.tag = i < before ? i - before : i - before + 1;
+        label.tag = i + 1;
         label.font = self.contextFont;
-        label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:0.68];
-        NSString *text = i < before ? self.lyricsBefore[before - 1 - i] : self.lyricsAfter[i - before];
-        IKSetLyricLabelText(label, text, current.lyricStroke);
+        label.textColor = [(self.lyricColor ?: UIColor.whiteColor) colorWithAlphaComponent:(_previewingUpcomingLyric ? 1 : 0.82)];
+        IKSetLyricLabelText(label, self.lyricsAfter[i], current.lyricStroke);
         CGFloat width = MIN(row.size.width, ceil(label.intrinsicContentSize.width));
         CGFloat x = IKTextOrigin(row.size.width, width, current.alignment, current.anchor);
         label.frame = CGRectMake(row.origin.x + x, activeSlotY + label.tag * pitch, width, pitch);

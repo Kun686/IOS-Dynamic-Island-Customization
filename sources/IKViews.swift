@@ -992,7 +992,7 @@ struct LyricView: View {
         } header: {
             Text("行数")
         } footer: {
-            Text("双行会在歌词上方显示歌名和歌手。放大胶囊后，有歌词时间轴时也会显示前后几句。")
+            Text("双行会在歌词上方显示歌名和歌手。拉高胶囊可以多看几句即将唱到的歌词。")
         }
 
         Section {
@@ -1036,7 +1036,7 @@ struct LyricView: View {
         } header: {
             Text("颜色")
         } footer: {
-            Text("逐字填色时，当前句从未唱底色逐渐变为歌词颜色。前后句使用较淡的歌词颜色。")
+            Text("当前句从未唱底色逐渐变为歌词颜色。下方按顺序显示接下来要唱的歌词，间奏提前显示下一句。")
         }
     }
 
@@ -1121,10 +1121,13 @@ struct LyricView: View {
                 .onChange(of: store.s.netLyrics) { _ in
                     Task { await refreshSource() }
                 }
+            if store.s.netLyrics {
+                IKSettingsToggle("只有当前句时也查询后续歌词", isOn: $store.s.netUpcomingLyrics)
+            }
         } header: {
             Text("歌词联动来源")
         } footer: {
-            Text("默认只用本机。开启补全后，缺少本机歌词时才用歌名和歌手查询 QQ 音乐或网易云。如果随后收到了本机当前句，且与已取得的时间轴在此刻的原文一致，就按该句的起止时间填色。")
+            Text("联网补全会用歌名和可用的歌手名查询 QQ 音乐或网易云。已有本机当前句时，只有打开后续歌词查询才会为它发起请求。时间轴与当前播放位置的原文对上后才显示后续句。")
         }
     }
 }
@@ -1648,11 +1651,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "QQ 音乐校正进度或回拖时，已确认的逐字歌词跟随系统进度切换到对应句。",
-        "放大的歌词胶囊在前后句暂时消失和恢复时，歌名和在播行保持原位。",
-        "导出的播放诊断会列出触发歌词时间轴重新加载的来源。",
+        "放大歌词胶囊后，本句下方依次显示接下来要唱的几句。",
+        "前奏和间奏会提前显示已知的下一句，唱到时从头填色。",
+        "竖屏通知随手指上移，短拖松手会回位，向上轻甩即可收起。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.64", "QQ 音乐回拖时保留已确认的歌词时间轴，多行歌词位置固定"),
         ("0.7.63", "放大歌词胶囊固定行距，歌手颜色可调，竖屏通知可上滑收起"),
         ("0.7.62", "中文歌词支持离线描边，连续换句时保留行保持原亮度"),
         ("0.7.61", "多行歌词一起换句，支持独立未唱底色与歌词字体"),

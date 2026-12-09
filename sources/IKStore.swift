@@ -340,6 +340,7 @@ struct Settings {
     var capsuleLayouts: [String: CapsuleAdjustment] = [:]
     var fitSystemIsland = true // 覆盖模式：原生岛显示音乐活动时，紧凑态和悬挂歌词贴合原生岛的外形
     var netLyrics = false      // 联网匹配逐句歌词时间轴（可选，0.6.8 起默认关）
+    var netUpcomingLyrics = false
     var hostLyrics = false     // 实验：让播放器里的插件从播放器内部读取整首歌词（悬浮进程把这个开关写进播放器容器）
     var hostLyricsEpoch = 0    // 每次打开上面的开关加一；插件因崩溃保护自动停用后，靠它变化来重新尝试
     var wechatLinkedAvatar = false
@@ -402,6 +403,7 @@ struct Settings {
         }
         fitSystemIsland = d["fitSystemIsland"] as? Bool ?? fitSystemIsland
         netLyrics = d["networkFallbackWhenMissing"] as? Bool ?? netLyrics
+        netUpcomingLyrics = d["networkForUpcomingLyrics"] as? Bool ?? false
         wechatWorkLinkedAvatar = d["wechatWorkLinkedAvatar"] as? Bool ?? false
         wechatLinkedAvatar = d["wechatLinkedAvatar"] as? Bool ?? false
         douyinAvatarHost = d["douyinAvatarHost"] as? String ?? ""
@@ -461,6 +463,7 @@ struct Settings {
             "coverOffsetY": coverOffsetY, "calibrateUntil": calibrateUntil,
             "notifTitleColor": notifTitleColor, "notifMessageColor": notifMessageColor,
             "recordIndicator": recordIndicator, "landscapeFly": landscapeFly, "landscapeFlyStyle": landscapeFlyStyle, "networkFallbackWhenMissing": netLyrics, "notifDefaultsApplied": notifDefaultsApplied,
+            "networkForUpcomingLyrics": netUpcomingLyrics,
             "wechatLinkedAvatar": wechatLinkedAvatar, "wechatWorkLinkedAvatar": wechatWorkLinkedAvatar, "douyinAvatarHost": douyinAvatarHost,
             "wechatAutoAvatar": wechatAutoAvatar,
             "glowBorder": glowBorder, "glowBacklight": glowBacklight, "backlightRadius": backlightRadius,

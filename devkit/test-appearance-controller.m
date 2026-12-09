@@ -17,7 +17,7 @@ static NSString *fixtureDirectory;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
 - (void)dismissNotification;
 - (void)longPressed:(UILongPressGestureRecognizer *)gesture;
-- (void)swipedNotification:(UISwipeGestureRecognizer *)gesture;
+- (void)pannedNotification:(UIPanGestureRecognizer *)gesture;
 - (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining;
 - (void)expireNotification:(NSUInteger)token;
 @end
@@ -26,11 +26,14 @@ static NSString *fixtureDirectory;
 @implementation IKHeldPress
 - (UIGestureRecognizerState)state { return UIGestureRecognizerStateBegan; }
 @end
-@interface IKTestSwipe : UISwipeGestureRecognizer
+@interface IKTestPan : UIPanGestureRecognizer
 @property (nonatomic) UIGestureRecognizerState testState;
+@property (nonatomic) CGPoint movement, speed;
 @end
-@implementation IKTestSwipe
+@implementation IKTestPan
 - (UIGestureRecognizerState)state { return self.testState; }
+- (CGPoint)translationInView:(UIView *)view { return self.movement; }
+- (CGPoint)velocityInView:(UIView *)view { return self.speed; }
 @end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
@@ -166,14 +169,27 @@ int main(int argc, char **argv) { @autoreleasepool {
     [IKMusicCenter.shared h_setTitle:@"Fixture" artist:@"Artist" album:@"Album" duration:185 playing:YES];
     [controller refresh];
     IKIslandView *island = [controller valueForKey:@"island"];
-    UISwipeGestureRecognizer *swipe = nil;
+    UIPanGestureRecognizer *pan = nil;
     for (UIGestureRecognizer *recognizer in island.gestureRecognizers)
-        if ([recognizer isKindOfClass:UISwipeGestureRecognizer.class]) swipe = (id)recognizer;
+        if ([recognizer isKindOfClass:UIPanGestureRecognizer.class]) pan = (id)recognizer;
     UITouch *touch = [UITouch new];
-    check(swipe.direction == UISwipeGestureRecognizerDirectionUp && swipe.numberOfTouchesRequired == 1 &&
-          ![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "only a single upward swipe is registered and music declines it");
-    IKTestSwipe *swipeEvent = [IKTestSwipe new];
-    swipeEvent.testState = UIGestureRecognizerStateRecognized;
+    check(pan.minimumNumberOfTouches == 1 && pan.maximumNumberOfTouches == 1 &&
+          ![pan.delegate gestureRecognizer:pan shouldReceiveTouch:touch], "notification drag takes one finger and declines music touches");
+    IKTestPan *event = [IKTestPan new];
+    BOOL (^touchDown)(void) = ^{ return [pan.delegate gestureRecognizer:pan shouldReceiveTouch:touch]; };
+    void (^drag)(UIGestureRecognizerState, CGFloat, CGFloat) = ^(UIGestureRecognizerState state, CGFloat y, CGFloat vy) {
+        event.testState = state;
+        event.movement = CGPointMake(0, y);
+        event.speed = CGPointMake(0, vy);
+        [controller pannedNotification:event];
+    };
+    void (^settle)(void) = ^{
+        UIViewPropertyAnimator *animator = [controller valueForKey:@"notificationAnimator"];
+        if (animator.state == UIViewAnimatingStateActive) {
+            [animator stopAnimation:NO];
+            [animator finishAnimationAtPosition:UIViewAnimatingPositionEnd];
+        }
+    };
     check(island.state == IKStateLyric, "start playback in lyrics view");
     check(island.lyricFontStyle == 2 && prefs.lyricBaseColorMode == 2 && [island.lyricBaseColor isEqual:prefs.lyricBaseColor],
           "persisted unsung color and face reach the shipping controller");
@@ -359,26 +375,74 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller dismissNotification];
     NSInteger originalState = [[controller valueForKey:@"shownState"] integerValue];
     NSUInteger firstSwipe = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"A" message:@"First" avatar:portrait];
-    check([swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "touch down on the first live delivery arms dismissal");
+    check(touchDown(), "first live delivery accepts a touch");
+    event.speed = CGPointMake(160, -20);
+    check(![pan.delegate gestureRecognizerShouldBegin:event], "sideways movement does not begin dismissal");
+    event.speed = CGPointMake(0, 120);
+    check(![pan.delegate gestureRecognizerShouldBegin:event], "downward movement does not begin dismissal");
+    event.speed = CGPointMake(8, -80);
+    check([pan.delegate gestureRecognizerShouldBegin:event], "predominantly upward movement begins dismissal");
+    event.movement = CGPointMake(0, -9);
+    event.speed = CGPointZero;
+    check([pan.delegate gestureRecognizerShouldBegin:event], "a slow upward drag can begin even at zero instantaneous speed");
+    UIView *host = island.superview;
+    drag(UIGestureRecognizerStateBegan, -3, -60);
+    drag(UIGestureRecognizerStateChanged, -12, -60);
+    check(fabs(host.transform.ty + 12) < 0.01 && host.alpha < 1 &&
+          [[controller valueForKey:@"miniHolder"] superview] == host, "the capsule and satellite follow the same finger displacement");
     NSUInteger replacement = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"B" message:@"Second" avatar:portrait];
-    [controller swipedNotification:swipeEvent];
+    drag(UIGestureRecognizerStateEnded, -45, -400);
     [controller expireNotification:firstSwipe];
-    check([controller isCurrentNotificationToken:replacement], "an earlier swipe and timeout cannot dismiss the replacement");
-    check([swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "replacement accepts its own swipe");
-    swipeEvent.testState = UIGestureRecognizerStateCancelled;
-    [controller swipedNotification:swipeEvent];
-    check([controller isCurrentNotificationToken:replacement], "cancelled gesture keeps the notification visible");
-    swipeEvent.testState = UIGestureRecognizerStateRecognized;
-    [swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch];
+    check([controller isCurrentNotificationToken:replacement] && host.transform.ty == 0 && host.alpha == 1,
+          "replacement presents at rest and ignores the prior gesture and timeout");
+    check(touchDown(), "replacement accepts its own gesture");
+    drag(UIGestureRecognizerStateBegan, -3, -80);
+    drag(UIGestureRecognizerStateEnded, -8, -15);
+    check([controller isCurrentNotificationToken:replacement] && touchDown(), "a short release returns and allows a second touch");
+    settle();
+    check(host.transform.ty == 0 && host.alpha == 1 && [pan.delegate gestureRecognizerShouldBegin:event],
+          "a return finishing between the second touch-down and recognition keeps that gesture armed");
+    drag(UIGestureRecognizerStateBegan, -3, -90);
+    drag(UIGestureRecognizerStateChanged, -20, -90);
+    drag(UIGestureRecognizerStateCancelled, -20, -90);
+    settle();
+    check([controller isCurrentNotificationToken:replacement] && host.transform.ty == 0, "cancellation springs to rest");
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -5, -90);
     controller.orientation = UIInterfaceOrientationLandscapeLeft;
-    [controller swipedNotification:swipeEvent];
-    check([controller isCurrentNotificationToken:replacement] && ![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch],
-          "rotation during a swipe keeps the delivery intact and denies new landscape swipes");
+    drag(UIGestureRecognizerStateEnded, -40, -400);
+    check([controller isCurrentNotificationToken:replacement] && !touchDown() && host.transform.ty == 0,
+          "rotation cancels the drag and denies new landscape drags");
     controller.orientation = UIInterfaceOrientationPortrait;
-    [swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch];
-    [controller swipedNotification:swipeEvent];
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -4, -100);
+    drag(UIGestureRecognizerStateEnded, -8, -400);
+    settle();
     check(![controller isCurrentNotificationToken:replacement] && ![controller updateNotificationImage:portrait isSender:YES token:replacement] &&
           [[controller valueForKey:@"shownState"] integerValue] == originalState, "upward dismissal restores the prior state and rejects late images");
+    for (NSNumber *expire in @[@NO, @YES]) {
+        NSUInteger delivery = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"C" message:@"Third" avatar:portrait];
+        touchDown();
+        drag(UIGestureRecognizerStateBegan, -4, -50);
+        if (expire.boolValue) {
+            [controller expireNotification:delivery];
+            check([controller isCurrentNotificationToken:delivery], "expiry during a drag waits for release");
+        }
+        drag(UIGestureRecognizerStateEnded, expire.boolValue ? -4 : -38, 0);
+        settle();
+        check(![controller isCurrentNotificationToken:delivery] && host.transform.ty == 0 && host.alpha == 1,
+              "both a slow long drag and releasing an expired banner restore playback");
+    }
+    [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"D" message:@"Leaving" avatar:portrait];
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -4, -80);
+    drag(UIGestureRecognizerStateEnded, -35, -300);
+    UIViewPropertyAnimator *leaving = [controller valueForKey:@"notificationAnimator"];
+    check(leaving != nil && !touchDown(), "a committed dismissal is in flight and ignores a second gesture");
+    NSUInteger arrived = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"E" message:@"Incoming" avatar:portrait];
+    check(leaving.state != UIViewAnimatingStateActive && [controller isCurrentNotificationToken:arrived] &&
+          host.transform.ty == 0 && host.alpha == 1, "an arriving banner cancels the old exit and appears at its own resting position");
+    [controller dismissNotification];
     [controller setNotificationPreviewForDuration:8];
     check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
           [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
@@ -409,7 +473,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!atTarget) NSLog(@"edited %@ actual %@", NSStringFromCGRect(editedFrame), NSStringFromCGRect(actualFrame));
     check(atTarget, "the actual HUD frame settles to subpixel precision while editing");
     check(![controller touchTargetAtPoint:island.center fromView:root], "pass preview touches to the editor below");
-    check(![swipe.delegate gestureRecognizer:swipe shouldReceiveTouch:touch], "the editor sample ignores swipes");
+    check(!touchDown(), "the editor sample ignores notification drags");
     NSUInteger actual = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Actual"
                                                         message:@"Delivered" avatar:portrait avatarIsSender:YES awaitingPortrait:NO bulletinID:@"second"];
     [controller setNotificationPreviewForDuration:8];

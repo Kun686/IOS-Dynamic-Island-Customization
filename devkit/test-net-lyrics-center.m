@@ -361,6 +361,30 @@ int main(int argc, const char **argv) { @autoreleasepool {
     check(!m.netTimeline && !m.lyricsBridgeActive && [m.reportedLyric isEqual:@"新的现场句"], "late fallback cannot replace local lyrics");
     holdReplies = NO;
 
+    // A local player with no lookahead can explicitly request the rest of the score.
+    [IKPrefs shared].netUpcomingLyrics = YES;
+    mark = requests.count;
+    play(@{@"Title":@"晴天", @"Artist":@"周杰伦", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@1});
+    play(@{@"Title":@"晴天", @"Artist":@"故事的 小黄花！", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@30.4});
+    pump(0.7);
+    NSArray *score = m.netTimeline[@"lines"];
+    NSUInteger current = IKCurrentLyricIndex(score, 30.4);
+    check(requests.count == mark + 2 && current != NSNotFound && [m.currentLyricSource isEqual:@"systemLine"] &&
+          [m.reportedLyricCue[@"text"] isEqual:@"故事的 小黄花！"] && [m.reportedLyricCue[@"networkTimed"] boolValue],
+          "opt-in fetches a score while preserving local text and matching punctuation at the playhead");
+    check([[m contextBeforeLyric:NO] isEqual:[[score subarrayWithRange:NSMakeRange(current + 1, 8)] valueForKey:@"text"]],
+          "the matched score supplies the eight closest real future rows in order");
+    play(@{@"Title":@"晴天", @"Artist":@"别的版本", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@31});
+    check(![m contextBeforeLyric:NO].count, "mismatching local text cannot borrow future lines");
+    play(@{@"Title":@"晴天", @"Artist":@"故事的小黄花", @"Duration":@269.4, @"QueueIndex":@18, @"ElapsedTime":@30.5});
+    netEnabled = NO;
+    [m refreshLyricsBridge];
+    check(![m contextBeforeLyric:NO].count, "disabling network matching stops network lookahead");
+    [IKPrefs shared].netUpcomingLyrics = NO;
+    netEnabled = YES;
+    play(@{@"Title":@"新歌名", @"Artist":@"歌手", @"Duration":@190, @"QueueIndex":@19, @"ElapsedTime":@2});
+    check(![m contextBeforeLyric:NO].count && !m.netTimeline, "a new recording cannot inherit previous upcoming lyrics");
+
     // 10. 导出诊断只带白名单里的联网记录
     NSString *log = @"11-28 20:00:00 net lyrics app=com.tencent.QQMusic provider=qq result=hit lines=24 dt=0.4\n"
                     @"11-28 20:00:01 net lyrics app=com.netease.cloudmusic provider=netease result=cached lines=14 dt=-\n"

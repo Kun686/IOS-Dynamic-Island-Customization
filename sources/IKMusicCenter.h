@@ -23,12 +23,13 @@ extern NSString *const IKMusicDidChangeNotification;
 @property (nonatomic, readonly) BOOL lyricsBridgeActive;
 @property (nonatomic, readonly, copy) NSString *bridgeLyric;
 @property (nonatomic, readonly, copy) NSString *bridgeNextLyric;
+@property (nonatomic, readonly) NSUInteger nextLyricLineNumber; // One-based, zero after the final cue.
 @property (nonatomic, readonly, copy) NSString *bridgeTitle;
 @property (nonatomic, readonly) double bridgeLyricElapsed;
 @property (nonatomic, readonly) double bridgeLyricDuration;
 // 当前这一句里每个字的时间（相对这一句开始，秒）：start、end、location、length。只有整句时间时为 nil
 @property (nonatomic, readonly, copy) NSArray<NSDictionary *> *bridgeLyricWords;
-// Nearest first on either side of the current cue. Untimed metadata only has past lines.
+// Nearest first. A local single line can borrow successors from a score matched at the playhead.
 - (NSArray<NSString *> *)contextBeforeLyric:(BOOL)before;
 @property (nonatomic, readonly) NSUInteger lyricLineNumber; // One-based in the selected score, zero between cues.
 - (BOOL)refreshLyricsBridge;

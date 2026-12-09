@@ -101,7 +101,11 @@ NSString *const IKSystemIslandDidChangeNotification = @"IKSystemIslandDidChangeN
 @property (nonatomic, weak) UIView *container;
 @property (nonatomic, strong) NSTimer *notificationPreviewLease;
 @property (nonatomic, strong) IKPortraitDelivery *liveNotification, *testNotification;
-@property (nonatomic) NSUInteger notificationSwipeToken;
+@property (nonatomic, strong) UIView *portraitHost;
+@property (nonatomic, strong) UIViewPropertyAnimator *notificationAnimator;
+@property (nonatomic) NSUInteger notificationTouchToken, notificationDragToken;
+@property (nonatomic) CGFloat notificationDragOrigin;
+@property (nonatomic) BOOL notificationExiting, notificationExpiryPending;
 @property (nonatomic, weak) UIGestureRecognizer *feedbackPress;
 @property (nonatomic, weak) IKPortraitDelivery *displayedNotification;
 @property (nonatomic) BOOL previewScreenLocked;
@@ -252,19 +256,23 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (self.island) return;
     self.container = container;
 
+    // Keep interactive translation independent of the capsule's own resize/press animations.
+    self.portraitHost = [[UIView alloc] initWithFrame:container.bounds];
+    self.portraitHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [container addSubview:self.portraitHost];
     self.island = [IKIslandView new];
     self.island.alpha = 0;
-    [container addSubview:self.island];
+    [self.portraitHost addSubview:self.island];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
     UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
     longPress.minimumPressDuration = 0.45;
     longPress.allowableMovement = 18;
     [tap requireGestureRecognizerToFail:longPress];
-    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedNotification:)];
-    swipe.direction = UISwipeGestureRecognizerDirectionUp;
-    swipe.delegate = self;
-    [tap requireGestureRecognizerToFail:swipe];
-    [self.island addGestureRecognizer:swipe];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pannedNotification:)];
+    pan.maximumNumberOfTouches = 1;
+    pan.delegate = self;
+    [tap requireGestureRecognizerToFail:pan];
+    [self.island addGestureRecognizer:pan];
     [self.island addGestureRecognizer:tap];
     [self.island addGestureRecognizer:longPress];
     // 只用来跟踪“手指按下 / 抬起”，给按压反馈；和上面两个手势同时识别，互不影响
@@ -282,7 +290,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     self.miniHolder.userInteractionEnabled = NO;
     self.miniCover = [IKCoverView new];
     [self.miniHolder addSubview:self.miniCover];
-    [container addSubview:self.miniHolder];
+    [self.portraitHost addSubview:self.miniHolder];
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(glassMaterialChanged:) name:IKGlassMaterialDidChange object:nil];
@@ -350,12 +358,19 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     NSString *artist = m.recording ? IKLyricString(m.recording[@"artist"], 512) : m.artist;
     BOOL timed = m.lyricsBridgeActive && m.bridgeLyric.length;
     NSDictionary *cue = timed ? nil : m.reportedLyricCue;
-    if (!timed && !cue && (!m.inBriefLyricGap || [m.recording[@"live"] boolValue])) {
+    NSArray<NSString *> *following = [m contextBeforeLyric:NO];
+    BOOL preview = !timed && !cue && m.nextLyricLineNumber && following.count && ![m.recording[@"live"] boolValue];
+    if (preview) {
+        [self.island setLyricContextBefore:nil after:[following subarrayWithRange:NSMakeRange(1, following.count - 1)]
+                                lineNumber:m.nextLyricLineNumber playSession:m.recording[@"playSession"]];
+        [self.island setUpcomingLyric:following.firstObject title:m.bridgeTitle ?: song artist:artist];
+        return;
+    }
+    if (!timed && !cue && (!m.inBriefLyricGap || m.lyricsBridgeActive || [m.recording[@"live"] boolValue])) {
         [self.island setTitle:song subtitle:artist playing:m.isPlaying];
         return;
     }
-    [self.island setLyricContextBefore:[m contextBeforeLyric:YES] after:[m contextBeforeLyric:NO]
-                            lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
+    [self.island setLyricContextBefore:nil after:following lineNumber:m.lyricLineNumber playSession:m.recording[@"playSession"]];
     double rate = m.playbackSpeed;
     double speed = rate > 0 ? rate : 1;
     double duration = timed ? m.bridgeLyricDuration : [cue[@"duration"] doubleValue];
@@ -448,6 +463,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 - (void)setOrientation:(UIInterfaceOrientation)orientation {
     if (_orientation == orientation) return;
     _orientation = orientation;
+    [self resetNotificationDrag];
     // 方向变了：还在飞的那几条是按原来的方向摆的，直接收掉
     [self.flyStage removeAllItems];
 }
@@ -540,6 +556,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     delivery.sender = avatarIsSender;
     NSUInteger token = ++self.notifToken;
     delivery.token = token;
+    [self resetNotificationDrag];
     self.liveNotification = delivery;
     [self update];
     if (replay) [self.island playNotifEntrance];
@@ -551,7 +568,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)expireNotification:(NSUInteger)token {
-    if (token != self.liveNotification.token) return;
+    if (!token || token != self.liveNotification.token) return;
+    if (token == self.notificationDragToken) {
+        self.notificationExpiryPending = YES;
+        return;
+    }
     self.liveNotification = nil;
     [self update];
 }
@@ -607,11 +628,13 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)dismissNotification {
+    [self resetNotificationDrag];
     self.liveNotification = nil;
     [self update];
 }
 
 - (void)tapped:(UITapGestureRecognizer *)gesture {
+    if (self.notificationExiting) return;
     if (self.previewHasNotification && self.shownState == IKStateNotif) return;
     [IKPrefs log:[NSString stringWithFormat:@"interaction tap state=%ld notif=%d",
                   (long)self.shownState, self.notifActive]];
@@ -646,21 +669,101 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (NSUInteger)swipeableNotificationToken {
     if (self.shownState != IKStateNotif || self.suspended || ![self isPortrait] ||
-        UIInterfaceOrientationIsLandscape(self.orientation) || self.previewHasNotification) return 0;
+        UIInterfaceOrientationIsLandscape(self.orientation) || self.previewHasNotification || self.previewScreenLocked) return 0;
     return self.liveNotification.token;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    if (![gesture isKindOfClass:UISwipeGestureRecognizer.class]) return YES;
-    self.notificationSwipeToken = [self swipeableNotificationToken];
-    return self.notificationSwipeToken != 0;
+    if (![gesture isKindOfClass:UIPanGestureRecognizer.class]) return YES;
+    if (self.notificationExiting || gesture.numberOfTouches) return NO;
+    self.notificationTouchToken = [self swipeableNotificationToken];
+    return self.notificationTouchToken != 0;
 }
 
-- (void)swipedNotification:(UISwipeGestureRecognizer *)gesture {
-    NSUInteger token = self.notificationSwipeToken;
-    self.notificationSwipeToken = 0;
-    if (gesture.state == UIGestureRecognizerStateRecognized && token && token == [self swipeableNotificationToken])
-        [self expireNotification:token];
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    if (![gesture isKindOfClass:UIPanGestureRecognizer.class]) return YES;
+    UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gesture;
+    CGPoint direction = [pan translationInView:self.container];
+    if (CGPointEqualToPoint(direction, CGPointZero)) direction = [pan velocityInView:self.container];
+    return self.notificationTouchToken && self.notificationTouchToken == [self swipeableNotificationToken] &&
+        -direction.y > fabs(direction.x);
+}
+
+- (void)resetNotificationDrag {
+    if (self.notificationExpiryPending && self.liveNotification.token == self.notificationDragToken)
+        self.liveNotification = nil;
+    if (self.notificationAnimator.state == UIViewAnimatingStateActive) [self.notificationAnimator stopAnimation:YES];
+    self.notificationAnimator = nil;
+    self.notificationDragToken = self.notificationTouchToken = 0;
+    self.notificationExpiryPending = self.notificationExiting = NO;
+    self.portraitHost.transform = CGAffineTransformIdentity;
+    self.portraitHost.alpha = 1;
+}
+
+- (void)pannedNotification:(UIPanGestureRecognizer *)pan {
+    NSUInteger token = self.notificationTouchToken;
+    if (!token || token != [self swipeableNotificationToken] || self.notificationExiting) return;
+    UIView *host = self.portraitHost;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.notificationDragOrigin = host.transform.ty;
+        if (self.notificationAnimator.state == UIViewAnimatingStateActive) {
+            self.notificationDragOrigin = (host.layer.presentationLayer ?: host.layer).affineTransform.ty;
+            [self.notificationAnimator stopAnimation:YES];
+        }
+        self.notificationAnimator = nil;
+        self.notificationDragToken = token;
+    }
+    if (self.notificationDragToken != token) return;
+    CGFloat travel = MAX(1, MAX(CGRectGetMaxY(self.targetFrame), CGRectGetMaxY(self.miniHolder.frame)) + 6);
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged ||
+        pan.state == UIGestureRecognizerStateEnded) {
+        CGFloat y = MAX(-travel, MIN(0, self.notificationDragOrigin + [pan translationInView:self.container].y));
+        host.transform = CGAffineTransformMakeTranslation(0, y);
+        host.alpha = 1 + 0.25 * y / travel;
+    }
+    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled &&
+        pan.state != UIGestureRecognizerStateFailed) return;
+
+    CGFloat distance = -host.transform.ty;
+    CGFloat speed = -[pan velocityInView:self.container].y;
+    CGFloat threshold = MAX(14, MIN(32, self.targetFrame.size.height * 0.30));
+    BOOL dismiss = self.notificationExpiryPending || (pan.state == UIGestureRecognizerStateEnded && speed > -150 &&
+        (distance >= threshold || (distance >= 4 && speed >= 240)));
+    self.notificationExiting = dismiss;
+    self.notificationTouchToken = 0;
+    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
+    CGFloat endY = dismiss ? (reduced ? -distance : -travel) : 0;
+    CGFloat delta = endY - host.transform.ty;
+    CGFloat unitVelocity = fabs(delta) > 1 ? MAX(-2, MIN(6, -speed / delta)) : 0;
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:dismiss ? 1 : 0.92
+        initialVelocity:CGVectorMake(0, unitVelocity)];
+    UIViewPropertyAnimator *animator = reduced ? [[UIViewPropertyAnimator alloc] initWithDuration:0.14 curve:UIViewAnimationCurveEaseOut animations:nil]
+        : [[UIViewPropertyAnimator alloc] initWithDuration:dismiss ? 0.28 : 0.32 timingParameters:spring];
+    animator.userInteractionEnabled = YES;
+    self.notificationAnimator = animator;
+    [animator addAnimations:^{
+        host.transform = CGAffineTransformMakeTranslation(0, endY);
+        host.alpha = dismiss ? 0 : 1;
+    }];
+    __weak UIViewPropertyAnimator *owner = animator;
+    [animator addCompletion:^(UIViewAnimatingPosition position) {
+        if (self.notificationAnimator != owner || self.liveNotification.token != token) return;
+        if (dismiss) {
+            // The banner is already offscreen. Restore playback without retracting it a second time.
+            [self snapHidden];
+            self.shownState = IKStateHidden;
+            self.liveNotification = nil;
+        }
+        if (dismiss || self.notificationExpiryPending) {
+            [self resetNotificationDrag];
+        } else {
+            // Another finger may already be down while UIKit is deciding whether it is a pan.
+            self.notificationDragToken = 0;
+            self.notificationAnimator = nil;
+        }
+        [self update];
+    }];
+    [animator startAnimation];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
@@ -703,7 +806,7 @@ static NSString *IKStyleName(NSInteger style) {
 
 
 - (void)longPressed:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    if (gesture.state != UIGestureRecognizerStateBegan || self.notificationDragToken) return;
 
     BOOL music = self.shownState == IKStateLyric || self.shownState == IKStateLyricHang || self.shownState == IKStateMusicCompact;
     if (self.notifActive) {
@@ -798,12 +901,14 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
 
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
     IKIslandView *island = self.island;
-    if (self.previewHasNotification && self.shownState == IKStateNotif) return nil;
+    if (self.notificationExiting || (self.previewHasNotification && self.shownState == IKStateNotif)) return nil;
     if (!source || (source != island.window && source.window != island.window) || self.suspended || !island.superview ||
         self.shownState == IKStateHidden || island.hidden || !island.userInteractionEnabled) return nil;
     CALayer *visible = island.layer.presentationLayer ?: island.layer;
     if (visible.opacity < 0.01) return nil;
-    CGPoint local = [island.superview convertPoint:point fromView:source];
+    CALayer *hostLayer = island.superview.layer.presentationLayer, *sourceLayer = source.layer.presentationLayer;
+    CGPoint local = hostLayer && sourceLayer ? [hostLayer convertPoint:point fromLayer:sourceLayer] :
+        [island.superview convertPoint:point fromView:source];
     CGRect hit = CGRectInset(visible.frame, -8, -8);
     if (!CGRectContainsPoint(hit, local)) return nil;
     CGFloat radius = MIN(visible.cornerRadius + 8, MIN(hit.size.width, hit.size.height) / 2);
@@ -1342,6 +1447,8 @@ static NSInteger IKStateKind(IKState state) {
     // 系统岛展开时（长按、来电等）让开：那时用户要看、要点的是系统岛
     BOOL usable = p.enabled && !self.suspended && [self isPortrait] && ![self systemIslandState].expanded
         && CFAbsoluteTimeGetCurrent() >= self.yieldUntil;
+    if ((self.notificationTouchToken || self.notificationDragToken) && (!usable || ![self swipeableNotificationToken]))
+        [self resetNotificationDrag];
     BOOL musicOn = usable && (p.lyricEnabled || p.spinEnabled) && m.hasTrack
         && (m.isPlaying || CFAbsoluteTimeGetCurrent() < self.pauseGraceUntil);
     BOOL preview = usable && !self.notifActive && !self.previewScreenLocked &&

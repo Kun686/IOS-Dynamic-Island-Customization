@@ -235,6 +235,10 @@ struct AppearanceSettingsTest {
         check(Settings(dict: ["glassRefractionWidth": 21.0]).glassOptics.edgeWidth == 20, "allow wider refraction")
         check(!Settings(dict: ["netLyrics": true]).netLyrics && Settings(dict: ["networkFallbackWhenMissing": true]).netLyrics,
               "only the new optional fallback enables network matching after upgrading")
+        var fallback = Settings(dict: ["networkFallbackWhenMissing": true])
+        check(!fallback.netUpcomingLyrics, "existing network consent keeps current-line-only sessions local")
+        fallback.netUpcomingLyrics = true
+        check(Settings(dict: fallback.dict).netUpcomingLyrics, "the separate future-line query choice survives reopening")
         for style in CapsuleStyle.allCases {
             let v = CapsuleAdjustment(["width": 7, "height": -9])
             check(v.left == 3.5 && v.right == 3.5 && v.top == 0 && v.bottom == -9, "migrate signed legacy sizes")

@@ -196,6 +196,7 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.capsuleLayouts = adjustments;
     self.fitSystemIsland  = b(@"fitSystemIsland", YES);
     self.netLyrics      = b(@"networkFallbackWhenMissing", NO);
+    self.netUpcomingLyrics = b(@"networkForUpcomingLyrics", NO);
     self.wechatWorkLinkedAvatar = b(@"wechatWorkLinkedAvatar", NO);
     self.wechatLinkedAvatar = b(@"wechatLinkedAvatar", NO);
     self.douyinAvatarHost = [d[@"douyinAvatarHost"] isKindOfClass:NSString.class] ? d[@"douyinAvatarHost"] : @"";

@@ -232,6 +232,69 @@ static void testQQSeekLayout(IKMusicCenter *center) {
     });
     printf("QQ seek HUD: %lu layouts, headingY=%.2f activeY=%.2f pt, drift below 0.01 pt\n",
            (unsigned long)frames, headingY, activeY);
+
+    // A score with an 11-second instrumental. Feed it through the player entry point
+    // and inspect the real UIKit row, including the transition out of its preview.
+    [center clearPlayerScope];
+    bundle = @"com.tencent.QQMusic";
+    NSArray *verse = @[@"春天", @"海风", @"星光", @"明月", @"晚霞", @"晨雾", @"远山", @"潮声", @"渔火", @"白帆", @"蓝天", @"归途"];
+    NSMutableArray *qrc = [NSMutableArray array];
+    for (NSUInteger i = 0; i < verse.count; i++) {
+        NSString *text = verse[i];
+        NSUInteger ms = i ? 15000 + (i - 1) * 3000 : 2000;
+        [qrc addObject:[NSString stringWithFormat:@"[%lu,2000]%@(%lu,1000)%@(%lu,1000)",
+            (unsigned long)ms, [text substringToIndex:1], (unsigned long)ms, [text substringFromIndex:1], (unsigned long)(ms + 1000)]];
+    }
+    NSArray *lines = IKParseTimedLyrics([qrc componentsJoinedByString:@"\n"], 60);
+    NSString *path = IKPlayerLyricsPath(bundle);
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    check([@{@"bundleID":bundle, @"title":@"间奏测试", @"artist":@"歌手", @"duration":@60, @"lines":lines, @"source":@"hostModel"}
+           writeToFile:path atomically:YES], "deliver the complete instrumental-gap fixture");
+    island.lyricEffect = 1;
+    island.liquidGlass = YES;
+    island.lyricBaseColor = [UIColor colorWithRed:0.3 green:0.8 blue:0.2 alpha:0.6];
+    NSDictionary *(^display)(double, BOOL) = ^NSDictionary *(double seconds, BOOL running) {
+        playing = running;
+        metadata = @{@"Title":@"间奏测试", @"Artist":@"歌手", @"Duration":@60, @"ElapsedTime":@(seconds), @"PlaybackRate":@(running)};
+        [center refresh];
+        [controller refreshLyricText];
+        [island layoutIfNeeded];
+        return [island playbackGeometryForLyricRow:2];
+    };
+    check([display(0.5, YES)[@"lyricTiming"] isEqual:@"upcoming"] && [[active valueForKey:@"text"] isEqual:verse[0]],
+          "the introduction displays the real first cue");
+    display(3, YES);
+    NSArray *future = [verse subarrayWithRange:NSMakeRange(2, 8)];
+    for (NSNumber *position in @[@4.1, @10, @14.99]) {
+        NSDictionary *geometry = display(position.doubleValue, position.doubleValue < 10);
+        UILabel *base = [active valueForKey:@"baseLabel"], *top = [active valueForKey:@"topLabel"];
+        check([geometry[@"lyricTiming"] isEqual:@"upcoming"] && ![geometry[@"fillEnabled"] boolValue] &&
+              [base.text isEqual:verse[1]] && CGColorGetAlpha(base.textColor.CGColor) == 1 &&
+              top.hidden && ![[active valueForKey:@"fillMask"] animationForKey:@"ik.fill"],
+              "a playing or paused long gap shows opaque unsung text without a moving word mask");
+        check([[island valueForKey:@"lyricsAfter"] isEqual:future] && [geometry[@"contextRows"] unsignedIntegerValue] >= 2,
+              "the preview consumes one upcoming cue and lists only its successors underneath");
+    }
+    CGFloat previewY = CGRectGetMidY([active convertRect:active.bounds toView:host]);
+    NSDictionary *onset = display(15, NO);
+    CALayer *mask = [active valueForKey:@"fillMask"];
+    check([onset[@"lyricTiming"] isEqual:@"word"] && [onset[@"wordCount"] intValue] == 2 && [onset[@"fillEnabled"] boolValue] &&
+          mask && mask.transform.m11 < 0.02 && [[island valueForKey:@"lyricsAfter"] isEqual:future] &&
+          fabs(CGRectGetMidY([active convertRect:active.bounds toView:host]) - previewY) < 0.01,
+          "at vocal onset the same preview row starts filling from zero without a second row shift");
+    display(16, NO);
+    CGFloat glyphWidth = [@"海" sizeWithAttributes:@{NSFontAttributeName:[active valueForKey:@"font"]}].width;
+    CGFloat filledWidth = mask.bounds.size.width * mask.transform.m11;
+    printf("Word boundary at 16s: %.2f pt of ink, first glyph %.2f pt\n", filledWidth, glyphWidth);
+    check(fabs(filledWidth - glyphWidth) < 0.2, "at the word boundary the mask ends at the first glyph's advance");
+    check([display(8, NO)[@"lyricTiming"] isEqual:@"upcoming"] && [[active valueForKey:@"text"] isEqual:verse[1]],
+          "rewinding into the gap reinstates its next unsung cue");
+    check([display(45, NO)[@"contextRows"] integerValue] == 0 && [[active valueForKey:@"text"] isEqual:verse.lastObject],
+          "the final sung line has no fabricated successors");
+    display(52, NO);
+    check([[active valueForKey:@"text"] isEqual:@"歌手"] && [[heading valueForKey:@"text"] isEqual:@"间奏测试"],
+          "after the last cue track identity returns");
+    puts("Forward lyrics HUD: intro, 11-second gap, pause, exact word onset, rewind and outro passed");
 }
 #endif
 
@@ -571,8 +634,8 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     check([snapshot writeToFile:path atomically:YES], "deliver a karaoke snapshot");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@0.2};
     [center refresh];
-    check(center.lyricsBridgeActive && !center.bridgeLyric && !center.inBriefLyricGap,
-          "a known score waiting for its first line shows track metadata in the intro");
+    check(center.lyricsBridgeActive && !center.bridgeLyric && center.nextLyricLineNumber == 1 &&
+          [[center contextBeforeLyric:NO] isEqual:@[@"上句", @"下句"]], "the intro exposes the first unsung cue and its successor");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@2.5};
     [center refresh];
     NSArray<NSDictionary *> *words = center.bridgeLyricWords;
@@ -587,16 +650,17 @@ static void testKaraokeBridge(IKMusicCenter *center, NSString *player) {
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@5};
     [center refresh];
     check(!center.bridgeLyric.length && !center.bridgeLyricWords && center.inBriefLyricGap,
-          "between timed lines leave the lyric row free during the brief gap");
+          "between timed lines the completed cue no longer supplies a word clock");
     check(![center contextBeforeLyric:YES].count && [[center contextBeforeLyric:NO] isEqual:@[@"下句"]],
-          "a breath keeps the upcoming line in its existing slot from the same score");
+          "a breath exposes the next cue from the same score");
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98, @"QueueIndex":@3, @"ElapsedTime":@6.5};
     [center refresh];
     playing = NO;
     metadata = @{@"ExternalContentIdentifier":@"karaoke", @"Title":@"逐字", @"Artist":@"歌手", @"Duration":@98,
                  @"QueueIndex":@3, @"ElapsedTime":@7.95};
     [center refresh];
-    check(!center.inBriefLyricGap, "a long instrumental in a known score restores metadata before the next lyric");
+    check(!center.inBriefLyricGap && center.nextLyricLineNumber == 2 && [[center contextBeforeLyric:NO] isEqual:@[@"下句"]],
+          "the next cue remains available beyond the short metadata grace period");
     check(!center.bridgeLyric, "paused just before the second line");
     [IKPrefs shared].lyricShift = 0.1;
     [center refreshLyricTiming];

@@ -803,8 +803,8 @@ static void verifyAdaptiveLyrics(void) {
                 count++;
                 check(CGRectGetMinY(label.frame) >= top && CGRectContainsRect(v.bounds, label.frame) &&
                       !CGRectIntersectsRect(label.frame, currentRow.frame), "neighbor avoids cutout and active cue");
-                if ([label.text isEqual:@"上一句"]) check(CGRectGetMaxY(label.frame) <= CGRectGetMinY(currentRow.frame), "past above active");
-                if ([label.text isEqual:@"下一句"]) check(CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame), "future below active");
+                check(label.tag == (NSInteger)count && [label.text isEqual:(@[@"下一句", @"随后", @"结尾"])[count - 1]] &&
+                      CGRectGetMinY(label.frame) >= CGRectGetMaxY(currentRow.frame), "only upcoming lyrics appear below the active row in score order");
             }
             check([current.text isEqual:@"当前句"] && (height.doubleValue == 60 ? count == 0 : count >= 3),
                   "growing and shrinking the capsule changes only the number of neighbor rows");
@@ -829,11 +829,12 @@ static void verifyAdaptiveLyrics(void) {
             for (UILabel *label in [v valueForKey:@"contextLabels"]) {
                 if (label.hidden) continue;
                 visible++;
-                check([label.text isEqual:verse[(NSInteger)index + label.tag]] &&
+                check(label.tag == (NSInteger)visible && label.tag <= (NSInteger)future.count && [label.text isEqual:future[visible - 1]] &&
                       near(CGRectGetMidY(label.frame), activeY + label.tag * pitch, 0.01),
                       "neighbor text stays on its own evenly spaced baseline after a seek");
             }
-            check(visible > 0, "expanded timeline shows neighbors at both ends");
+            check(visible >= MIN(2, future.count) && visible <= future.count,
+                  "a large capsule shows at least three lyrics when available, two at the penultimate cue and one at the last");
             NSDictionary *geometry = [v playbackGeometryForLyricRow:2];
             check([geometry[@"contextRows"] unsignedIntegerValue] == visible &&
                   [geometry[@"availableBefore"] unsignedIntegerValue] == past.count &&
@@ -856,7 +857,7 @@ static void verifyAdaptiveLyrics(void) {
                   near(CGRectGetMidY(title), CGRectGetMidY(headingFrame), 0.01),
                   "losing and reacquiring all neighbors during rewind keeps both screen-space anchors");
             NSUInteger count = [[v playbackGeometryForLyricRow:2][@"contextRows"] unsignedIntegerValue];
-            check(count == (hasScore.boolValue ? 2 : 0), "only the actual neighbors occupy the reserved rows");
+            check(count == (hasScore.boolValue ? 1 : 0), "reacquiring one future cue adds precisely one row");
         }
         [v setLyricContextBefore:@[@"上一句", @"更早"] after:@[@"下一句", @"随后", @"结尾"]];
         [v setLyric:@"当前句" title:@"曲名" lineDuration:6 elapsed:2 playing:NO];
@@ -869,6 +870,15 @@ static void verifyAdaptiveLyrics(void) {
         [v layoutContentForSize:v.bounds.size];
         check(near(CGRectGetMidY(row.frame), oldY, 0.21) && near(CGRectGetMidY(heading.frame), oldHeading, 0.21),
               "a subpoint shell resize across a row threshold cannot jump the text by half a line");
+        for (NSUInteger available = 1; available <= 2; available++) {
+            CGFloat height = (covers.boolValue ? v.cutoutBand + 3 : 4) + 5 + CGRectGetHeight(heading.frame) + (1 + available) * pitch + 0.5;
+            v.frame = CGRectMake(0, 0, 360, height);
+            [v layoutContentForSize:v.bounds.size];
+            NSArray<UILabel *> *labels = [v valueForKey:@"contextLabels"];
+            check([[v playbackGeometryForLyricRow:2][@"contextRows"] unsignedIntegerValue] == available &&
+                  [labels[0].text isEqual:@"下一句"] && (available == 1 || [labels[1].text isEqual:@"随后"]),
+                  "two- and three-lyric heights use every available slot for the closest successors");
+        }
     }
     v.lyricLines = 1;
     v.titleColor = UIColor.whiteColor;
@@ -1119,8 +1129,9 @@ static void verifyExpandedLyricClipping(void) {
         for (NSNumber *offset in @[@-10, @10]) {
             v.lyricOffsetY = offset.doubleValue;
             [v layoutContentForSize:expanded.size];
-            check(band.hidden && CGRectContainsRect(v.bounds, row.frame) && row.superview == [v valueForKey:@"textPlane"],
-                  "a lone lyric at either vertical limit uses the full ordinary row");
+            CGRect lone = [row convertRect:row.bounds toView:band];
+            check(!band.hidden && CGRectContainsRect(band.bounds, lone) && ![[v playbackGeometryForLyricRow:1][@"contextRows"] integerValue],
+                  "a lone lyric at either vertical limit remains fully visible on its expanded baseline");
         }
     }
 }
@@ -1157,7 +1168,7 @@ static void verifyLyricChanges(void) {
         visible++;
     }
     check(visible >= 3, "expanded test exercises several neighbor rows");
-    UIView *neighborBefore = [content viewWithTag:-1];
+    UIView *neighborBefore = [content viewWithTag:2];
     CGRect oldNeighbor = [neighborBefore convertRect:neighborBefore.bounds toView:clip];
     elapsed = 0;
     show(3);
@@ -1168,7 +1179,7 @@ static void verifyLyricChanges(void) {
           [exit.toValue doubleValue] == -[move.fromValue doubleValue] && move.duration == exit.duration &&
           ![content.layer animationForKey:@"ik.lyricFade"] && [row.layer animationForKey:@"ik.lyricFade"] &&
           [out.layer animationForKey:@"ik.lyricFade"], "adjacent lyrics slide together while the active role crossfades");
-    UIView *neighborAfter = [content viewWithTag:-2];
+    UIView *neighborAfter = [content viewWithTag:1];
     check(![neighborAfter.layer animationForKey:@"ik.lyricFade"],
           "a shared lyric label moves at its full opacity");
     CGRect newNeighbor = [neighborAfter convertRect:neighborAfter.bounds toView:clip];

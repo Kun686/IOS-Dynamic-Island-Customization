@@ -73,6 +73,7 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
 - (void)setLyric:(NSString *)lyric title:(NSString *)title artist:(NSString *)artist words:(NSArray<NSDictionary *> *)words
     lineDuration:(double)lineDuration elapsed:(double)elapsed playing:(BOOL)playing;
+- (void)setUpcomingLyric:(NSString *)lyric title:(NSString *)title artist:(NSString *)artist;
 - (void)setLyricContextBefore:(NSArray<NSString *> *)before after:(NSArray<NSString *> *)after;
 - (void)setLyricContextBefore:(NSArray<NSString *> *)before after:(NSArray<NSString *> *)after
                    lineNumber:(NSUInteger)number playSession:(NSString *)session;
