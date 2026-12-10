@@ -168,6 +168,7 @@ static inline IKCodeDisplayStyle IKCodeStyleForValue(NSInteger value) {
 - (void)showCopyReceipt:(NSString *)message;
 - (void)showCopyFailure;
 - (void)showCopyIssue:(NSString *)message;
+- (void)offerForegroundCopy:(NSString *)message;
 - (void)retract;
 - (void)clear;
 @end

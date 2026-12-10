@@ -27,17 +27,39 @@ static inline uint64_t IKBeadTestNonce(void) {
     int token = IKBeadNotifyToken();
     return token >= 0 && notify_get_state(token, &value) == NOTIFY_STATUS_OK ? value : 0;
 }
-static inline uint64_t IKBeadBeginCopyTest(void) {
+static const uint64_t IKBeadForegroundSampleFlag = UINT64_C(1) << 63;
+static inline BOOL IKBeadIsForegroundSample(uint64_t challenge) {
+    return (challenge & IKBeadForegroundSampleFlag) != 0;
+}
+static inline uint64_t IKBeadBeginCopyTestMode(BOOL foreground) {
     int token = IKBeadNotifyToken();
     if (token < 0) return 0;
     uint64_t value = 1 + arc4random_uniform(99999999);
-    if (IKBeadTestNonce() == value) value = value % 99999999 + 1;
+    if ((IKBeadTestNonce() & ~IKBeadForegroundSampleFlag) == value) value = value % 99999999 + 1;
+    if (foreground) value |= IKBeadForegroundSampleFlag;
     return notify_set_state(token, value) == NOTIFY_STATUS_OK ? value : 0;
 }
+static inline uint64_t IKBeadBeginCopyTest(void) {
+    return IKBeadBeginCopyTestMode(NO);
+}
 static inline NSString * _Nullable IKBeadSampleText(uint64_t challenge) {
+    challenge &= ~IKBeadForegroundSampleFlag;
     if (!challenge || challenge > 99999999) return nil;
     return [NSString stringWithFormat:@"%08u", (unsigned)challenge];
 }
 static inline BOOL IKBeadMatchesSample(uint64_t challenge, NSString * _Nullable pasted) {
     return [IKBeadSampleText(challenge) isEqualToString:pasted];
+}
+
+// Never read the previous clipboard contents. Only the recipient can confirm a paste.
+static inline NSString *IKWriteCodeText(NSString *text) {
+    @try {
+        UIPasteboard *board = UIPasteboard.generalPasteboard;
+        if (!board) return @"unavailable";
+        NSInteger before = board.changeCount;
+        [board setItems:@[@{@"public.utf8-plain-text":text}] options:@{UIPasteboardOptionLocalOnly:@YES,
+            UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
+        if (board.changeCount == before) return @"unchanged";
+        return board.hasStrings ? @"written" : @"noText";
+    } @catch (__unused NSException *exception) { return @"exception"; }
 }

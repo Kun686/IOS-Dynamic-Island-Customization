@@ -311,6 +311,7 @@ struct Settings {
     var beadHaptics = true
     var beadHideCaptured = true
     var beadTapCopy = true
+    var beadCopyInForeground = false
     var beadCopyVerifiedEnvironment = ""
     var lyric = true
     var spin = true
@@ -467,6 +468,7 @@ struct Settings {
         beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics
         beadHideCaptured = d["beadHideCaptured"] as? Bool ?? beadHideCaptured
         beadTapCopy = d["beadTapCopy"] as? Bool ?? beadTapCopy
+        beadCopyInForeground = d["beadCopyInForeground"] as? Bool ?? false
         beadCopyVerifiedEnvironment = d["beadCopyVerifiedEnvironment"] as? String ?? ""
         accent = d["accent"] as? String ?? accent
     }
@@ -477,6 +479,7 @@ struct Settings {
             "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay, "codeStyle": codeStyle,
             "beadColorMode": beadColorMode, "beadColor": beadColor, "beadHaptics": beadHaptics,
             "beadHideCaptured": beadHideCaptured, "beadTapCopy": beadTapCopy,
+            "beadCopyInForeground": beadCopyInForeground,
             "beadCopyVerifiedEnvironment": beadCopyVerifiedEnvironment,
             "pauseStops": pauseStops, "lyricLines": lyricLines, "showPastLyrics": showPastLyrics,
             "lyricAlignment": lyricAlignment, "defaultMusicView": defaultMusicView,

@@ -1401,6 +1401,8 @@ static void testNativeSync(void) {
     line = [line stringByAppendingString:@"11-29 12:00:09 glass material=mesh\n11-29 12:00:10 glass material=thermal\n11-29 12:00:11 glass material=unknown-value\n11-29 12:00:12 glass material=meshConfigured\n11-29 12:00:13 glass material=transition\n"];
     NSMutableString *noisy = [line mutableCopy];
     [noisy appendString:@"11-29 12:00:10 code copy kind=live result=unchanged\n"
+                         "11-29 12:00:10 code copy kind=live result=foregroundWritten\n"
+                         "11-29 12:00:10 code copy kind=live result=foregroundDenied raw=private-copy-data\n"
                          "11-29 12:00:11 code copy kind=sample result=written\n"
                          "11-29 12:00:12 code copy kind=live result=exception raw=private-copy-data\n"];
     [noisy appendString:@"11-29 12:00:13 lyrics timeline app=com.tencent.QQMusic source=none lines=0 karaoke=0 reload=qqOff\n"
@@ -1414,7 +1416,7 @@ static void testNativeSync(void) {
         [noisy appendString:@"11-29 12:00:14 glass material=transition\n11-29 12:00:15 glass material=meshConfigured\n"];
     [noisy writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     report = [IKMusicCenter playbackDiagnosticReport];
-    check([report containsString:@"code copy kind=live result=unchanged"] &&
+    check([report containsString:@"code copy kind=live result=foregroundWritten"] && [report containsString:@"code copy kind=live result=unchanged"] &&
           [report containsString:@"code copy kind=sample result=written"] && ![report containsString:@"private-copy-data"],
           "clipboard diagnostics export only the enumerated outcome, never payload data");
     check([report containsString:@"glass material=mesh"] && [report containsString:@"glass material=thermal"] &&

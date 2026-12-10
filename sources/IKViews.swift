@@ -417,6 +417,15 @@ struct BeadSettingsForm: View {
         }.buttonStyle(.plain)
     }
 
+    private func startCopyTest(foreground: Bool) {
+        if !foreground && !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
+        copyChallenge = IKBeadBeginCopyTestMode(foreground)
+        guard copyChallenge != 0 else { testMessage = "示例请求未送达，请重新测试。"; return }
+        testMessage = nil
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.islandkit.beads/copy-test" as CFString), nil, nil, true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             group {
@@ -453,26 +462,30 @@ struct BeadSettingsForm: View {
                 toggle("录屏时隐藏", $store.s.beadHideCaptured)
                 toggle("触感反馈", $store.s.beadHaptics)
                 toggle("点按复制", $store.s.beadTapCopy)
+                if store.s.beadTapCopy { toggle("直接在灵动岛前台复制", $store.s.beadCopyInForeground) }
                 if hud.state == .running {
                     Button("测试复制示例号码") {
-                        if !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
-                        copyChallenge = IKBeadBeginCopyTest()
-                        guard copyChallenge != 0 else { testMessage = "示例请求未送达，请重新测试。"; return }
-                        testMessage = nil
-                        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                            CFNotificationName("com.islandkit.beads/copy-test" as CFString), nil, nil, true)
+                        startCopyTest(foreground: false)
                     }.frame(minHeight: 44)
                     if copyChallenge != 0 {
                         let request = copyChallenge
+                        if !IKBeadIsForegroundSample(request) {
+                            Button("改测前台复制") { startCopyTest(foreground: true) }.frame(minHeight: 44)
+                        }
                         PasteButton(payloadType: String.self) { strings in
                             guard scenePhase == .active, copyChallenge == request else { return }
-                            guard strings.count == 1, IKBeadMatchesSample(request, strings.first),
-                                  let environment = IKBeadCopyEnvironment() else {
+                            guard strings.count == 1, IKBeadMatchesSample(request, strings.first) else {
                                 testMessage = "粘贴内容与本次示例不符。请重新测试，再粘贴新的示例号码。"
                                 return
                             }
-                            store.s.beadCopyVerifiedEnvironment = environment
-                            testMessage = "已验证跨应用复制。"
+                            if IKBeadIsForegroundSample(request) {
+                                testMessage = "前台复制的示例号码核对成功。"
+                            } else if let environment = IKBeadCopyEnvironment() {
+                                store.s.beadCopyVerifiedEnvironment = environment
+                                testMessage = "已验证跨应用复制。"
+                            } else {
+                                testMessage = "示例号码相符，未能记录当前版本。"
+                            }
                             copyChallenge = 0
                         }.frame(minHeight: 44)
                     }
@@ -480,12 +493,13 @@ struct BeadSettingsForm: View {
             }
             Group {
                 if let testMessage { Text(testMessage) }
-                else if copyChallenge != 0 { Text("先轻点屏幕顶部的示例号码，再点这里的「粘贴」核对本次号码。") }
+                else if copyChallenge != 0 { Text("轻点顶部示例，再点「粘贴」核对号码。悬浮窗写入失败时可改测前台复制。") }
                 else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
+                else if store.s.beadCopyInForeground { Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。") }
                 else if let environment = IKBeadCopyEnvironment(), store.s.beadCopyVerifiedEnvironment == environment {
                     Text("已验证跨应用复制。号码在本机剪贴板最多保留一分钟。")
                 } else {
-                    Text("轻点验证码会尝试复制。写入成功后，号码在本机剪贴板最多保留一分钟。可在悬浮窗运行时测试跨应用粘贴。")
+                    Text("轻点验证码复制。若粘贴不出来，再点号码打开灵动岛，由前台复制。号码在本机剪贴板最多保留一分钟。")
                 }
             }.font(.footnote).foregroundStyle(.secondary)
         }

@@ -2951,7 +2951,7 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
     CGAffineTransform _panelTransform;
     CGFloat _receiptOpacity, _panelOpacity, _lineOpacity, _neckOpacity, _trailOpacity;
     NSInteger _lastReturningPearl;
-    BOOL _reduced, _classic, _settled;
+    BOOL _reduced, _classic, _settled, _offersForegroundCopy;
 }
 
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
@@ -3074,11 +3074,13 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
 - (BOOL)openFailureSource {
     if (!self.onOpenSource || _failure.hidden || self.hidden || !_code || _phase != IKBeadFalling) return NO;
     if (self.onOpenSource()) return YES;
-    [self showCopyIssue:@"来源未打开"];
+    [self showCopyIssue:@"来源未打开" foreground:_offersForegroundCopy];
     return NO;
 }
 - (void)tap:(UITapGestureRecognizer *)tap {
-    if (self.onOpenSource && !_failure.hidden && CGRectContainsPoint(_failure.frame, [tap locationInView:self])) {
+    CGPoint point = [tap locationInView:self];
+    if (self.onOpenSource && !_failure.hidden && CGRectContainsPoint(_failure.frame, point) &&
+        (!_offersForegroundCopy || point.x >= CGRectGetMidX(_failure.frame))) {
         [self openFailureSource];
     } else {
         [self accessibilityActivate];
@@ -3137,12 +3139,22 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
     [self showCopyIssue:@"复制失败"];
 }
 - (void)showCopyIssue:(NSString *)message {
+    [self showCopyIssue:message foreground:NO];
+}
+- (void)offerForegroundCopy:(NSString *)message {
+    [self showCopyIssue:message foreground:YES];
+}
+- (void)showCopyIssue:(NSString *)message foreground:(BOOL)foreground {
     if (_phase != IKBeadFalling || !_code) return;
     if (_failure.hidden) _hintBeforeFailure = self.accessibilityHint;
+    _offersForegroundCopy = foreground;
     _failureUntil = CACurrentMediaTime() + 8;
     _link.paused = NO;
-    _failure.text = [message stringByAppendingString:self.onOpenSource ? @" · 打开来源应用" : @" · 点按重试"];
-    self.accessibilityHint = [message stringByAppendingString:self.onOpenSource
+    _failure.numberOfLines = foreground ? 2 : 1;
+    _failure.text = foreground ? [message stringByAppendingString:self.onOpenSource ? @"\n前台复制　·　打开来源" : @"\n点号码前台复制"] :
+        [message stringByAppendingString:self.onOpenSource ? @" · 打开来源应用" : @" · 点按重试"];
+    self.accessibilityHint = foreground ? [message stringByAppendingString:@"，轻点号码打开灵动岛，在前台复制。"] :
+        [message stringByAppendingString:self.onOpenSource
         ? @"，轻点号码重试，也可打开来源应用" : @"，轻点号码重试，或向上轻扫收回"];
     if (self.onOpenSource) {
         __weak IKCodeBeadsView *weak = self;
@@ -3265,14 +3277,14 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
     double remaining = _stay > 0 ? IKUnit(1 - MAX(0, t - settled) / _stay) : 1;
     CGFloat width = (span - 12) * fit * remaining;
     _countdown.frame = CGRectMake(cx-width/2, row+d/2+7, width, 2);
-    _failure.hidden = _phase != IKBeadFalling || now >= _failureUntil;
+    _failure.hidden = _phase != IKBeadFalling || (now >= _failureUntil && !_offersForegroundCopy);
     if (_failure.hidden && _phase == IKBeadFalling && _failureUntil > 0) {
         self.accessibilityHint = _hintBeforeFailure;
         self.accessibilityCustomActions = nil;
         _hintBeforeFailure = nil;
         _failureUntil = 0;
     }
-    _failure.bounds = CGRectMake(0, 0, MIN(self.bounds.size.width, self.onOpenSource ? 172 : 134), self.onOpenSource ? 44 : 22);
+    _failure.bounds = CGRectMake(0, 0, MIN(self.bounds.size.width, self.onOpenSource ? 172 : 134), self.onOpenSource || _offersForegroundCopy ? 44 : 22);
     _failure.center = CGPointMake(cx, row+d/2+4+_failure.bounds.size.height/2);
     _countdown.alpha = _phase == IKBeadFalling
         ? (_stay > 0 && _failure.hidden ? 0.8 * IKUnit((t - settled)/0.18) : 0)
@@ -3391,7 +3403,8 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
         _orbitTrail.opacity = _reduced ? 0 : _phase == IKBeadFalling ? 0.74 : _trailOpacity*(1-IKBeadEase(phaseTime/0.12));
     }
     _link.preferredFramesPerSecond = _phase == IKBeadFalling && t > settled + 1.4 ? 30 : 60;
-    _link.paused = (_reduced || _panel || _orbitTrail) && _failure.hidden && _stay == 0 && !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
+    _link.paused = (_reduced || _panel || _orbitTrail) && (_failure.hidden || _offersForegroundCopy) && _stay == 0 &&
+        !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
     [CATransaction commit];
 }
 @end

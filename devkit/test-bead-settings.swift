@@ -53,6 +53,7 @@ struct BeadSettingsCapture {
                         fputs("FAIL missing 点按复制 row (running=\(status.state == .running), enabled=\(enabled))\n", stderr)
                         exit(1)
                     }
+                    precondition(text.contains("直接在灵动岛前台复制") == enabled)
                     precondition(text.contains("测试复制示例号码") == (status.state == .running),
                                  "Only a running HUD can present the sample")
                     precondition(text.contains("已验证跨应用复制") == (enabled && saved == environment),
@@ -63,6 +64,12 @@ struct BeadSettingsCapture {
         }
         store.s.beadCopyVerifiedEnvironment = ""
         store.s.beadTapCopy = true
+        store.s.beadCopyInForeground = true
+        let foreground = Store(preferencesPath: fixture.path)
+        precondition(foreground.s.beadCopyInForeground && foreground.s.beadCopyVerifiedEnvironment.isEmpty)
+        let foregroundPage = try pageText(store: foreground, hud: running)
+        precondition(foregroundPage.contains("切回需要填码的应用"))
+        store.s.beadCopyInForeground = false
         print("Copy settings: row visible in 16/16 states; opt-out persists on reopen; sample button and footer passed")
     }
 

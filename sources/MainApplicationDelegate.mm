@@ -8,12 +8,17 @@
 #import "MainApplicationDelegate.h"
 #import "MainApplication.h"
 #import "RootViewController.h"
+#import "IKForegroundCopy.h"
+#import "IKBeadCopy.h"
+#import "IKPrefs.h"
 
 #import "HUDHelper.h"
 #import "TrollSpeed-Swift.h"
 
 @implementation MainApplicationDelegate {
     RootViewController *_rootViewController;
+    IKLocalSocketListener *_copyListener;
+    NSUInteger _copyActivation;
 }
 
 - (instancetype)init {
@@ -87,6 +92,23 @@
     log_debug(OS_LOG_DEFAULT, "- [MainApplicationDelegate applicationDidBecomeActive:%{public}@]", application);
 
     __weak typeof(self) weakSelf = self;
+    ++_copyActivation;
+    if (!_copyListener) {
+        _copyListener = IKListenForCodeCopy(IKForegroundCopyDirectory, ^NSUInteger{
+            MainApplicationDelegate *owner = weakSelf;
+            if (!owner || application.applicationState != UIApplicationStateActive || !application.protectedDataAvailable) return 0;
+            return owner->_copyActivation;
+        }, ^BOOL(NSString *code, BOOL sample) {
+            IKPrefs *prefs = IKPrefs.shared;
+            [prefs reload];
+            if (!prefs.enabled || (prefs.beadHideCaptured && UIScreen.mainScreen.isCaptured)) return NO;
+            if (sample) {
+                uint64_t nonce = IKBeadTestNonce();
+                if (!IKBeadIsForegroundSample(nonce) || !IKBeadMatchesSample(nonce, code)) return NO;
+            } else if (!prefs.beadsEnabled || !prefs.beadTapCopy) return NO;
+            return [IKWriteCodeText(code) isEqualToString:@"written"];
+        });
+    }
     dispatch_async(dispatch_get_main_queue(), ^(void) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         [strongSelf->_rootViewController reloadMainButtonState];

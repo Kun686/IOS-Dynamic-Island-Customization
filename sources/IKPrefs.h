@@ -14,6 +14,7 @@ static inline NSArray<NSString *> *IKBeadSourceIDs(void) {
              @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"];
 }
 #define IKDataDir @"/var/mobile/Library/IslandKit"
+#define IKForegroundCopyDirectory [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"CodeCopy"] isDirectory:YES]
 #define IKPlaybackDirectoryName "Playback"
 
 // 系统各层在 SpringBoard 里的场景层级（iOS 16.6 的 SpringBoard.framework 里读到的常量）：
@@ -36,6 +37,7 @@ typedef struct {
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) BOOL notifEnabled;
 @property (nonatomic) BOOL beadsEnabled, beadHaptics, beadHideCaptured, beadTapCopy;
+@property (nonatomic) BOOL beadCopyInForeground;
 @property (nonatomic, readonly) BOOL beadCopyVerified;
 @property (nonatomic, copy) NSSet<NSString *> *beadSources;
 @property (nonatomic) NSInteger beadStay, beadColorMode, codeStyle;
