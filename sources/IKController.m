@@ -150,6 +150,15 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 @implementation IKPortraitDelivery
 @end
 
+static BOOL IKOpenNotificationApp(NSString *bundle) {
+    if (!bundle.length) return NO;
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    SEL shared = NSSelectorFromString(@"defaultWorkspace"), open = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (![cls respondsToSelector:shared]) return NO;
+    id workspace = ((id (*)(id, SEL))objc_msgSend)(cls, shared);
+    return [workspace respondsToSelector:open] && ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, open, bundle);
+}
+
 @interface IKBeadDelivery : NSObject
 @property (nonatomic, copy) NSString *code, *bundle, *bulletinID;
 @property (nonatomic) NSUInteger token;
@@ -222,7 +231,7 @@ static NSString *IKCodeInPreview(NSString *title, NSString *subject, NSString *b
 - (void)update;
 - (void)updateIsland;
 - (void)playTransitionDemo;
-- (void)previewBeadCopy;
+- (void)previewBeadCopy:(uint64_t)challenge;
 - (void)refreshNotificationPreviewLease;
 @property (nonatomic) NSUInteger previewReadRevision;
 @property (nonatomic) BOOL readingPreviewLease;
@@ -243,7 +252,7 @@ static void IKDemoRequested(CFNotificationCenterRef c, void *o, CFStringRef n, c
 }
 
 static void IKBeadTestRequested(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef i) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared previewBeadCopy]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ [IKController.shared previewBeadCopy:IKBeadTestNonce()]; });
 }
 
 static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void *observer, CFStringRef name,
@@ -568,29 +577,36 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     IKPrefs *p = IKPrefs.shared;
     BOOL test = delivery.copyTest;
     if (p.beadHaptics) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    if (!test && !p.beadTapCopy) { [self.beads retract]; return; }
-
-    // Only a tap writes to the general pasteboard. The challenge type lets
-    // Settings verify the test item without reading any clipboard contents.
-    uint64_t nonce = ((uint64_t)arc4random() << 32) | arc4random() | 1;
-    NSString *marker = IKBeadItemType(nonce);
-    BOOL written = NO;
+    if (!test && !p.beadTapCopy) {
+        [IKPrefs log:@"code copy kind=live result=disabled"];
+        [self.beads retract];
+        return;
+    }
+    // Both the synthetic test and a real tap use one standard text item.
+    // Observe only the generation and the available type in the writer.
+    NSString *result = @"unavailable";
     @try {
         UIPasteboard *board = UIPasteboard.generalPasteboard;
-        NSDictionary *item = @{@"public.utf8-plain-text":delivery.code, marker:[NSData dataWithBytes:"1" length:1]};
-        [board setItems:@[item] options:@{UIPasteboardOptionLocalOnly:@YES,
-                                          UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
-        written = [board containsPasteboardTypes:@[marker]];
-    } @catch (__unused NSException *error) {}
-    if (!written) {
-        [self.beads showCopyFailure];
+        if (board) {
+            NSInteger before = board.changeCount;
+            NSString *textType = @"public.utf8-plain-text";
+            [board setItems:@[@{textType:delivery.code}] options:@{UIPasteboardOptionLocalOnly:@YES,
+                UIPasteboardOptionExpirationDate:[NSDate dateWithTimeIntervalSinceNow:60]}];
+            if (board.changeCount == before) result = @"unchanged";
+            else result = board.hasStrings ? @"written" : @"noText";
+        }
+    } @catch (__unused NSException *error) { result = @"exception"; }
+    [IKPrefs log:[NSString stringWithFormat:@"code copy kind=%@ result=%@", test ? @"sample" : @"live", result]];
+    if (![result isEqual:@"written"]) {
+        BOOL uncertain = [result isEqual:@"unchanged"] || [result isEqual:@"noText"];
+        [self.beads showCopyIssue:uncertain ? @"未确认写入" : @"复制失败"];
     } else if (test) {
-        IKBeadPublishTestNonce(nonce);
-        [self.beads showCopyReceipt:@"等待设置确认"];
+        [self.beads showCopyReceipt:@"请回设置粘贴"];
     } else if (p.beadCopyVerified) {
         [self.beads showCopied];
     } else {
-        [self.beads showCopyReceipt:@"请粘贴确认"];
+        // Keep the digits available while the user checks another app.
+        [self.beads showCopyIssue:@"请粘贴确认"];
     }
 }
 
@@ -617,7 +633,19 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
             return CGRectGetMaxY(visible.frame) <= CGRectGetMaxY(owner.targetFrame) + 2;
         };
     }
-    self.beads.onTap = ^{ [weak tapBeads]; };
+    self.beads.onTap = ^{
+        IKController *owner = weak;
+        if (owner.beadDelivery == delivery) [owner tapBeads];
+    };
+    if (!delivery.copyTest) {
+        self.beads.onOpenSource = ^BOOL{
+            IKController *owner = weak;
+            if (owner.beadDelivery != delivery || ![owner canDisplayBeads:delivery]) return NO;
+            if (!IKOpenNotificationApp(delivery.bundle)) return NO;
+            [owner.beads retract];
+            return YES;
+        };
+    }
     self.beads.onEnd = ^{
         IKController *owner = weak;
         IKBeadDelivery *next = owner.pendingBeads;
@@ -632,12 +660,14 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     [self.beads start];
 }
 
-- (void)previewBeadCopy {
+- (void)previewBeadCopy:(uint64_t)challenge {
     // A settings test never displaces a real delivery.
     if ((self.beadDelivery && !self.beadDelivery.copyTest) || (self.pendingBeads && !self.pendingBeads.copyTest)) return;
+    NSString *text = IKBeadSampleText(challenge);
+    if (!text) return;
     IKBeadDelivery *sample = [IKBeadDelivery new];
     sample.copyTest = YES;
-    sample.code = @"048210";
+    sample.code = text;
     [self showBeadDelivery:sample];
 }
 
@@ -881,17 +911,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (self.notifActive) {
         NSString *bid = [self.liveNotification.bundle hasPrefix:@"ik."] ? nil : self.liveNotification.bundle; // 录屏提示等内部横幅不打开应用
         [self dismissNotification];
-        // 独立进程里没有 SpringBoard 的启动方法，改用 LSApplicationWorkspace 打开应用
-        Class cls = NSClassFromString(@"LSApplicationWorkspace");
-        SEL ws = NSSelectorFromString(@"defaultWorkspace");
-        SEL open = NSSelectorFromString(@"openApplicationWithBundleID:");
-        if (bid && [cls respondsToSelector:ws]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-            id workspace = [cls performSelector:ws];
-            if ([workspace respondsToSelector:open]) [workspace performSelector:open withObject:bid];
-#pragma clang diagnostic pop
-        }
+        IKOpenNotificationApp(bid);
     } else if (self.shownState == IKStateRecord) {
         // 只有录屏时胶囊挂在系统岛下面，不挡系统自己的录屏指示，点它不做任何事
     } else if (self.screenRecording && [IKPrefs shared].recordIndicator &&

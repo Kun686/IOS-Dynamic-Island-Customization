@@ -1,8 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <notify.h>
 
-// Only an explicit sample test publishes a nonce to Settings. The HUD's
-// local check on a real tap only confirms that the writer sees its own item.
+// Settings sends a fresh, synthetic challenge for an explicit clipboard test.
+// A live code never enters this channel.
 #define IKBeadCopyChallenge "com.islandkit.beads/copy-challenge"
 
 // Settings and the HUD use the same app build and OS version for a successful
@@ -27,19 +27,17 @@ static inline uint64_t IKBeadTestNonce(void) {
     int token = IKBeadNotifyToken();
     return token >= 0 && notify_get_state(token, &value) == NOTIFY_STATUS_OK ? value : 0;
 }
-static inline void IKBeadPublishTestNonce(uint64_t value) {
+static inline uint64_t IKBeadBeginCopyTest(void) {
     int token = IKBeadNotifyToken();
-    if (token >= 0) notify_set_state(token, value);
+    if (token < 0) return 0;
+    uint64_t value = 1 + arc4random_uniform(99999999);
+    if (IKBeadTestNonce() == value) value = value % 99999999 + 1;
+    return notify_set_state(token, value) == NOTIFY_STATUS_OK ? value : 0;
 }
-static inline NSString * _Nonnull IKBeadItemType(uint64_t nonce) {
-    return [NSString stringWithFormat:@"com.islandkit.bead-test.x%llx", (unsigned long long)nonce];
+static inline NSString * _Nullable IKBeadSampleText(uint64_t challenge) {
+    if (!challenge || challenge > 99999999) return nil;
+    return [NSString stringWithFormat:@"%08u", (unsigned)challenge];
 }
-static inline BOOL IKBeadVerifyNewSample(uint64_t previous) {
-    uint64_t nonce = IKBeadTestNonce();
-    if (!nonce || nonce == previous) return NO;
-    @try {
-        return [UIPasteboard.generalPasteboard containsPasteboardTypes:@[IKBeadItemType(nonce)]];
-    } @catch (__unused NSException *error) {
-        return NO;
-    }
+static inline BOOL IKBeadMatchesSample(uint64_t challenge, NSString * _Nullable pasted) {
+    return [IKBeadSampleText(challenge) isEqualToString:pasted];
 }

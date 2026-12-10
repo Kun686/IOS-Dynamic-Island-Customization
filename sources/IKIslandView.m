@@ -2609,7 +2609,7 @@ static void IKLayoutOverlay(UIView *overlay, UIView *container, UIInterfaceOrien
 
 @implementation IKCodePearl
 + (Class)layerClass { return CAGradientLayer.class; }
-- (instancetype)initWithLetter:(NSString *)text tint:(UIColor *)tint classic:(BOOL)classic diameter:(CGFloat)d {
+- (instancetype)initWithLetter:(NSString *)text tint:(UIColor *)tint classic:(BOOL)classic diameter:(CGFloat)d orbit:(BOOL)orbit {
     if (!(self = [super initWithFrame:CGRectMake(0, 0, d, d)])) return nil;
     self.userInteractionEnabled = NO;
     CAGradientLayer *lens = (CAGradientLayer *)self.layer;
@@ -2623,14 +2623,14 @@ static void IKLayoutOverlay(UIView *overlay, UIView *container, UIInterfaceOrien
                         (id)[tint colorWithAlphaComponent:0.53].CGColor];
         lens.locations = @[@0, @0.34, @0.68, @1];
     }
-    lens.cornerRadius = d / 2;
+    lens.cornerRadius = orbit ? d*0.27 : d/2;
     lens.borderWidth = classic ? 1.4 : 0.85;
     lens.borderColor = [tint colorWithAlphaComponent:classic ? 0.95 : 0.72].CGColor;
     lens.shadowColor = UIColor.blackColor.CGColor;
     lens.shadowRadius = 3;
     lens.shadowOffset = CGSizeMake(0, 2);
     lens.shadowOpacity = 0.35;
-    lens.shadowPath = [UIBezierPath bezierPathWithOvalInRect:self.bounds].CGPath;
+    lens.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:lens.cornerRadius].CGPath;
     _shine = [CAGradientLayer layer];
     _shine.frame = CGRectMake(0.19*d, 0.07*d, 0.59*d, 0.14*d);
     _shine.cornerRadius = 0.07*d;
@@ -2639,6 +2639,23 @@ static void IKLayoutOverlay(UIView *overlay, UIView *container, UIInterfaceOrien
     _shine.startPoint = CGPointMake(0.35, 0);
     _shine.endPoint = CGPointMake(0.65, 1);
     [lens addSublayer:_shine];
+    if (orbit) {
+        lens.colors = nil;
+        lens.backgroundColor = (classic ? UIColor.blackColor : [UIColor colorWithRed:0.065 green:0.075 blue:0.15 alpha:1]).CGColor;
+        _shine.hidden = YES;
+        UIBezierPath *spark = [UIBezierPath bezierPath];
+        CGPoint center = CGPointMake(d-5, 5);
+        for (NSUInteger i = 0; i < 8; i++) {
+            CGFloat radius = i%2 ? 1.2 : 4, a = i*M_PI_4;
+            CGPoint tip = CGPointMake(center.x+radius*cos(a), center.y+radius*sin(a));
+            if (i) [spark addLineToPoint:tip]; else [spark moveToPoint:tip];
+        }
+        [spark closePath];
+        CAShapeLayer *star = [CAShapeLayer layer];
+        star.path = spark.CGPath;
+        star.fillColor = tint.CGColor;
+        [lens addSublayer:star];
+    }
     _letter = [[UILabel alloc] initWithFrame:self.bounds];
     _letter.textAlignment = NSTextAlignmentCenter;
     _letter.font = [UIFont monospacedDigitSystemFontOfSize:MIN(21, d * 0.60) weight:UIFontWeightBold];
@@ -2655,12 +2672,26 @@ static const double IKBeadMerge = 0.22, IKBeadReceipt = 0.8, IKBeadReturn = 0.28
 static CGFloat IKUnit(CGFloat v) { return MIN(1, MAX(0, v)); }
 static CGFloat IKBeadEase(CGFloat t) { t = IKUnit(t); return t * t * (3 - 2*t); }
 static CGFloat IKBeadMix(CGFloat a, CGFloat b, CGFloat t) { return a + (b-a)*t; }
+static const double IKOrbitFlight = 0.68, IKOrbitStep = 0.045;
+static CGPoint IKOrbitPosition(CGFloat p, CGFloat outlet, CGFloat top, CGFloat radius, CGPoint slot) {
+    if (p <= 0.52) {
+        CGFloat a = M_PI*(1-IKBeadEase(p/0.52));
+        return CGPointMake(outlet+radius*cos(a), top+2+11*sin(a));
+    }
+    CGFloat u = IKBeadEase((p-0.52)/0.48), v = 1-u;
+    return CGPointMake(v*v*(outlet+radius) + 2*v*u*(outlet+radius+14) + u*u*slot.x,
+                       v*v*(top+2) + 2*v*u*(slot.y+9) + u*u*slot.y);
+}
 
 // Each strip ends in the exact character, including leading zeroes and case.
 // The drums share one clock and settle from left to right inside a fixed bezel.
-@interface IKCodeReel : UIView
+@protocol IKCodePanelMotion <NSObject>
+@property (nonatomic, readonly) NSTimeInterval settleDuration;
+- (void)renderAtAge:(double)age reduced:(BOOL)reduced;
+@end
+
+@interface IKCodeReel : UIView <IKCodePanelMotion>
 - (instancetype)initWithCode:(NSString *)code accent:(UIColor *)accent classic:(BOOL)classic;
-- (void)rollAt:(double)age reduced:(BOOL)reduced;
 @end
 
 static const CGFloat IKDrumWidth = 25, IKDrumHeight = 32;
@@ -2730,7 +2761,8 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     }
     return self;
 }
-- (void)rollAt:(double)age reduced:(BOOL)reduced {
+- (NSTimeInterval)settleDuration { return IKReelLockTime + (_strips.count-1)*IKReelStep; }
+- (void)renderAtAge:(double)age reduced:(BOOL)reduced {
     for (NSUInteger i = 0; i < _strips.count; i++) {
         CGFloat t = reduced ? 1 : IKUnit((age-i*IKReelStep)/IKReelLockTime);
         CGFloat travel = 1 - pow(1-t, 3);
@@ -2739,19 +2771,185 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
 }
 @end
 
+// Film, neon and matrix use fixed artwork. Rasterize the few glyphs once per
+// delivery. After the reveal the panel does not redraw on countdown ticks.
+static UIColor *IKFlyLighten(UIColor *color, CGFloat amount);
+static const CGFloat IKSignCell = 28, IKSignHeight = 44;
+static const double IKFilmStep = 0.055, IKFilmFocus = 0.48, IKNeonStep = 0.065, IKNeonRise = 0.32;
+
+static UIImage *IKSignLetter(NSString *letter, NSDictionary *attributes, CGFloat scale, UIColor *glow) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    if (scale > 0) format.scale = scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(IKSignCell, IKSignHeight) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGSize size = [letter sizeWithAttributes:attributes];
+        CGPoint point = CGPointMake((IKSignCell-size.width)/2, (IKSignHeight-size.height)/2);
+        if (glow) CGContextSetShadowWithColor(context.CGContext, CGSizeZero, 3, glow.CGColor);
+        [letter drawAtPoint:point withAttributes:attributes];
+    }];
+}
+
+static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
+    enum { cols = 10, rows = 15 };
+    uint8_t ink[cols*rows] = {0};
+    if (letter) {
+        CGContextRef mask = CGBitmapContextCreate(ink, cols, rows, 8, cols, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+        if (!mask) return nil;
+        CGContextTranslateCTM(mask, 0, rows);
+        CGContextScaleCTM(mask, 1, -1);
+        UIGraphicsPushContext(mask);
+        NSDictionary *attr = @{NSFontAttributeName:[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightBold],
+                               NSForegroundColorAttributeName:UIColor.whiteColor};
+        CGSize size = [letter sizeWithAttributes:attr];
+        [letter drawAtPoint:CGPointMake((cols-size.width)/2, (rows-size.height)/2) withAttributes:attr];
+        UIGraphicsPopContext();
+        CGContextRelease(mask);
+    }
+    CGFloat pitch = 2.28;
+    const uint8_t *coverage = ink;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(IKSignCell, IKSignHeight)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        [color setFill];
+        for (NSUInteger row = 0; row < rows; row++) for (NSUInteger col = 0; col < cols; col++) {
+            uint8_t sample = coverage[row*cols+col];
+            if (letter && sample < 40) continue;
+            CGContextSetAlpha(cg, letter ? 0.55+0.45*sample/255.0 : 1);
+            CGContextFillEllipseInRect(cg, CGRectMake((IKSignCell-cols*pitch)/2+col*pitch,
+                (IKSignHeight-rows*pitch)/2+row*pitch, 1.72, 1.72));
+        }
+    }];
+}
+
+@interface IKCodeSign : UIView <IKCodePanelMotion>
+- (instancetype)initWithCode:(NSString *)code style:(IKCodeDisplayStyle)style accent:(UIColor *)accent classic:(BOOL)classic;
+@end
+
+@implementation IKCodeSign {
+    IKCodeDisplayStyle _kind;
+    NSArray<UIImage *> *_glyphs, *_defocused;
+    UIImage *_unlit;
+    UIColor *_accent, *_paper;
+    double _age;
+}
+- (instancetype)initWithCode:(NSString *)code style:(IKCodeDisplayStyle)style accent:(UIColor *)accent classic:(BOOL)classic {
+    CGFloat width = 20 + code.length*IKSignCell + (code.length == 6 || code.length == 8 ? 5 : 0);
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, width, IKSignHeight)])) return nil;
+    _kind = style;
+    _accent = accent;
+    _age = -1;
+    self.userInteractionEnabled = NO;
+    self.opaque = NO;
+    self.backgroundColor = UIColor.clearColor;
+    self.layer.cornerRadius = style == IKCodeDisplayStyleNeon ? 13 : 6;
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOffset = CGSizeMake(0, 2);
+    self.layer.shadowRadius = 3;
+    self.layer.shadowOpacity = 0.42;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath;
+    _paper = classic ? [UIColor colorWithWhite:0.15 alpha:1] : [UIColor colorWithRed:0.95 green:0.89 blue:0.75 alpha:1];
+    UIColor *ink = classic ? UIColor.whiteColor : [UIColor colorWithRed:0.15 green:0.09 blue:0.045 alpha:1];
+    NSDictionary *film = @{NSFontAttributeName:[UIFont monospacedSystemFontOfSize:24 weight:UIFontWeightBold],
+                           NSForegroundColorAttributeName:ink};
+    NSDictionary *tube = @{NSFontAttributeName:[UIFont monospacedSystemFontOfSize:26 weight:UIFontWeightSemibold],
+                           NSStrokeWidthAttributeName:@3.5, NSStrokeColorAttributeName:IKFlyLighten(accent, 0.79)};
+    UIColor *phosphor = IKFlyLighten(accent, 0.61);
+    if (style == IKCodeDisplayStyleMatrix) _unlit = IKDotLetter(nil, [UIColor colorWithWhite:0.20 alpha:1]);
+    NSMutableArray *glyphs = [NSMutableArray array], *soft = [NSMutableArray array];
+    for (NSUInteger i = 0; i < code.length; i++) {
+        NSString *letter = [code substringWithRange:NSMakeRange(i, 1)];
+        UIImage *image;
+        if (style == IKCodeDisplayStyleFilm) {
+            image = IKSignLetter(letter, film, 0, nil);
+            [soft addObject:IKSignLetter(letter, film, 0.25, nil)];
+        } else if (style == IKCodeDisplayStyleNeon) {
+            image = IKSignLetter(letter, tube, 0, accent);
+        } else {
+            image = IKDotLetter(letter, phosphor);
+            if (!image) {
+                image = IKSignLetter(letter, @{NSFontAttributeName:film[NSFontAttributeName],
+                    NSForegroundColorAttributeName:phosphor}, 0, nil);
+            }
+        }
+        [glyphs addObject:image];
+    }
+    _glyphs = glyphs;
+    _defocused = soft;
+    return self;
+}
+- (NSTimeInterval)settleDuration {
+    if (_kind == IKCodeDisplayStyleFilm) return IKFilmFocus+(_glyphs.count-1)*IKFilmStep;
+    if (_kind == IKCodeDisplayStyleNeon) return IKNeonRise+(_glyphs.count-1)*IKNeonStep;
+    return 0.40+_glyphs.count*0.04;
+}
+- (void)renderAtAge:(double)age reduced:(BOOL)reduced {
+    double next = reduced ? self.settleDuration : MIN(age, self.settleDuration);
+    if (_age == next) return;
+    _age = next;
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    CGContextRef cg = UIGraphicsGetCurrentContext();
+    CGRect bounds = self.bounds;
+    CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
+    UIBezierPath *casePath = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(bounds, 0.6, 0.6) cornerRadius:self.layer.cornerRadius];
+    [[UIColor colorWithWhite:0.045 alpha:1] setFill]; [casePath fill];
+    [[_accent colorWithAlphaComponent:0.8] setStroke]; [casePath stroke];
+    if (_kind == IKCodeDisplayStyleFilm) {
+        [_paper setFill];
+        UIRectFill(CGRectMake(3, 7, w-6, h-14));
+        [[UIColor colorWithWhite:0.82 alpha:1] setFill];
+        for (CGFloat x = 7; x < w-9; x += 11) {
+            UIRectFill(CGRectMake(x, 2, 5, 2.5));
+            UIRectFill(CGRectMake(x, h-4.5, 5, 2.5));
+        }
+    } else if (_kind == IKCodeDisplayStyleNeon) {
+        [[_accent colorWithAlphaComponent:0.43] setStroke];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectInset(bounds, 3.5, 3.5) cornerRadius:9.5] stroke];
+    }
+    CGFloat scan = w*IKUnit(_age/self.settleDuration);
+    for (NSUInteger i = 0; i < _glyphs.count; i++) {
+        CGFloat x = 10 + i*IKSignCell + ((_glyphs.count == 6 || _glyphs.count == 8) && i >= _glyphs.count/2 ? 5 : 0);
+        CGRect cell = CGRectMake(x, 0, IKSignCell, h);
+        if (_kind == IKCodeDisplayStyleFilm) {
+            CGFloat p = IKBeadEase((_age-i*IKFilmStep)/IKFilmFocus);
+            CGFloat bloom = sin(M_PI*p);
+            [_defocused[i] drawInRect:CGRectInset(cell, -2*bloom, -bloom) blendMode:kCGBlendModeNormal alpha:bloom*0.74];
+            [_glyphs[i] drawInRect:cell blendMode:kCGBlendModeNormal alpha:p*p];
+        } else if (_kind == IKCodeDisplayStyleNeon) {
+            CGFloat p = IKUnit((_age-i*IKNeonStep)/IKNeonRise);
+            CGFloat dip = 0.22*sin(M_PI*IKUnit((p-0.25)/0.48));
+            cell.origin.x += sin(2*M_PI*p)*(1-p)*1.2;
+            [_glyphs[i] drawInRect:cell blendMode:kCGBlendModeNormal alpha:(0.08+0.92*IKBeadEase(p))*(1-dip)];
+        } else {
+            [_unlit drawInRect:cell];
+            CGContextSaveGState(cg);
+            CGContextClipToRect(cg, CGRectMake(0, 0, scan, h));
+            [_glyphs[i] drawInRect:cell];
+            CGContextRestoreGState(cg);
+        }
+    }
+    if (_kind == IKCodeDisplayStyleMatrix && scan > 3 && scan < w-3) {
+        [[_accent colorWithAlphaComponent:0.8] setFill];
+        UIRectFill(CGRectMake(scan, 4, 1.5, h-8));
+    }
+}
+@end
+
 @implementation IKCodeBeadsView {
     NSArray<IKCodePearl *> *_pearls;
-    IKCodeReel *_reel;
-    CAShapeLayer *_neck;
+    UIView<IKCodePanelMotion> *_panel;
+    CAShapeLayer *_neck, *_orbitTrail;
     UIView *_countdown, *_ripple;
     UILabel *_receipt, *_failure;
+    NSString *_hintBeforeFailure;
     CADisplayLink *_link;
     IKBeadPhase _phase;
     CFTimeInterval _began, _phaseStart, _stay, _failureUntil;
     CGRect _receiptDeparture;
-    CGPoint _reelDeparture;
-    CGAffineTransform _reelTransform;
-    CGFloat _receiptOpacity, _reelOpacity, _lineOpacity, _neckOpacity;
+    CGPoint _panelDeparture;
+    CGAffineTransform _panelTransform;
+    CGFloat _receiptOpacity, _panelOpacity, _lineOpacity, _neckOpacity, _trailOpacity;
     NSInteger _lastReturningPearl;
     BOOL _reduced, _classic, _settled;
 }
@@ -2768,7 +2966,7 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _stay = duration;
     _reduced = reduceMotion;
     _classic = classic;
-    _style = style == IKCodeDisplayStyleReel ? style : IKCodeDisplayStyleBeads;
+    _style = IKCodeStyleForValue(style);
     self.backgroundColor = UIColor.clearColor;
     self.isAccessibilityElement = YES;
     self.accessibilityLabel = @"验证码";
@@ -2783,22 +2981,32 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _neck.shadowOpacity = 0.45;
     _neck.shadowOffset = CGSizeZero;
     [self.layer addSublayer:_neck];
+    if (_style == IKCodeDisplayStyleOrbit) {
+        _orbitTrail = [CAShapeLayer layer];
+        _orbitTrail.fillColor = nil;
+        _orbitTrail.strokeColor = IKFlyLighten(accent, 0.50).CGColor;
+        _orbitTrail.lineWidth = 1.5;
+        _orbitTrail.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_orbitTrail];
+    }
     CGFloat d = code.length < 7 ? 36 : 32;
     NSMutableArray *pearls = [NSMutableArray arrayWithCapacity:code.length], *letters = [NSMutableArray arrayWithCapacity:code.length];
     for (NSUInteger i = 0; i < code.length; i++) {
         NSString *letter = [code substringWithRange:NSMakeRange(i, 1)];
         [letters addObject:letter];
-        if (_style != IKCodeDisplayStyleBeads) continue;
-        IKCodePearl *pearl = [[IKCodePearl alloc] initWithLetter:letter tint:accent classic:classic diameter:d];
+        if (_style != IKCodeDisplayStyleBeads && !_orbitTrail) continue;
+        IKCodePearl *pearl = [[IKCodePearl alloc] initWithLetter:letter tint:accent classic:classic diameter:d orbit:_orbitTrail != nil];
         [pearls addObject:pearl];
         [self addSubview:pearl];
     }
     _pearls = pearls;
     self.accessibilityValue = [letters componentsJoinedByString:@" "];
     if (_style == IKCodeDisplayStyleReel) {
-        _reel = [[IKCodeReel alloc] initWithCode:code accent:accent classic:classic];
-        [self addSubview:_reel];
+        _panel = [[IKCodeReel alloc] initWithCode:code accent:accent classic:classic];
+    } else if (!_pearls.count) {
+        _panel = [[IKCodeSign alloc] initWithCode:code style:_style accent:accent classic:classic];
     }
+    if (_panel) [self addSubview:_panel];
     _countdown = [UIView new];
     _countdown.userInteractionEnabled = NO;
     _countdown.backgroundColor = accent;
@@ -2833,7 +3041,7 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _ripple.layer.borderWidth = 1;
     _ripple.userInteractionEnabled = NO;
     [self addSubview:_ripple];
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap)];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)];
     UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(retract)];
     swipe.direction = UISwipeGestureRecognizerDirectionUp;
     [self addGestureRecognizer:swipe];
@@ -2863,7 +3071,19 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     if (_link) [self renderAt:CACurrentMediaTime()];
 }
 - (void)frame:(CADisplayLink *)link { [self renderAt:link.timestamp]; }
-- (void)tap { [self accessibilityActivate]; }
+- (BOOL)openFailureSource {
+    if (!self.onOpenSource || _failure.hidden || self.hidden || !_code || _phase != IKBeadFalling) return NO;
+    if (self.onOpenSource()) return YES;
+    [self showCopyIssue:@"来源未打开"];
+    return NO;
+}
+- (void)tap:(UITapGestureRecognizer *)tap {
+    if (self.onOpenSource && !_failure.hidden && CGRectContainsPoint(_failure.frame, [tap locationInView:self])) {
+        [self openFailureSource];
+    } else {
+        [self accessibilityActivate];
+    }
+}
 - (BOOL)accessibilityActivate {
     if (self.hidden || _phase != IKBeadFalling || !_code || !self.onTap) return NO;
     self.onTap();
@@ -2874,7 +3094,7 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     if (!_code || _phase == IKBeadReturning) return CGRectZero;
     CGRect region = _phase == IKBeadCopied ? _receipt.frame : CGRectNull;
     if (_phase == IKBeadFalling) {
-        if (_reel && _reel.alpha > 0.25) region = _reel.frame;
+        if (_panel && _panel.alpha > 0.25) region = _panel.frame;
         for (IKCodePearl *pearl in _pearls)
             if (pearl.alpha > 0.25) region = CGRectUnion(region, pearl.frame);
     }
@@ -2887,14 +3107,16 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
         pearl.departureAlpha = pearl.alpha;
         pearl.departureTransform = pearl.transform;
     }
-    _reelDeparture = _reel.center;
-    _reelTransform = _reel.transform;
-    _reelOpacity = _reel.alpha;
+    _panelDeparture = _panel.center;
+    _panelTransform = _panel.transform;
+    _panelOpacity = _panel.alpha;
     _receiptDeparture = _receipt.frame;
     _receiptOpacity = _receipt.alpha;
     _lineOpacity = _countdown.alpha;
     _neckOpacity = _neck.hidden ? 0 : _neck.opacity;
+    _trailOpacity = _orbitTrail.opacity;
     _failure.hidden = YES;
+    self.accessibilityCustomActions = nil;
     _link.paused = NO;
 }
 - (void)showCopied {
@@ -2912,10 +3134,21 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     if (!self.demonstratesCopy) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
 }
 - (void)showCopyFailure {
+    [self showCopyIssue:@"复制失败"];
+}
+- (void)showCopyIssue:(NSString *)message {
     if (_phase != IKBeadFalling || !_code) return;
-    _failureUntil = CACurrentMediaTime() + 2.5;
+    if (_failure.hidden) _hintBeforeFailure = self.accessibilityHint;
+    _failureUntil = CACurrentMediaTime() + 8;
     _link.paused = NO;
-    self.accessibilityHint = @"复制失败，点按重试，或向上轻扫收回";
+    _failure.text = [message stringByAppendingString:self.onOpenSource ? @" · 打开来源应用" : @" · 点按重试"];
+    self.accessibilityHint = [message stringByAppendingString:self.onOpenSource
+        ? @"，轻点号码重试，也可打开来源应用" : @"，轻点号码重试，或向上轻扫收回"];
+    if (self.onOpenSource) {
+        __weak IKCodeBeadsView *weak = self;
+        self.accessibilityCustomActions = @[[[UIAccessibilityCustomAction alloc] initWithName:@"打开来源应用"
+            actionHandler:^BOOL(UIAccessibilityCustomAction *action) { return [weak openFailureSource]; }]];
+    }
     [self renderAt:CACurrentMediaTime()];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.accessibilityHint);
 }
@@ -2944,12 +3177,15 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _code = nil;
     self.accessibilityValue = nil;
     self.onTap = nil;
+    self.onOpenSource = nil;
+    self.accessibilityCustomActions = nil;
     self.onEnd = nil;
     self.canBegin = nil;
     for (IKCodePearl *pearl in _pearls) { pearl.letter.text = nil; [pearl removeFromSuperview]; }
     _pearls = nil;
-    [_reel removeFromSuperview];
-    _reel = nil;
+    [_panel removeFromSuperview];
+    _panel = nil;
+    _orbitTrail.path = nil;
     [self removeFromSuperview];
 }
 - (void)willMoveToSuperview:(UIView *)parent {
@@ -2960,7 +3196,7 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     if (_phase == IKBeadReturning || self.hidden || self.alpha < 0.01 || !_code) return NO;
     if (_phase == IKBeadCopied) return CGRectContainsPoint(_receipt.frame, point);
     if (!_failure.hidden && CGRectContainsPoint(_failure.frame, point)) return YES;
-    if (_reel) return _reel.alpha > 0.25 && CGRectContainsPoint(CGRectInset(_reel.frame, -2, -2), point);
+    if (_panel) return _panel.alpha > 0.25 && CGRectContainsPoint(CGRectInset(_panel.frame, -2, -2), point);
     if (_settled) {
         CGRect row = CGRectUnion(_pearls.firstObject.frame, _pearls.lastObject.frame);
         // Include the reading gap between the two groups and a 44 pt touch height.
@@ -2984,18 +3220,19 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
         _began = now;
     }
     NSUInteger n = _code.length;
-    CGFloat d = _reel ? _reel.bounds.size.height : _pearls.firstObject.bounds.size.width, cx = CGRectGetMidX(self.bounds);
+    CGFloat d = _panel ? _panel.bounds.size.height : _pearls.firstObject.bounds.size.width, cx = CGRectGetMidX(self.bounds);
     CGFloat gap = 4, group = n == 6 || n == 8 ? 7 : 0, span = n*d + (n-1)*gap + group;
-    if (_reel) span = _reel.bounds.size.width;
+    if (_panel) span = _panel.bounds.size.width;
     CGFloat fit = MIN(1, MAX(0.1, (self.bounds.size.width - 12)/span));
     CGFloat top = self.islandBottom, row = top + 20 + d/2;
     CGFloat outlet = self.islandCenterX > 0 ? self.islandCenterX : cx;
     double t = MAX(0, now - _began);
-    double settled = _reel ? IKReelLockTime + (n-1)*IKReelStep : IKBeadCharge + (n-1)*IKBeadSpacingTime + IKBeadFlight;
+    double settled = _panel ? _panel.settleDuration : IKBeadCharge + (n-1)*IKBeadSpacingTime + IKBeadFlight;
+    if (_orbitTrail) settled = IKOrbitFlight + (n-1)*IKOrbitStep;
     if (_reduced) settled = 0.18;
     _settled = t >= settled;
     if (_phase == IKBeadFalling && self.demonstratesCopy && t >= settled + (_stay > 0 ? _stay - 0.3 : 4)) {
-        [self showCopied];
+        [self showCopyReceipt:@"动效预览"];
         _phaseStart = _began + settled + (_stay > 0 ? _stay - 0.3 : 4);
     }
     double deadline = MAX(_began + settled + _stay, _failureUntil);
@@ -3005,17 +3242,17 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
         [self beginReturnAt:_phaseStart + IKBeadMerge + IKBeadReceipt];
     double phaseTime = MAX(0, now - _phaseStart);
     double returnFlight = _reduced ? 0.16 : IKBeadReturn + _lastReturningPearl*IKBeadReverseStep;
-    if (_phase == IKBeadReturning && phaseTime >= returnFlight + (_reduced || _reel ? 0 : 0.2)) {
+    if (_phase == IKBeadReturning && phaseTime >= returnFlight + (_reduced || _style != IKCodeDisplayStyleBeads ? 0 : 0.2)) {
         [self finish];
         return;
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _neck.opacity = _phase == IKBeadFalling ? 1 : _neckOpacity*(1-IKBeadEase(phaseTime/0.14));
-    _neck.hidden = _reel || _reduced || (_phase == IKBeadFalling ? t >= settled : _neck.opacity <= 0);
+    _neck.hidden = _panel || _orbitTrail || _reduced || (_phase == IKBeadFalling ? t >= settled : _neck.opacity <= 0);
     if (!_neck.hidden && _phase == IKBeadFalling) {
         CGFloat depth = 16 * IKBeadEase(t / IKBeadCharge) * IKUnit((settled - t) / 0.22);
-        if (t > IKBeadCharge) depth *= 0.75 + 0.25*cos(2*M_PI*(t-IKBeadCharge)/IKBeadSpacingTime);
+        if (t > IKBeadCharge) depth *= 0.95 + 0.05*cos(2*M_PI*(t-IKBeadCharge)/IKBeadSpacingTime);
         UIBezierPath *path = [UIBezierPath bezierPath];
         [path moveToPoint:CGPointMake(outlet-14, top)];
         [path addCurveToPoint:CGPointMake(outlet, top+depth) controlPoint1:CGPointMake(outlet-5, top)
@@ -3029,8 +3266,14 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     CGFloat width = (span - 12) * fit * remaining;
     _countdown.frame = CGRectMake(cx-width/2, row+d/2+7, width, 2);
     _failure.hidden = _phase != IKBeadFalling || now >= _failureUntil;
-    _failure.bounds = CGRectMake(0, 0, 134, 22);
-    _failure.center = CGPointMake(cx, row+d/2+13);
+    if (_failure.hidden && _phase == IKBeadFalling && _failureUntil > 0) {
+        self.accessibilityHint = _hintBeforeFailure;
+        self.accessibilityCustomActions = nil;
+        _hintBeforeFailure = nil;
+        _failureUntil = 0;
+    }
+    _failure.bounds = CGRectMake(0, 0, MIN(self.bounds.size.width, self.onOpenSource ? 172 : 134), self.onOpenSource ? 44 : 22);
+    _failure.center = CGPointMake(cx, row+d/2+4+_failure.bounds.size.height/2);
     _countdown.alpha = _phase == IKBeadFalling
         ? (_stay > 0 && _failure.hidden ? 0.8 * IKUnit((t - settled)/0.18) : 0)
         : _lineOpacity*(1-IKBeadEase(phaseTime/0.14));
@@ -3054,27 +3297,34 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
     _ripple.bounds = CGRectMake(0, 0, 8+58*wave, 2+9*wave);
     _ripple.center = CGPointMake(outlet, MAX(4, top));
     _ripple.layer.cornerRadius = _ripple.bounds.size.height/2;
-    _ripple.alpha = _phase == IKBeadReturning && !_reel && !_reduced ? sin(M_PI*wave)*(1-wave) : 0;
-    if (_reel) {
+    _ripple.alpha = _phase == IKBeadReturning && _style == IKCodeDisplayStyleBeads && !_reduced ? sin(M_PI*wave)*(1-wave) : 0;
+    if (_panel) {
         if (_phase == IKBeadFalling) {
             CGFloat reveal = IKBeadEase(t/0.24);
-            _reel.center = CGPointMake(_reduced ? cx : IKBeadMix(outlet, cx, reveal),
+            _panel.center = CGPointMake(_reduced ? cx : IKBeadMix(outlet, cx, reveal),
                                        _reduced ? row : IKBeadMix(top+d/4, row, reveal));
-            _reel.transform = CGAffineTransformMakeScale(fit*(_reduced ? 1 : IKBeadMix(0.28, 1, reveal)), fit);
-            _reel.alpha = IKBeadEase(t/0.18);
-            [_reel rollAt:t reduced:_reduced];
+            CGFloat sx = 1, sy = 1;
+            if (!_reduced) {
+                if (_style == IKCodeDisplayStyleMatrix) sy = IKBeadMix(0.16, 1, reveal);
+                else if (_style != IKCodeDisplayStyleNeon) sx = IKBeadMix(0.28, 1, reveal);
+            }
+            _panel.transform = CGAffineTransformMakeScale(fit*sx, fit*sy);
+            _panel.alpha = IKBeadEase(t/0.18);
+            [_panel renderAtAge:t reduced:_reduced];
         } else {
             BOOL returning = _phase == IKBeadReturning;
             CGFloat p = returning ? IKBeadEase(phaseTime/returnFlight) : merge;
             CGFloat endX = returning ? outlet : cx, endY = returning ? top : row;
-            _reel.center = _reduced ? _reelDeparture : CGPointMake(IKBeadMix(_reelDeparture.x, endX, p),
-                                                                    IKBeadMix(_reelDeparture.y, endY, p));
-            _reel.transform = _reduced ? _reelTransform :
-                CGAffineTransformMakeScale(IKBeadMix(_reelTransform.a, returning ? 0.20 : 100/span, p),
-                                           IKBeadMix(_reelTransform.d, returning ? 0.35 : 1, p));
-            _reel.alpha = _reelOpacity*(1-p);
+            _panel.center = _reduced ? _panelDeparture : CGPointMake(IKBeadMix(_panelDeparture.x, endX, p),
+                                                                    IKBeadMix(_panelDeparture.y, endY, p));
+            _panel.transform = _reduced ? _panelTransform :
+                CGAffineTransformMakeScale(IKBeadMix(_panelTransform.a, returning ? 0.20 : 100/span, p),
+                                           IKBeadMix(_panelTransform.d, returning ? 0.35 : 1, p));
+            _panel.alpha = _panelOpacity*(1-p);
         }
     }
+    UIBezierPath *trail = _orbitTrail && !_reduced && !_settled && _phase == IKBeadFalling ? [UIBezierPath bezierPath] : nil;
+    CGFloat radius = MAX(0, MIN(54*fit, MIN(outlet, CGRectGetWidth(self.bounds)-outlet)-9));
     for (NSUInteger i = 0; i < _pearls.count; i++) {
         IKCodePearl *pearl = _pearls[i];
         CGFloat slot = cx + (-span/2 + d/2 + i*(d+gap) + (i >= n/2 ? group : 0))*fit;
@@ -3083,13 +3333,30 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
         pearl.shine.opacity = (_classic ? 0.08 : 0.54) + (_reduced ? 0 : 0.44 * glint);
         if (_phase == IKBeadFalling) {
             if (_reduced) opacity = IKUnit(t / 0.18);
-            else {
+            else if (_orbitTrail) {
+                CGFloat p = IKUnit((t-i*IKOrbitStep)/IKOrbitFlight);
+                CGPoint target = CGPointMake(slot, row);
+                CGPoint position = IKOrbitPosition(p, outlet, top, radius, target);
+                x = position.x; y = position.y;
+                sx *= IKBeadMix(0.22, 1, IKBeadEase((p-0.32)/0.68));
+                sy = sx;
+                opacity = IKUnit(p/0.12);
+                if (trail && p > 0 && p < 1) {
+                    CGFloat tail = 0.15*MIN(1, (1-p)/0.18);
+                    for (int k = 0; k <= 5; k++) {
+                        CGPoint point = IKOrbitPosition(MAX(0, p-tail*(1-k/5.0)), outlet, top, radius, target);
+                        if (k) [trail addLineToPoint:point]; else [trail moveToPoint:point];
+                    }
+                }
+            } else {
                 CGFloat age = t - IKBeadCharge - i*IKBeadSpacingTime;
                 CGFloat flight = IKUnit(age / 0.32), bend = sin(M_PI*flight);
                 x = outlet + (slot-outlet)*IKBeadEase(flight);
                 y = top + (row-top)*IKBeadEase(flight) - 6*bend*bend;
                 opacity = IKUnit(age/0.08);
-                CGFloat squash = sin(M_PI*IKUnit((age-0.32)/0.10));
+                CGFloat contact = sin(M_PI*IKUnit((age-0.32)/0.10));
+                CGFloat squash = contact*contact;
+                y += 1.8*fit*squash;
                 sx *= 0.62 + 0.38*flight + 0.13*squash;
                 sy *= 0.70 + 0.30*flight + 0.42*bend - 0.13*squash;
                 if (age > IKBeadFlight)
@@ -3110,6 +3377,7 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
             CGFloat ease = _reduced ? 0 : IKBeadEase(p);
             x = IKBeadMix(pearl.departure.x, outlet, ease);
             y = IKBeadMix(pearl.departure.y, top, ease);
+            if (_orbitTrail && !_reduced) y -= 6*fit*sin(M_PI*p);
             sx = IKBeadMix(pearl.departureTransform.a, fit*0.33, ease);
             sy = IKBeadMix(pearl.departureTransform.d, fit*0.55, ease) + (_reduced ? 0 : fit*0.20*sin(M_PI*p));
             opacity = pearl.departureAlpha*(1-IKBeadEase(p));
@@ -3118,8 +3386,12 @@ static const double IKReelLockTime = 0.50, IKReelStep = 0.055;
         pearl.transform = CGAffineTransformMakeScale(sx, sy);
         pearl.alpha = opacity;
     }
+    if (_orbitTrail) {
+        if (_phase == IKBeadFalling) _orbitTrail.path = trail.CGPath;
+        _orbitTrail.opacity = _reduced ? 0 : _phase == IKBeadFalling ? 0.74 : _trailOpacity*(1-IKBeadEase(phaseTime/0.12));
+    }
     _link.preferredFramesPerSecond = _phase == IKBeadFalling && t > settled + 1.4 ? 30 : 60;
-    _link.paused = (_reduced || _reel) && _failure.hidden && _stay == 0 && !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
+    _link.paused = (_reduced || _panel || _orbitTrail) && _failure.hidden && _stay == 0 && !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
     [CATransaction commit];
 }
 @end

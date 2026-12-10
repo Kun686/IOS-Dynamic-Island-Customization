@@ -95,11 +95,19 @@ struct BeadSettingsCapture {
         sample.revision += 1
         sample.play(in: stage)
         precondition(reel.code == nil && stage.beads !== reel && stage.beads?.style == .reel)
+        let choices = BeadPicker.style.choices
+        precondition(choices.map(\.1) == ["落珠", "拨轮滚字", "显影", "霓虹", "星轨", "点阵"])
+        for (value, _) in choices {
+            store.s.codeStyle = value
+            sample.settings = Store(preferencesPath: fixture.path).s
+            sample.play(in: stage)
+            precondition(stage.beads?.style.rawValue == value && stage.beads?.code == "048210")
+        }
         stage.beads?.onTap?()
-        precondition(stage.beads?.accessibilityLabel == "已复制")
+        precondition(stage.beads?.accessibilityLabel == "动效预览")
         BeadSample.dismantleUIView(stage, coordinator: ())
         precondition(stage.beads?.code == nil && stage.beads?.superview == nil)
-        print("Settings preview: beads, live switch to reel, refresh, replay, sample tap and teardown passed")
+        print("Settings preview: 6/6 persisted styles, replay, preview-only receipt and teardown passed")
         let renderer = ImageRenderer(content: page(store: store, hud: hud))
         renderer.scale = 2
         guard let image = renderer.uiImage, let cgImage = image.cgImage, let png = image.pngData() else {

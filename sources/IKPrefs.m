@@ -2,6 +2,7 @@
 #import <unistd.h>
 #import "IKPrefs.h"
 #import "IKBeadCopy.h"
+#import "IKIslandView.h"
 
 static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]]) return fallback;
@@ -154,7 +155,9 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.beadHideCaptured = b(@"beadHideCaptured", YES);
     self.beadTapCopy = b(@"beadTapCopy", YES);
     _beadCopyVerified = [IKBeadCopyEnvironment() isEqual:d[@"beadCopyVerifiedEnvironment"]];
-    self.codeStyle = [d[@"codeStyle"] isEqual:@1] ? 1 : 0;
+    NSNumber *savedCodeStyle = d[@"codeStyle"];
+    self.codeStyle = [savedCodeStyle isKindOfClass:NSNumber.class] && [savedCodeStyle isEqualToNumber:@(savedCodeStyle.integerValue)]
+        ? IKCodeStyleForValue(savedCodeStyle.integerValue) : IKCodeDisplayStyleBeads;
     NSNumber *stay = d[@"beadStay"], *mode = d[@"beadColorMode"];
     self.beadStay = [@[@0, @5, @8, @12] containsObject:stay ?: @(-1)] ? stay.integerValue : 8;
     self.beadColorMode = [@[@1, @2] containsObject:mode ?: @0] ? mode.integerValue : 0;

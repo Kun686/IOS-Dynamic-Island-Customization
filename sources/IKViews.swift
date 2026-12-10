@@ -362,7 +362,10 @@ enum BeadPicker: String {
     case style = "显示样式", stay = "停留时长", color = "显示颜色"
     var choices: [(Int, String)] {
         switch self {
-        case .style: return [(0, "落珠"), (1, "拨轮滚字")]
+        case .style:
+            let styles: [(IKCodeDisplayStyle, String)] = [(.beads, "落珠"), (.reel, "拨轮滚字"), (.film, "显影"),
+                                                          (.neon, "霓虹"), (.orbit, "星轨"), (.matrix, "点阵")]
+            return styles.map { ($0.rawValue, $1) }
         case .stay: return [(5, "5 秒"), (8, "8 秒"), (12, "12 秒"), (0, "直到点按")]
         case .color: return [(0, "跟随强调色"), (1, "玻璃"), (2, "自定义")]
         }
@@ -386,10 +389,8 @@ struct BeadSettingsForm: View {
     @EnvironmentObject private var hud: HUDRunStatus
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = 0
-    @State private var checkingCopy = false
-    @State private var previousNonce: UInt64 = 0
-    @State private var testExpired = false
-    @State private var testNumber = 0
+    @State private var copyChallenge: UInt64 = 0
+    @State private var testMessage: String?
     private let apps = ["信息", "邮件", "Gmail", "Outlook", "QQ 邮箱", "网易邮箱大师"]
 
     private func group<Rows: View>(_ title: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
@@ -433,7 +434,7 @@ struct BeadSettingsForm: View {
                         .background { PreviewWallpaper() }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .accessibilityLabel("\(BeadPicker.style.label(in: store.s))动效示例")
-                    Text("示例动效会自动演示复制和收回。").font(.footnote).foregroundStyle(.secondary)
+                    Text("这里演示动效。要试用剪贴板，请点下方的「测试复制示例号码」。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             group("来源") {
@@ -455,18 +456,31 @@ struct BeadSettingsForm: View {
                 if hud.state == .running {
                     Button("测试复制示例号码") {
                         if !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
-                        previousNonce = IKBeadTestNonce()
-                        checkingCopy = true
-                        testExpired = false
-                        testNumber += 1
+                        copyChallenge = IKBeadBeginCopyTest()
+                        guard copyChallenge != 0 else { testMessage = "示例请求未送达，请重新测试。"; return }
+                        testMessage = nil
                         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                             CFNotificationName("com.islandkit.beads/copy-test" as CFString), nil, nil, true)
                     }.frame(minHeight: 44)
+                    if copyChallenge != 0 {
+                        let request = copyChallenge
+                        PasteButton(payloadType: String.self) { strings in
+                            guard scenePhase == .active, copyChallenge == request else { return }
+                            guard strings.count == 1, IKBeadMatchesSample(request, strings.first),
+                                  let environment = IKBeadCopyEnvironment() else {
+                                testMessage = "粘贴内容与本次示例不符。请重新测试，再粘贴新的示例号码。"
+                                return
+                            }
+                            store.s.beadCopyVerifiedEnvironment = environment
+                            testMessage = "已验证跨应用复制。"
+                            copyChallenge = 0
+                        }.frame(minHeight: 44)
+                    }
                 }
             }
             Group {
-                if checkingCopy { Text("轻点屏幕顶部的示例号码，验证悬浮窗和设置能否共享剪贴板。") }
-                else if testExpired { Text("未确认剪贴板可用。可在悬浮窗运行时重新测试。") }
+                if let testMessage { Text(testMessage) }
+                else if copyChallenge != 0 { Text("先轻点屏幕顶部的示例号码，再点这里的「粘贴」核对本次号码。") }
                 else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
                 else if let environment = IKBeadCopyEnvironment(), store.s.beadCopyVerifiedEnvironment == environment {
                     Text("已验证跨应用复制。号码在本机剪贴板最多保留一分钟。")
@@ -476,21 +490,18 @@ struct BeadSettingsForm: View {
             }.font(.footnote).foregroundStyle(.secondary)
         }
         .padding(16)
+        .onChange(of: store.s.codeStyle) { _ in if preview == 0 { preview = 1 } }
+        .onChange(of: store.s.beadTapCopy) { _ in if copyChallenge == 0 { testMessage = nil } }
         .task(id: scenePhase) {
             if scenePhase == .active { await hud.refresh(for: .active) }
         }
-        .task(id: testNumber) {
-            guard checkingCopy else { return }
-            for _ in 0..<30 {
-                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-                if scenePhase == .active, IKBeadVerifyNewSample(previousNonce), let environment = IKBeadCopyEnvironment() {
-                    store.s.beadCopyVerifiedEnvironment = environment
-                    checkingCopy = false
-                    return
-                }
-            }
-            checkingCopy = false
-            testExpired = true
+        .task(id: copyChallenge) {
+            let request = copyChallenge
+            guard request != 0 else { return }
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+            guard copyChallenge == request else { return }
+            copyChallenge = 0
+            testMessage = "本次示例已结束，尚未确认跨应用粘贴。"
         }
     }
 }
@@ -537,7 +548,7 @@ struct BeadSample: UIViewRepresentable {
         stage.setNeedsLayout()
         stage.layoutIfNeeded()
         beads.demonstratesCopy = true
-        beads.onTap = { [weak beads] in beads?.showCopied() }
+        beads.onTap = { [weak beads] in beads?.showCopyReceipt("动效预览") }
         beads.onEnd = { [weak stage] in stage?.beads = nil }
         beads.start()
     }

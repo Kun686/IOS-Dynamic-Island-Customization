@@ -461,7 +461,7 @@ struct Settings {
             .intersection(IKBeadSourceIDs())
         beadsEnabled = d["beadsEnabled"] as? Bool ?? (notif && !notifApps.isEmpty && !beadSources.isEmpty)
         if let stay = d["beadStay"] as? Int, [0, 5, 8, 12].contains(stay) { beadStay = stay }
-        if let style = d["codeStyle"] as? Int, style == 1 { codeStyle = style }
+        if let style = d["codeStyle"] as? Int { codeStyle = IKCodeStyleForValue(style).rawValue }
         if let mode = d["beadColorMode"] as? Int, (0...2).contains(mode) { beadColorMode = mode }
         beadColor = d["beadColor"] as? String ?? beadColor
         beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics

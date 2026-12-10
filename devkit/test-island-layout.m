@@ -1349,6 +1349,7 @@ static void verifyLyricChanges(void) {
 @end
 
 static UIImage *codeFrame(IKCodeBeadsView *stage, BOOL light, BOOL landscape, CGFloat scale) {
+    [[[stage valueForKey:@"panel"] layer] displayIfNeeded];
     CGSize size = stage.bounds.size;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = scale;
@@ -1507,7 +1508,7 @@ static void verifyCodeReels(void) {
         stage.islandBottom = landscape ? 0 : 48;
         [stage start];
         double began = [[stage valueForKey:@"began"] doubleValue];
-        UIView *reel = [stage valueForKey:@"reel"];
+        UIView *reel = [stage valueForKey:@"panel"];
         NSArray<UIView *> *strips = [reel valueForKey:@"strips"];
         [stage renderAt:began+0.25];
         check(strips.count == code.length && (reduced ? strips.firstObject.transform.ty == strips.lastObject.transform.ty :
@@ -1536,6 +1537,99 @@ static void verifyCodeReels(void) {
         check(!stage.code && !stage.accessibilityValue && !reel.superview, "retraction clears the reel");
     }
     puts("Code reel: staggered drums, four formats, reduced motion, landscape, hit tests, retry and receipt passed");
+}
+
+static IKCodeBeadsView *makeCodeStyle(IKCodeDisplayStyle style, NSString *code, BOOL reduced, BOOL landscape) {
+    IKCodeBeadsView *view = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor
+        classic:reduced duration:0 reduceMotion:reduced style:style];
+    view.frame = CGRectMake(0, 0, landscape ? 594 : 320, 148);
+    view.islandBottom = landscape ? 0 : 48;
+    [view start];
+    return view;
+}
+
+static void verifyNewCodeStyles(void) {
+    NSMutableSet *restingArtwork = [NSMutableSet set];
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleFilm; style <= IKCodeDisplayStyleMatrix; style++) {
+        for (NSString *code in @[@"0482", @"048210", @"04821039", @"aB07c2"]) {
+            BOOL reduced = code.length == 4, landscape = code.length == 8;
+            IKCodeBeadsView *view = makeCodeStyle(style, code, reduced, landscape);
+            UIView *surface = [view valueForKey:@"panel"] ?: [[view valueForKey:@"pearls"] firstObject];
+            double began = [[view valueForKey:@"began"] doubleValue];
+            [view renderAt:began+0.09];
+            CGRect first = surface.frame;
+            CGFloat opacity = surface.alpha;
+            NSData *early = UIImagePNGRepresentation(codeFrame(view, YES, landscape, 1));
+            [view renderAt:began+0.38];
+            if (style == IKCodeDisplayStyleOrbit && !reduced)
+                check([(CAShapeLayer *)[view valueForKey:@"orbitTrail"] path] != NULL, "orbit leaves a tail while travelling");
+            [view renderAt:began+1.40];
+            NSData *settled = UIImagePNGRepresentation(codeFrame(view, YES, landscape, 1));
+            check(![early isEqual:settled] && view.style == style, "revealed artwork differs from its entry frame");
+            check(!reduced || (CGRectEqualToRect(first, surface.frame) && opacity < surface.alpha), "reduced motion fades at the final position");
+            check([[view.accessibilityValue stringByReplacingOccurrencesOfString:@" " withString:@""] isEqual:code],
+                  "leading zeroes and letter case are retained");
+            check(CGRectContainsRect(view.bounds, surface.frame) && [view pointInside:surface.center withEvent:nil] &&
+                  ![view pointInside:CGPointMake(1, 145) withEvent:nil], "visible target fits and the wallpaper passes through");
+            if ([code isEqual:@"aB07c2"]) [restingArtwork addObject:settled];
+            [view retract];
+            double departure = [[view valueForKey:@"phaseStart"] doubleValue];
+            CGRect from = surface.frame;
+            [view renderAt:departure];
+            check(CGRectEqualToRect(from, surface.frame) && ![view pointInside:surface.center withEvent:nil],
+                  "return starts at the visible surface and releases touches");
+            [view renderAt:departure+1.4];
+            check(!view.code && !view.accessibilityValue && !surface.superview, "return retires the entire code");
+        }
+        IKCodeBeadsView *interrupted = makeCodeStyle(style, @"048210", NO, NO);
+        [interrupted renderAt:[[interrupted valueForKey:@"began"] doubleValue]+0.27];
+        UIView *current = [interrupted valueForKey:@"panel"] ?: [[interrupted valueForKey:@"pearls"] firstObject];
+        CGRect frame = current.frame;
+        [interrupted showCopyReceipt:@"请粘贴确认"];
+        [interrupted renderAt:[[interrupted valueForKey:@"phaseStart"] doubleValue]];
+        check(CGRectEqualToRect(frame, current.frame), "interrupted entry merges from the current position");
+        [interrupted clear];
+    }
+    check(restingArtwork.count == 4, "all four styles have distinct resting artwork");
+    puts("Four new code styles: distinct artwork, four formats, reduced motion, landscape, touch routing and interrupted transitions passed");
+}
+
+static void writeStyleComparison(void) {
+    NSString *path = NSProcessInfo.processInfo.environment[@"IK_STYLE_CLIP"];
+    if (!path.length) return;
+    NSArray *names = @[@"显影", @"霓虹", @"星轨", @"点阵"];
+    NSMutableArray<IKCodeBeadsView *> *views = [NSMutableArray array];
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleFilm; style <= IKCodeDisplayStyleMatrix; style++)
+        [views addObject:makeCodeStyle(style, @"aB07c2", NO, NO)];
+    const int frames = 58, exitFrame = 37;
+    CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],
+        CFSTR("com.compuserve.gif"), frames, NULL);
+    check(gif != NULL, "create four-style comparison");
+    CGImageDestinationSetProperties(gif, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFLoopCount:@0}});
+    NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@0.05}};
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1; format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(640, 352) format:format];
+    for (int frame = 0; frame < frames; frame++) { @autoreleasepool {
+        UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [[UIColor colorWithWhite:0.08 alpha:1] setFill];
+            UIRectFill(CGRectMake(0, 0, 640, 352));
+            for (NSUInteger i = 0; i < views.count; i++) {
+                IKCodeBeadsView *view = views[i];
+                if (frame == exitFrame) [view retract];
+                double origin = [[view valueForKey:frame < exitFrame ? @"began" : @"phaseStart"] doubleValue];
+                [view renderAt:origin+0.05*(frame < exitFrame ? frame : frame-exitFrame)];
+                CGPoint tile = CGPointMake(i%2*320, i/2*176);
+                [names[i] drawAtPoint:CGPointMake(tile.x+10, tile.y+4) withAttributes:@{
+                    NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], NSForegroundColorAttributeName:UIColor.whiteColor}];
+                [codeFrame(view, i == 0 || i == 3, NO, 1) drawAtPoint:CGPointMake(tile.x,tile.y+28)];
+            }
+        }];
+        CGImageDestinationAddImage(gif, image.CGImage, (__bridge CFDictionaryRef)timing);
+    }}
+    check(CGImageDestinationFinalize(gif), "export four native animations");
+    CFRelease(gif);
+    for (IKCodeBeadsView *view in views) [view clear];
 }
 
 // Replay an interrupted delivery and a reel tap with the shipping renderer.
@@ -1587,6 +1681,8 @@ int main(void) { @autoreleasepool {
     verifyLyricChanges();
     verifyCodeLayout();
     verifyCodeReels();
+    verifyNewCodeStyles();
+    writeStyleComparison();
     writeCodeClip(IKCodeDisplayStyleBeads);
     writeCodeClip(IKCodeDisplayStyleReel);
     verifyLyricFaces();

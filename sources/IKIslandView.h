@@ -140,7 +140,13 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 
 // A local presentation of one already recognized code. The owner handles taps
 // and releases the stage at the end of its return animation.
-typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) { IKCodeDisplayStyleBeads, IKCodeDisplayStyleReel };
+typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) {
+    IKCodeDisplayStyleBeads = 0, IKCodeDisplayStyleReel = 1, IKCodeDisplayStyleFilm = 2,
+    IKCodeDisplayStyleNeon = 3, IKCodeDisplayStyleOrbit = 4, IKCodeDisplayStyleMatrix = 5
+};
+static inline IKCodeDisplayStyle IKCodeStyleForValue(NSInteger value) {
+    return value >= IKCodeDisplayStyleBeads && value <= IKCodeDisplayStyleMatrix ? (IKCodeDisplayStyle)value : IKCodeDisplayStyleBeads;
+}
 @interface IKCodeBeadsView : UIView
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
                     duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion;
@@ -149,17 +155,19 @@ typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) { IKCodeDisplayStyleBeads, IKCode
 @property (nonatomic, readonly) IKCodeDisplayStyle style;
 @property (nonatomic, readonly, copy) NSString *code;
 @property (nonatomic, copy) void (^onTap)(void);
+@property (nonatomic, copy) BOOL (^onOpenSource)(void);
 @property (nonatomic, copy) void (^onEnd)(void);
 @property (nonatomic, copy) BOOL (^canBegin)(void);
 @property (nonatomic) CGFloat islandBottom;
 @property (nonatomic) CGFloat islandCenterX;
-// Only the inline sample may demonstrate a successful tap without a pasteboard write.
+// The inline animation sample ends with a preview receipt.
 @property (nonatomic) BOOL demonstratesCopy;
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 - (void)start;
 - (void)showCopied;
 - (void)showCopyReceipt:(NSString *)message;
 - (void)showCopyFailure;
+- (void)showCopyIssue:(NSString *)message;
 - (void)retract;
 - (void)clear;
 @end
