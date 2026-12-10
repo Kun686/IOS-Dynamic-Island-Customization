@@ -17,6 +17,9 @@ for f in "$SRC/sources/IKIslandView.m" "$SRC/sources/HUDBackdropView.mm" "$SRC/s
 done
 GLASS_SWIFT=""
 WINDOW_PROOF=""
+if grep -q 'struct SettingsStack:' "$SRC/sources/IKViews.swift"; then
+  EXTRA_S="$EXTRA_S -DIK_RESTORABLE_SETTINGS"
+fi
 if [ -f "$SRC/sources/IKGlassControls.swift" ]; then
   GLASS_SWIFT="$SRC/sources/IKGlassControls.swift"
   # Older sources can still run the archived WebKit scenarios.

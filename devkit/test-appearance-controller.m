@@ -420,7 +420,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     check([settings writeToFile:IKPrefsPath atomically:YES], "save a copy opt-out on a verified build");
     [prefs reload];
     check(!prefs.beadTapCopy && prefs.beadCopyVerified, "an existing verification cannot re-enable copy");
-    for (NSInteger style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStyleMatrix; style++) {
+    for (NSInteger style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStyleLock; style++) {
         settings[@"codeStyle"] = @(style);
         check([settings writeToFile:IKPrefsPath atomically:YES], "save the selected code style");
         [prefs reload];
@@ -499,7 +499,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
           [events containsString:@"code copy kind=live result=exception"] && [events containsString:@"code copy kind=live result=unavailable"] &&
           [events containsString:@"code copy kind=live result=noText"] &&
           [events containsString:@"code copy kind=sample result=written"], "copy diagnostic records fixed stages without digits");
-    puts("Code HUD: public-text-only board, six live styles, opt-out, denied write and retry, source action, sample, capture and lock passed");
+    puts("Code HUD: public-text-only board, nine live styles, opt-out, denied write and retry, source action, sample, capture and lock passed");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {

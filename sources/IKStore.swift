@@ -260,7 +260,7 @@ final class NotificationPreviewSession: ObservableObject {
     }
 }
 
-enum CapsuleStyle: String, CaseIterable {
+enum CapsuleStyle: String, CaseIterable, Codable {
     case lyric, hang, compact, notification
     var title: String {
         switch self {
@@ -792,6 +792,164 @@ extension Settings {
                              IKNotificationMinimumHeight, viewport.height)
         let frame = CGRect(x: x.origin, y: y.origin, width: x.length, height: y.length)
         return cover ? IKNotificationCoverFrame(frame, cutout, viewport, cutout.width, coverExtraHeight, coverExtraWidth) : frame
+    }
+}
+
+enum SettingsRoute: Hashable, Codable {
+    case notifications, codes, lyrics, cover, appearance, about
+    case layout(CapsuleStyle)
+    case app(String)
+
+    static func validPrefix(_ routes: [Self]) -> [Self] {
+        guard let first = routes.first else { return [] }
+        switch first {
+        case .layout, .app: return []
+        default: break
+        }
+        guard routes.count > 1 else { return [first] }
+        let next = routes[1]
+        switch (first, next) {
+        case (.notifications, .app(let id)) where !id.isEmpty && id.utf8.count <= 255:
+            return [first, next]
+        case (.notifications, .layout(.notification)), (.appearance, .layout):
+            return [first, next]
+        case (.lyrics, .layout(let style)) where style != .notification:
+            return [first, next]
+        default: return [first]
+        }
+    }
+}
+
+// A legacy UIWindow hosts this NavigationStack. Store its route separately
+// from HUD preferences, including an inset-relative offset for each stack level.
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    private struct Bookmark: Codable { var path: [SettingsRoute]; var offsets: [CGFloat] }
+    private static let key = "IKSettingsNavigation.v1"
+    private let defaults: UserDefaults
+    @Published private(set) var path: [SettingsRoute]
+    private var offsets: [CGFloat]
+    private var attachments: [Int: ScrollPosition] = [:]
+    private(set) var editorID = UUID()
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Bookmark.self, from: $0) }
+        let restored = SettingsRoute.validPrefix(saved?.path ?? [])
+        path = restored
+        offsets = (0...restored.count).map { level in
+            guard let values = saved?.offsets, values.indices.contains(level), values[level].isFinite else { return 0 }
+            return max(0, values[level])
+        }
+    }
+
+    func navigate(_ routes: [SettingsRoute], active: Bool = true) {
+        let next = SettingsRoute.validPrefix(routes)
+        guard active, path != next else { return }
+        captureCurrentOffset()
+        let shared = zip(path, next).prefix { $0.0 == $0.1 }.count
+        attachments = attachments.filter { $0.key <= shared }
+        offsets = Array(offsets.prefix(shared + 1)) + Array(repeating: 0, count: next.count - shared)
+        if next.count == shared, let parent = attachments[shared]?.view {
+            attachments[shared] = ScrollPosition(parent, target: offsets[shared])
+        }
+        if path.last == .layout(.notification) { NotificationEditorTrace.shared.record("navigation.close", id: editorID) }
+        if next.last == .layout(.notification) {
+            editorID = UUID()
+            NotificationEditorTrace.shared.begin(editorID, stage: "navigation.open")
+        }
+        path = next
+        persist()
+    }
+
+    func attach(_ scroll: UIScrollView, route: SettingsRoute?) {
+        let level: Int
+        if let route {
+            guard let i = path.firstIndex(of: route) else { return }
+            level = i + 1
+        } else { level = 0 }
+        if let previous = attachments[level] {
+            if previous.view === scroll {
+                previous.restoreAfterLayout()
+                return
+            }
+            if level == path.count, let offset = previous.position { offsets[level] = offset }
+        }
+        attachments[level] = ScrollPosition(scroll, target: offsets[level])
+    }
+
+    func savePosition() {
+        captureCurrentOffset()
+        persist()
+    }
+
+    private func captureCurrentOffset() {
+        // Parent lists can already have been dismantled or laid out at zero.
+        // Their last visible positions were captured when pushing the child.
+        if let value = attachments[path.count]?.position { offsets[path.count] = value }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(Bookmark(path: path, offsets: offsets)) {
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+
+    // Lists can initially contain only their loading row. Wait for their
+    // content to reach the saved position, yielding immediately to a drag.
+    @MainActor private final class ScrollPosition: NSObject {
+        weak var view: UIScrollView?
+        private var target: CGFloat?
+        private var sizeChange: NSKeyValueObservation?
+        private var scheduled = false
+        var position: CGFloat? {
+            if let target { return target }
+            guard let view, view.bounds.height > 0 else { return nil }
+            return max(0, view.contentOffset.y + view.adjustedContentInset.top)
+        }
+
+        init(_ view: UIScrollView, target: CGFloat) {
+            self.view = view
+            super.init()
+            guard target > 0 else { return }
+            self.target = target
+            view.panGestureRecognizer.addTarget(self, action: #selector(dragged))
+            sizeChange = view.observe(\.contentSize) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.restore() }
+            }
+            restoreAfterLayout()
+        }
+
+        func restoreAfterLayout() {
+            guard target != nil, !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.scheduled = false
+                self?.restore()
+            }
+        }
+
+        @objc private func dragged() {
+            if view?.panGestureRecognizer.state == .began { finish() }
+        }
+
+        private func restore() {
+            guard let view, let target, view.bounds.height > 0 else { return }
+            if view.isTracking || view.isDragging { finish(); return }
+            let top = view.adjustedContentInset.top
+            let available = max(0, top + view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+            let y = min(target, available) - top
+            if abs(view.contentOffset.y - y) > 0.25 {
+                view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y), animated: false)
+            }
+            if available >= target { finish() }
+        }
+
+        private func finish() {
+            target = nil
+            sizeChange = nil
+            view?.panGestureRecognizer.removeTarget(self, action: #selector(dragged))
+        }
     }
 }
 

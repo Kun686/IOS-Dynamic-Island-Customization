@@ -1594,12 +1594,90 @@ static void verifyNewCodeStyles(void) {
     puts("Four new code styles: distinct artwork, four formats, reduced motion, landscape, touch routing and interrupted transitions passed");
 }
 
-static void writeStyleComparison(void) {
-    NSString *path = NSProcessInfo.processInfo.environment[@"IK_STYLE_CLIP"];
+@interface IKCornerContainer : UIView
+@end
+@implementation IKCornerContainer
+- (UIEdgeInsets)safeAreaInsets { return UIEdgeInsetsMake(59, 0, 34, 0); }
+@end
+
+static void verifyCornerCodeStyles(void) {
+    NSMutableSet *artwork = [NSMutableSet set];
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleEnvelope; style <= IKCodeDisplayStyleLock; style++) {
+        for (NSString *code in @[@"0004", @"02aB7", @"0aB729", @"0000123", @"0xAB3429"]) {
+            BOOL reduced = code.length == 4;
+            IKCodeBeadsView *view = makeCodeStyle(style, code, reduced, NO);
+            check(view.style == style, "the three corner styles survive selection in the real renderer");
+            UIView *panel = [view valueForKey:@"panel"];
+            double began = [[view valueForKey:@"began"] doubleValue];
+            [view renderAt:began+0.10];
+            CGRect entry = panel.frame;
+            CGFloat entryAlpha = panel.alpha;
+            if (!reduced) {
+                check(CGRectGetMaxX(entry) < 76 && [view pointInside:panel.center withEvent:nil], "only the travelling character receives taps at entry");
+                [view renderAt:began+0.41];
+                check(fabs(panel.center.x - CGRectGetMidX(view.bounds)) < 1 && ![view pointInside:CGPointMake(275, panel.center.y) withEvent:nil],
+                      "the moving target crosses the screen without reserving its destination");
+            }
+            [view renderAt:began+0.82];
+            CGFloat dock = CGRectGetMaxX(panel.frame);
+            [view renderAt:began+1.30];
+            check(reduced ? (CGRectEqualToRect(entry, panel.frame) && entryAlpha < panel.alpha) :
+                  (panel.frame.size.width > 2*entry.size.width && near(CGRectGetMaxX(panel.frame), dock, 0.1)),
+                  "right dock unfolds left or fades in place when motion is reduced");
+            check(near(dock, CGRectGetWidth(view.bounds)-10, 0.1) && CGRectGetMinY(panel.frame) >= view.islandBottom,
+                  "the final label clears the camera and right screen edge");
+            NSAttributedString *text = [panel valueForKey:@"text"];
+            check([text.string isEqual:code] && text.size.width+50 <= panel.bounds.size.width &&
+                  [[view.accessibilityValue stringByReplacingOccurrencesOfString:@" " withString:@""] isEqual:code],
+                  "drawn text and VoiceOver preserve every character and its case");
+            CGPoint first = CGPointMake(CGRectGetMinX(panel.frame)+10, panel.center.y);
+            check([view pointInside:first withEvent:nil] && ![view pointInside:CGPointMake(10, panel.center.y) withEvent:nil] &&
+                  ![view pointInside:CGPointMake(first.x, CGRectGetMinY(panel.frame)+1) withEvent:nil],
+                  "the number accepts taps and adjacent transparent space passes through");
+            if (code.length == 6) [artwork addObject:UIImagePNGRepresentation(codeFrame(view, NO, NO, 1))];
+            [view offerForegroundCopy:@"请粘贴确认"];
+            [view renderAt:began+1.32];
+            UIView *hint = [view valueForKey:@"failure"];
+            check(CGRectContainsRect(view.bounds, hint.frame) && [view pointInside:hint.center withEvent:nil], "copy retry fits next to the number");
+            [view showCopied];
+            [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.30];
+            UIView *receipt = [view valueForKey:@"receipt"];
+            check(CGRectContainsRect(view.bounds, receipt.frame) && [view pointInside:receipt.center withEvent:nil], "tap receipt remains visible in the corner");
+            [view retract];
+            [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.8];
+            check(!view.code && !view.accessibilityValue && !panel.superview, "withdrawal releases the number and the artwork");
+        }
+        IKCodeBeadsView *view = makeCodeStyle(style, @"01234567", NO, NO);
+        UIView *panel = [view valueForKey:@"panel"];
+        IKCornerContainer *container = [[IKCornerContainer alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+        [container addSubview:view];
+        for (NSNumber *value in @[@(UIInterfaceOrientationLandscapeLeft), @(UIInterfaceOrientationLandscapeRight), @(UIInterfaceOrientationPortrait)]) {
+            UIInterfaceOrientation orientation = value.integerValue;
+            [view layoutInContainer:container orientation:orientation];
+            [view renderAt:[[view valueForKey:@"began"] doubleValue]+1.3];
+            CGRect physical = [view convertRect:panel.frame toView:container];
+            check(CGRectContainsRect(UIEdgeInsetsInsetRect(container.bounds, container.safeAreaInsets), physical),
+                  "rotating the portrait HUD maps each side of the notch into the corner route");
+        }
+        [view renderAt:[[view valueForKey:@"began"] doubleValue]+0.38];
+        CGRect from = panel.frame;
+        [view retract];
+        double departure = [[view valueForKey:@"phaseStart"] doubleValue];
+        [view renderAt:departure];
+        check(CGRectEqualToRect(panel.frame, from) && ![view pointInside:panel.center withEvent:nil], "interrupted travel withdraws from its current location and releases touches");
+        [view clear];
+    }
+    check(artwork.count == 3 && IKCodeStyleForValue(9) == IKCodeDisplayStyleBeads, "three distinct corner illustrations and a safe unknown-style fallback");
+    puts("Corner styles: 3 characters, 4-8 digits and mixed case, rotation, reduced motion, copy and touch routing passed");
+}
+
+static void writeStyleComparison(BOOL corners) {
+    NSString *path = NSProcessInfo.processInfo.environment[corners ? @"IK_CORNER_CLIP" : @"IK_STYLE_CLIP"];
     if (!path.length) return;
-    NSArray *names = @[@"显影", @"霓虹", @"星轨", @"点阵"];
+    NSArray *names = corners ? @[@"信封团子", @"水滴小幽灵", @"滚滚小锁"] : @[@"显影", @"霓虹", @"星轨", @"点阵"];
     NSMutableArray<IKCodeBeadsView *> *views = [NSMutableArray array];
-    for (IKCodeDisplayStyle style = IKCodeDisplayStyleFilm; style <= IKCodeDisplayStyleMatrix; style++)
+    IKCodeDisplayStyle first = corners ? IKCodeDisplayStyleEnvelope : IKCodeDisplayStyleFilm;
+    for (IKCodeDisplayStyle style = first; style < first+(NSInteger)names.count; style++)
         [views addObject:makeCodeStyle(style, @"aB07c2", NO, NO)];
     const int frames = 58, exitFrame = 37;
     CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],
@@ -1609,26 +1687,37 @@ static void writeStyleComparison(void) {
     NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@0.05}};
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = 1; format.opaque = YES;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(640, 352) format:format];
+    CGSize grid = corners ? CGSizeMake(320, 528) : CGSizeMake(640, 352);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:grid format:format];
+    NSMutableArray<UIImage *> *stills = [NSMutableArray array];
     for (int frame = 0; frame < frames; frame++) { @autoreleasepool {
         UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
             [[UIColor colorWithWhite:0.08 alpha:1] setFill];
-            UIRectFill(CGRectMake(0, 0, 640, 352));
+            UIRectFill((CGRect){CGPointZero, grid});
             for (NSUInteger i = 0; i < views.count; i++) {
                 IKCodeBeadsView *view = views[i];
                 if (frame == exitFrame) [view retract];
                 double origin = [[view valueForKey:frame < exitFrame ? @"began" : @"phaseStart"] doubleValue];
                 [view renderAt:origin+0.05*(frame < exitFrame ? frame : frame-exitFrame)];
-                CGPoint tile = CGPointMake(i%2*320, i/2*176);
+                CGPoint tile = corners ? CGPointMake(0, i*176) : CGPointMake(i%2*320, i/2*176);
                 [names[i] drawAtPoint:CGPointMake(tile.x+10, tile.y+4) withAttributes:@{
                     NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], NSForegroundColorAttributeName:UIColor.whiteColor}];
                 [codeFrame(view, i == 0 || i == 3, NO, 1) drawAtPoint:CGPointMake(tile.x,tile.y+28)];
             }
         }];
         CGImageDestinationAddImage(gif, image.CGImage, (__bridge CFDictionaryRef)timing);
+        if (corners && (frame == 2 || frame == 9 || frame == 25)) [stills addObject:image];
     }}
     check(CGImageDestinationFinalize(gif), "export four native animations");
     CFRelease(gif);
+    if (corners) {
+        UIGraphicsImageRenderer *sheet = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(grid.width*3, grid.height) format:format];
+        UIImage *contact = [sheet imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            for (NSUInteger i = 0; i < stills.count; i++) [stills[i] drawAtPoint:CGPointMake(i*grid.width, 0)];
+        }];
+        check([UIImagePNGRepresentation(contact) writeToFile:[path.stringByDeletingPathExtension stringByAppendingPathExtension:@"png"] atomically:YES],
+              "export entry, travel and reading frames");
+    }
     for (IKCodeBeadsView *view in views) [view clear];
 }
 
@@ -1682,7 +1771,9 @@ int main(void) { @autoreleasepool {
     verifyCodeLayout();
     verifyCodeReels();
     verifyNewCodeStyles();
-    writeStyleComparison();
+    verifyCornerCodeStyles();
+    writeStyleComparison(NO);
+    writeStyleComparison(YES);
     writeCodeClip(IKCodeDisplayStyleBeads);
     writeCodeClip(IKCodeDisplayStyleReel);
     verifyLyricFaces();

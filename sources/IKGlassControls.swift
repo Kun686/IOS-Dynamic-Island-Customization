@@ -3,24 +3,22 @@ import SwiftUI
 // MARK: - 设置页的一行
 //
 @available(iOS 16.0, *)
-struct IKSettingsLink<Destination: View>: View {
+struct IKSettingsLink: View {
     let title: String
+    let route: SettingsRoute
     var detail: String
     var icon: String?
     var color: Color?
-    @ViewBuilder var destination: () -> Destination
-
-    init(_ title: String, detail: String = "", icon: String? = nil, color: Color? = nil,
-         @ViewBuilder destination: @escaping () -> Destination) {
+    init(_ title: String, route: SettingsRoute, detail: String = "", icon: String? = nil, color: Color? = nil) {
         self.title = title
+        self.route = route
         self.detail = detail
         self.icon = icon
         self.color = color
-        self.destination = destination
     }
 
     var body: some View {
-        NavigationLink(destination: destination()) {
+        NavigationLink(value: route) {
             HStack(spacing: 12) {
                 if let icon {
                     Image(systemName: icon)

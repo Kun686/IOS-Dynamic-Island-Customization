@@ -559,9 +559,10 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 }
 
 - (void)refreshBeadGeometry {
-    self.flyStage.topInset = self.beads && UIInterfaceOrientationIsLandscape(self.orientation) ? 64 : 0;
-    if (!self.beads) return;
     BOOL landscape = UIInterfaceOrientationIsLandscape(self.orientation);
+    CGFloat reserved = self.beads.style >= IKCodeDisplayStyleEnvelope ? 112 : 64;
+    self.flyStage.topInset = self.beads && landscape ? reserved : 0;
+    if (!self.beads) return;
     CGFloat bottom = landscape ? 0 : CGRectGetMaxY([self cutoutRect]);
     CGFloat outlet = 0;
     if (!landscape && self.shownState != IKStateHidden && CGRectGetMaxY(self.targetFrame) >= bottom) {

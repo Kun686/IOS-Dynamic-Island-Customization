@@ -4,6 +4,87 @@ import PDFKit
 
 @main
 struct BeadSettingsCapture {
+    private final class TestScroll: UIScrollView {
+        var trackingTouch = false
+        override var isTracking: Bool { trackingTouch }
+    }
+
+    @MainActor static func checkNavigation() async {
+        let name = "IKNavigationFixture." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        func nextLayout() async {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        }
+        func scroll(_ height: CGFloat) -> TestScroll {
+            let view = TestScroll(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+            view.contentInsetAdjustmentBehavior = .never
+            view.contentInset.top = 12
+            view.contentSize = CGSize(width: 320, height: height)
+            return view
+        }
+        let nav = SettingsNavigation(defaults: defaults)
+        precondition(nav.path.isEmpty)
+        for page in [SettingsRoute.notifications, .codes, .lyrics, .cover, .appearance, .about] {
+            nav.navigate([page])
+            precondition(SettingsNavigation(defaults: defaults).path == [page])
+        }
+        nav.navigate([.notifications])
+        let list = scroll(1200)
+        nav.attach(list, route: .notifications)
+        list.contentOffset.y = 408
+        let route: [SettingsRoute] = [.notifications, .app("test.example")]
+        nav.navigate(route)
+        let detail = scroll(1100)
+        nav.attach(detail, route: route.last)
+        detail.contentOffset.y = 510
+        nav.savePosition()
+        nav.navigate([], active: false)
+        precondition(nav.path == route && detail.contentOffset.y == 510, "inactive stack updates must not send a returning user home")
+
+        let restored = SettingsNavigation(defaults: UserDefaults(suiteName: name)!)
+        precondition(restored.path == route)
+        let newDetail = scroll(300)
+        restored.attach(newDetail, route: route.last)
+        await nextLayout()
+        newDetail.contentSize.height = 1100
+        await nextLayout()
+        precondition(newDetail.contentOffset.y == 510, "restore as soon as the app detail finishes loading")
+        restored.navigate([.notifications])
+        let parent = scroll(1200)
+        restored.attach(parent, route: .notifications)
+        await nextLayout()
+        precondition(parent.contentOffset.y == 408, "Back restores the notification list position too")
+        restored.navigate([.notifications, .layout(.notification)])
+        let editorID = restored.editorID
+        restored.navigate([], active: false)
+        precondition(restored.editorID == editorID)
+        NotificationEditorTrace.shared.end(editorID)
+        restored.navigate([])
+        precondition(SettingsNavigation(defaults: defaults).path.isEmpty, "a deliberate return home persists")
+        precondition(SettingsRoute.validPrefix([.app("unknown")]).isEmpty &&
+                     SettingsRoute.validPrefix([.codes, .app("test")]) == [.codes] &&
+                     SettingsRoute.validPrefix([.notifications, .app("")]) == [.notifications] &&
+                     SettingsRoute.validPrefix([.lyrics, .layout(.hang)]) == [.lyrics, .layout(.hang)])
+
+        restored.navigate([.codes])
+        let codes = scroll(1200)
+        restored.attach(codes, route: .codes)
+        codes.contentOffset.y = 600
+        restored.savePosition()
+        let reopened = SettingsNavigation(defaults: defaults)
+        let loading = scroll(360)
+        loading.trackingTouch = true
+        reopened.attach(loading, route: .codes)
+        await nextLayout()
+        loading.trackingTouch = false
+        loading.contentOffset.y = 20
+        loading.contentSize.height = 1200
+        await nextLayout()
+        precondition(loading.contentOffset.y == 20, "an active reader's drag overrides pending restoration")
+        print("Settings navigation: six pages, nested routes, inactive return, rebuilt scroll positions, deferred loading, Back and user drag passed")
+    }
+
     @MainActor static func page(store: Store, hud: HUDRunStatus) -> some View {
         BeadSettingsForm(picker: .constant(nil))
             .environmentObject(store).environmentObject(hud)
@@ -74,6 +155,7 @@ struct BeadSettingsCapture {
     }
 
     @MainActor static func main() async throws {
+        await checkNavigation()
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
@@ -103,7 +185,7 @@ struct BeadSettingsCapture {
         sample.play(in: stage)
         precondition(reel.code == nil && stage.beads !== reel && stage.beads?.style == .reel)
         let choices = BeadPicker.style.choices
-        precondition(choices.map(\.1) == ["落珠", "拨轮滚字", "显影", "霓虹", "星轨", "点阵"])
+        precondition(choices.map(\.1) == ["落珠", "拨轮滚字", "显影", "霓虹", "星轨", "点阵", "信封团子", "水滴小幽灵", "滚滚小锁"])
         for (value, _) in choices {
             store.s.codeStyle = value
             sample.settings = Store(preferencesPath: fixture.path).s
@@ -114,7 +196,7 @@ struct BeadSettingsCapture {
         precondition(stage.beads?.accessibilityLabel == "动效预览")
         BeadSample.dismantleUIView(stage, coordinator: ())
         precondition(stage.beads?.code == nil && stage.beads?.superview == nil)
-        print("Settings preview: 6/6 persisted styles, replay, preview-only receipt and teardown passed")
+        print("Settings preview: \(choices.count)/\(choices.count) persisted styles, replay, preview-only receipt and teardown passed")
         let renderer = ImageRenderer(content: page(store: store, hud: hud))
         renderer.scale = 2
         guard let image = renderer.uiImage, let cgImage = image.cgImage, let png = image.pngData() else {

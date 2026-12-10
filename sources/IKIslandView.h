@@ -142,10 +142,11 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 // and releases the stage at the end of its return animation.
 typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) {
     IKCodeDisplayStyleBeads = 0, IKCodeDisplayStyleReel = 1, IKCodeDisplayStyleFilm = 2,
-    IKCodeDisplayStyleNeon = 3, IKCodeDisplayStyleOrbit = 4, IKCodeDisplayStyleMatrix = 5
+    IKCodeDisplayStyleNeon = 3, IKCodeDisplayStyleOrbit = 4, IKCodeDisplayStyleMatrix = 5,
+    IKCodeDisplayStyleEnvelope = 6, IKCodeDisplayStyleGhost = 7, IKCodeDisplayStyleLock = 8
 };
 static inline IKCodeDisplayStyle IKCodeStyleForValue(NSInteger value) {
-    return value >= IKCodeDisplayStyleBeads && value <= IKCodeDisplayStyleMatrix ? (IKCodeDisplayStyle)value : IKCodeDisplayStyleBeads;
+    return value >= IKCodeDisplayStyleBeads && value <= IKCodeDisplayStyleLock ? (IKCodeDisplayStyle)value : IKCodeDisplayStyleBeads;
 }
 @interface IKCodeBeadsView : UIView
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic

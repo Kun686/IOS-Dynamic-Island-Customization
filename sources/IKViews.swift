@@ -18,11 +18,36 @@ public final class IKSettingsFactory: NSObject {
 @available(iOS 16.0, *)
 struct IKSettingsRoot: View {
     @StateObject private var store = Store()
+    @StateObject private var navigation = SettingsNavigation()
     var body: some View {
-        NavigationStack { HomeView() }
+        SettingsStack()
             .modifier(IKSettingsLifecycle())
+            .environmentObject(navigation)
             .environmentObject(store)
             .tint(Color(hex: store.s.accent))
+    }
+}
+
+@available(iOS 16.0, *)
+struct SettingsStack: View {
+    @EnvironmentObject private var navigation: SettingsNavigation
+    var body: some View {
+        NavigationStack(path: Binding(get: { navigation.path }, set: {
+            navigation.navigate($0, active: UIApplication.shared.applicationState == .active)
+        })) {
+            HomeView().navigationDestination(for: SettingsRoute.self) { route in
+                switch route {
+                case .notifications: NotifyView()
+                case .codes: BeadSettingsView()
+                case .lyrics: LyricView()
+                case .cover: CoverView()
+                case .appearance: AppearanceView()
+                case .about: AboutView()
+                case .layout(let style): CapsuleLayoutEditor(style: style, previewID: navigation.editorID)
+                case .app(let id): NotificationAppDestination(id: id)
+                }
+            }
+        }
     }
 }
 
@@ -30,6 +55,7 @@ struct IKSettingsRoot: View {
 @available(iOS 16.0, *)
 struct IKSettingsLifecycle: ViewModifier {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var navigation: SettingsNavigation
     @StateObject private var hud = HUDRunStatus(read: { IKReadHUDRunState() }, setEnabled: { SetHUDEnabled($0) })
     @State private var scenePhase = ScenePhase.inactive
     @StateObject private var notificationPreview = NotificationPreviewSession()
@@ -50,6 +76,7 @@ struct IKSettingsLifecycle: ViewModifier {
                 scenePhase = .active
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                navigation.savePosition()
                 NotificationEditorTrace.shared.setForeground(false)
                 scenePhase = .inactive
             }
@@ -119,6 +146,7 @@ struct HomeView: View {
             Section {
                 IslandPreview(mode: mode, s: store.s)
                     .ikStageRow()
+                    .background(SettingsScrollMarker(route: nil))
                 Picker("预览内容", selection: $mode) {
                     Text("待机").tag(PreviewMode.idle)
                     Text("音乐").tag(PreviewMode.music)
@@ -140,16 +168,16 @@ struct HomeView: View {
             }
 
             Section {
-                IKHomeLink(title: "应用通知", systemImage: "bell.badge.fill", color: .red, status: notifStatus) { NotifyView() }
-                IKHomeLink(title: "验证码", systemImage: "drop.fill", color: .teal,
-                           status: store.s.beadsEnabled ? BeadPicker.style.label(in: store.s) : "关闭") { BeadSettingsView() }
-                IKHomeLink(title: "歌词", systemImage: "music.mic", color: .pink, status: lyricStatus) { LyricView() }
-                IKHomeLink(title: "封面与进度", systemImage: "opticaldisc", color: .orange, status: coverStatus) { CoverView() }
-                IKHomeLink(title: "外观与动画", systemImage: "sparkles", color: .indigo, status: appearanceStatus) { AppearanceView() }
+                IKSettingsLink("应用通知", route: .notifications, detail: notifStatus, icon: "bell.badge.fill", color: .red)
+                IKSettingsLink("验证码", route: .codes, detail: store.s.beadsEnabled ? BeadPicker.style.label(in: store.s) : "关闭",
+                               icon: "drop.fill", color: .teal)
+                IKSettingsLink("歌词", route: .lyrics, detail: lyricStatus, icon: "music.mic", color: .pink)
+                IKSettingsLink("封面与进度", route: .cover, detail: coverStatus, icon: "opticaldisc", color: .orange)
+                IKSettingsLink("外观与动画", route: .appearance, detail: appearanceStatus, icon: "sparkles", color: .indigo)
             }
 
             Section {
-                IKHomeLink(title: "关于", systemImage: "info.circle.fill", color: .gray, status: version) { AboutView() }
+                IKSettingsLink("关于", route: .about, detail: version, icon: "info.circle.fill", color: .gray)
             }
         }
         .listStyle(.insetGrouped)
@@ -169,17 +197,34 @@ struct HomeView: View {
     }
 }
 
-// 首页的一行：图标 + 名称 + 当前状态小字，点进对应的页面
+// Mounted inside a list row or scroll content, including on iOS 16.
 @available(iOS 16.0, *)
-struct IKHomeLink<Destination: View>: View {
-    var title: String
-    var systemImage: String
-    var color: Color
-    var status: String
-    @ViewBuilder var destination: () -> Destination
-
-    var body: some View {
-        IKSettingsLink(title, detail: status, icon: systemImage, color: color, destination: destination)
+private struct SettingsScrollMarker: UIViewRepresentable {
+    let route: SettingsRoute?
+    @EnvironmentObject var navigation: SettingsNavigation
+    final class Marker: UIView {
+        weak var navigation: SettingsNavigation?
+        var route: SettingsRoute?
+        override func didMoveToWindow() { super.didMoveToWindow(); attach() }
+        override func layoutSubviews() { super.layoutSubviews(); attach() }
+        func attach() {
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor {
+                if let scroll = view as? UIScrollView { navigation?.attach(scroll, route: route); return }
+                ancestor = view.superview
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+    func updateUIView(_ marker: Marker, context: Context) {
+        marker.route = route
+        marker.navigation = navigation
+        marker.attach()
     }
 }
 
@@ -345,7 +390,9 @@ struct BeadSettingsView: View {
     @State private var picker: BeadPicker?
 
     var body: some View {
-        ScrollView { BeadSettingsForm(picker: $picker) }
+        ScrollView {
+            BeadSettingsForm(picker: $picker).background(SettingsScrollMarker(route: .codes))
+        }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("验证码")
             .confirmationDialog(picker?.rawValue ?? "", isPresented: Binding(get: { picker != nil },
@@ -364,7 +411,8 @@ enum BeadPicker: String {
         switch self {
         case .style:
             let styles: [(IKCodeDisplayStyle, String)] = [(.beads, "落珠"), (.reel, "拨轮滚字"), (.film, "显影"),
-                                                          (.neon, "霓虹"), (.orbit, "星轨"), (.matrix, "点阵")]
+                                                          (.neon, "霓虹"), (.orbit, "星轨"), (.matrix, "点阵"),
+                                                          (.envelope, "信封团子"), (.ghost, "水滴小幽灵"), (.lock, "滚滚小锁")]
             return styles.map { ($0.rawValue, $1) }
         case .stay: return [(5, "5 秒"), (8, "8 秒"), (12, "12 秒"), (0, "直到点按")]
         case .color: return [(0, "跟随强调色"), (1, "玻璃"), (2, "自定义")]
@@ -591,6 +639,7 @@ struct NotifyView: View {
         List {
             Section {
                 IKSettingsToggle("在灵动岛显示通知", isOn: $store.s.notif)
+                    .background(SettingsScrollMarker(route: .notifications))
             } footer: {
                 Text("选中的应用来通知时由灵动岛弹出。竖屏时轻点通知打开应用，向上轻扫收起。通知交付好友图片时可在岛上显示。如果微信或抖音只显示应用图标，可在系统设置 → 通知里开启该应用的“横幅”，查看系统展示的头像。")
             }
@@ -678,7 +727,7 @@ struct NotifyView: View {
                 }
                 ForEach(shown) { app in
                     HStack(spacing: 12) {
-                        NavigationLink { IKAppDetailView(app: app) } label: {
+                        NavigationLink(value: SettingsRoute.app(app.id)) {
                             HStack(spacing: 12) {
                                 IKAppIcon(image: app.icon, size: 32)
                                 Text(app.name)
@@ -722,6 +771,45 @@ struct NotifyView: View {
             if !result.0.isEmpty { store.cachedNotificationApps = result.0 }
             list.finish(result.0)
             customized = result.1
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct NotificationAppDestination: View {
+    let id: String
+    @EnvironmentObject private var store: Store
+    @Environment(\.scenePhase) private var phase
+    @State private var app: AppInfo?
+    @State private var status = NotificationAppList.Phase.loading
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if let app {
+                IKAppDetailView(app: app)
+            } else if status == .failed {
+                VStack {
+                    Text("没有读到应用列表")
+                    Button("重新载入") { retry += 1 }
+                }
+            } else if status == .ready {
+                Text("此应用已不在通知应用列表中。")
+            } else {
+                ProgressView("正在载入应用…")
+            }
+        }
+        .task(id: phase == .active ? retry : nil) {
+            guard phase == .active else { return }
+            let apps: [AppInfo]
+            if let cached = store.cachedNotificationApps { apps = cached }
+            else {
+                apps = await Task.detached(priority: .utility) { AppList.load() }.value
+                guard !Task.isCancelled else { return }
+                if !apps.isEmpty { store.cachedNotificationApps = apps }
+            }
+            status = apps.isEmpty ? .failed : .ready
+            if !apps.isEmpty { app = apps.first { $0.id == id } }
         }
     }
 }
@@ -914,6 +1002,7 @@ struct IKAppDetailView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .background(SettingsScrollMarker(route: .app(app.id)))
                 IKSettingsToggle("在灵动岛显示它的通知", isOn: store.notifEnabled(app.id))
             } footer: {
                 if !store.s.notif { Text("“应用通知”的总开关现在是关的，打开后这里的选择才起作用。") }
@@ -1156,6 +1245,7 @@ struct LyricView: View {
             Section {
                 IslandPreview(mode: .music, s: store.s)
                     .ikStageRow()
+                    .background(SettingsScrollMarker(route: .lyrics))
                 IKSettingsToggle("显示歌词", isOn: $store.s.lyric)
             }
 
@@ -1377,6 +1467,7 @@ struct CoverView: View {
             Section {
                 IslandPreview(mode: .music, s: store.s)
                     .ikStageRow()
+                    .background(SettingsScrollMarker(route: .cover))
                 IKSettingsToggle("封面转动", isOn: $store.s.spin)
                 SliderRow(title: "转一圈用时", value: $store.s.spinSeconds, range: 3...20, step: 1, unit: " 秒")
                 IKSettingsToggle("暂停播放时停转", isOn: $store.s.pauseStops)
@@ -1403,35 +1494,8 @@ private struct CapsuleLayoutSection: View {
     var body: some View {
         Section("胶囊位置与大小") {
             ForEach(styles, id: \.self) { style in
-                if style == .notification {
-                    NotificationLayoutLink(title: "通知位置与大小")
-                } else {
-                    IKSettingsLink(style.title) { CapsuleLayoutEditor(style: style) }
-                }
+                IKSettingsLink(style == .notification ? "通知位置与大小" : style.title, route: .layout(style))
             }
-        }
-    }
-}
-
-@available(iOS 16.0, *)
-private struct NotificationLayoutLink: View {
-    let title: String
-    @State private var presented = false
-    @State private var page = UUID()
-
-    var body: some View {
-        NavigationLink(isActive: Binding(get: { presented }, set: { active in
-            if active && !presented {
-                page = UUID()
-                NotificationEditorTrace.shared.begin(page, stage: "navigation.open")
-            } else if !active && presented {
-                NotificationEditorTrace.shared.record("navigation.close", id: page)
-            }
-            presented = active
-        })) {
-            CapsuleLayoutEditor(style: .notification, previewID: page)
-        } label: {
-            Text(title).frame(minHeight: 32)
         }
     }
 }
@@ -1444,7 +1508,7 @@ private struct CapsuleLayoutEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var preview: NotificationPreviewSession
     @State private var wantsPreview = false
-    var previewID = UUID()
+    let previewID: UUID
     private var livePreview: Bool {
         style == .notification && wantsPreview && scenePhase == .active && hud.state == .running
     }
@@ -1481,6 +1545,7 @@ private struct CapsuleLayoutEditor: View {
             }
             Section {
                 edge("上边", \.top)
+                    .background(SettingsScrollMarker(route: .layout(style)))
                 edge("下边", \.bottom)
                 edge("左边", \.left)
                 edge("右边", \.right)
@@ -1578,6 +1643,7 @@ struct AppearanceView: View {
         Form {
             Section("灵动岛主题") {
                 IKSettingsChoice("主题", selection: $store.s.liquidGlass, [("经典黑", false), ("液态玻璃", true)])
+                    .background(SettingsScrollMarker(route: .appearance))
                 if store.s.liquidGlass {
                     GlassOpticsPreview(tint: store.s.glassTintPercent, optics: store.s.glassOptics)
                     IKSettingsChoice("调节项目", selection: $glassAdjustment,
@@ -1593,7 +1659,7 @@ struct AppearanceView: View {
                         case .dispersion: opticalSlider(glassAdjustment.rawValue, \.dispersion, step: 0.05, format: "%.2f", unit: "")
                         }
                     }.id(glassAdjustment)
-                    NotificationLayoutLink(title: "调整通知位置与大小")
+                    IKSettingsLink("调整通知位置与大小", route: .layout(.notification))
                     IKResetButton(title: "恢复默认玻璃设置", scope: .glass)
                     Text("支持原生玻璃的系统在默认光学参数下优先使用系统材质。厚度、强度为零或折射率为 1 时，背景不发生弯折。加宽边缘可扩大折射范围，上限为胶囊短边的一半。系统缺少色散滤镜时，色散滑杆调整冷暖高光。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1751,6 +1817,7 @@ struct AboutView: View {
         Form {
             Section {
                 LabeledContent("作者", value: "亦辰")
+                    .background(SettingsScrollMarker(route: .about))
                 LabeledContent("版本", value: "灵动岛美化 \(version)")
             } footer: {
                 Text("使用中遇到问题或有新想法，欢迎通过微信联系。")

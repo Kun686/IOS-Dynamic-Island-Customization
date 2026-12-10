@@ -56,9 +56,13 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
             if let v = env["IK_lyricColor"] { store.s.lyricColor = v }
             if let v = env["IK_transitionStyle"], let i = Int(v) { store.s.transitionStyle = i }
             if let v = env["IK_defaultMusicView"], let i = Int(v) { store.s.defaultMusicView = i }
+#if IK_RESTORABLE_SETTINGS
+            let defaults = UserDefaults(suiteName: "IKHarness.Navigation")!
+            defaults.removePersistentDomain(forName: "IKHarness.Navigation")
+            let navigation = SettingsNavigation(defaults: defaults)
+#endif
             let root: AnyView
-            switch scenario {
-            case "switch-states":
+            if scenario == "switch-states" {
                 root = AnyView(Form {
                     IKSettingsToggle("开启", isOn: .constant(true))
                     IKSettingsToggle("关闭", isOn: .constant(false))
@@ -68,18 +72,31 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
                         IKSettingsToggle("应用通知", isOn: .constant(true), compact: true)
                     }
                 })
-            case "lyric", "lyric-style-check": root = AnyView(NavigationStack { LyricView() })
-            case "appearance": root = AnyView(NavigationStack { AppearanceView() })
-            // “-bottom”/“-mid”：Form 不认 defaultScrollAnchor，等界面出来后直接把里面的滚动视图滚到指定位置（IK_SCROLL 是 0…1 的比例）
-            case "appearance-bottom": root = AnyView(NavigationStack { AppearanceView() })
-            case "lyric-bottom": root = AnyView(NavigationStack { LyricView() })
-            case "about": root = AnyView(NavigationStack { AboutView() })
-            case "notify": root = AnyView(NavigationStack { NotifyView() })
-            case "notify-bottom": root = AnyView(NavigationStack { NotifyView() })
-            case "home-bottom": root = AnyView(NavigationStack { HomeView() })
-            default: root = AnyView(NavigationStack { HomeView() })
+            } else {
+#if IK_RESTORABLE_SETTINGS
+                switch scenario {
+                case "lyric", "lyric-style-check", "lyric-bottom": navigation.navigate([.lyrics])
+                case "appearance", "appearance-bottom": navigation.navigate([.appearance])
+                case "about": navigation.navigate([.about])
+                case "notify", "notify-bottom": navigation.navigate([.notifications])
+                case "codes": navigation.navigate([.codes])
+                default: break
+                }
+                root = AnyView(SettingsStack())
+#else
+                switch scenario {
+                case "lyric", "lyric-style-check", "lyric-bottom": root = AnyView(NavigationStack { LyricView() })
+                case "appearance", "appearance-bottom": root = AnyView(NavigationStack { AppearanceView() })
+                case "about": root = AnyView(NavigationStack { AboutView() })
+                case "notify", "notify-bottom": root = AnyView(NavigationStack { NotifyView() })
+                default: root = AnyView(NavigationStack { HomeView() })
+                }
+#endif
             }
             let hosted = root.modifier(IKSettingsLifecycle())
+#if IK_RESTORABLE_SETTINGS
+                .environmentObject(navigation)
+#endif
             w.rootViewController = UIHostingController(rootView: hosted.environmentObject(store)
                 .tint(Color(hex: store.s.accent)).preferredColorScheme(env["IK_LIGHT"] == "1" ? .light : .dark))
             w.makeKeyAndVisible()
