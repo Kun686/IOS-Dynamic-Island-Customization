@@ -6,6 +6,7 @@
 #import "IKNotificationSource.h"
 #import "IKForegroundCopy.h"
 #import <objc/message.h>
+#include <dlfcn.h>
 
 #pragma mark - 系统岛的实际位置
 
@@ -162,6 +163,7 @@ static BOOL IKOpenNotificationApp(NSString *bundle) {
 
 @interface IKBeadDelivery : NSObject
 @property (nonatomic, copy) NSString *code, *bundle, *bulletinID;
+@property (nonatomic, copy) NSString *returnBundle;
 @property (nonatomic) NSUInteger token;
 @property (nonatomic) BOOL copyTest;
 @property (nonatomic) uint64_t challenge;
@@ -617,8 +619,12 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
             current.openingForCopy = NO;
             NSString *outcome = [result isEqualToString:@"waiting"] ? @"foregroundTimeout" : result;
             [IKPrefs log:[NSString stringWithFormat:@"code copy kind=%@ result=%@", sample ? @"sample" : @"live", outcome]];
+            NSString *returnBundle = current.returnBundle;
+            current.returnBundle = nil;
             if ([outcome isEqualToString:@"foregroundWritten"]) {
                 [self.beads showCopyReceipt:sample ? @"请回设置粘贴" : @"前台已写入"];
+                if (!sample && returnBundle && [[self frontmostAppForCodeCopy] isEqual:NSBundle.mainBundle.bundleIdentifier])
+                    [self openAppForCodeCopy:returnBundle];
             } else {
                 [self.beads offerForegroundCopy:@"前台写入未确认"];
             }
@@ -626,8 +632,14 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     });
 }
 
-- (BOOL)openAppForCodeCopy {
-    return IKOpenNotificationApp(NSBundle.mainBundle.bundleIdentifier);
+- (NSString *)frontmostAppForCodeCopy {
+    CFStringRef (*copyIdentifier)(void) = dlsym(RTLD_DEFAULT, "SBSCopyFrontmostApplicationDisplayIdentifier");
+    NSString *bundle = copyIdentifier ? CFBridgingRelease(copyIdentifier()) : nil;
+    return [bundle isKindOfClass:NSString.class] && bundle.length && bundle.length <= 255 ? bundle : nil;
+}
+
+- (BOOL)openAppForCodeCopy:(NSString *)bundle {
+    return IKOpenNotificationApp(bundle);
 }
 
 - (void)beginForegroundCopy:(IKBeadDelivery *)delivery {
@@ -635,11 +647,19 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     delivery.foregroundOnTap = YES;
     delivery.openingForCopy = YES;
     // A settings sample is already over the active recipient.
-    if (!delivery.copyTest && ![self openAppForCodeCopy]) {
-        delivery.openingForCopy = NO;
-        [IKPrefs log:@"code copy kind=live result=foregroundOpenFailed"];
-        [self.beads offerForegroundCopy:@"灵动岛未打开"];
-        return;
+    if (!delivery.copyTest) {
+        NSString *owner = NSBundle.mainBundle.bundleIdentifier;
+        NSString *previous = [self frontmostAppForCodeCopy];
+        delivery.returnBundle = nil;
+        if (![previous isEqual:owner]) {
+            if (![self openAppForCodeCopy:owner]) {
+                delivery.openingForCopy = NO;
+                [IKPrefs log:@"code copy kind=live result=foregroundOpenFailed"];
+                [self.beads offerForegroundCopy:@"灵动岛未打开"];
+                return;
+            }
+            if (![previous.lowercaseString isEqual:@"com.apple.springboard"]) delivery.returnBundle = previous;
+        }
     }
     [self.beads showCopyInProgress];
     [self sendCodeWhenActive:delivery deadline:NSProcessInfo.processInfo.systemUptime + 6];

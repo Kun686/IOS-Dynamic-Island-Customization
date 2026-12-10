@@ -21,7 +21,8 @@ static NSString *fixtureDirectory;
 - (void)tapBeads;
 - (uint64_t)currentCopyChallenge;
 - (NSURL *)foregroundCopyDirectory;
-- (BOOL)openAppForCodeCopy;
+- (NSString *)frontmostAppForCodeCopy;
+- (BOOL)openAppForCodeCopy:(NSString *)bundle;
 - (void)refreshLyricText;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
@@ -200,14 +201,18 @@ static void verifyCopyRecipientIdentity(void) {
     puts("Foreground guards: unrelated receiver got zero bytes; inactive, cancelled and denied writes passed");
 }
 
-static void verifyOneTapForeground(IKController *controller, NSString *expected, BOOL sample) {
+static void verifyOneTapForeground(IKController *controller, NSString *expected, BOOL sample,
+                                   NSString *origin, NSString *afterOpen, NSArray<NSString *> *expectedOpens) {
     char folder[] = "/tmp/ik-copy-XXXXXX";
     check(mkdtemp(folder) != NULL, "create a short private socket directory");
     NSURL *directory = [NSURL fileURLWithFileSystemRepresentation:folder isDirectory:YES relativeToURL:nil];
-    Method open = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy));
+    Method open = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy:));
+    Method frontmost = class_getInstanceMethod(IKController.class, @selector(frontmostAppForCodeCopy));
     Method resolve = class_getInstanceMethod(IKController.class, @selector(foregroundCopyDirectory));
     __block pid_t child = -1;
-    __block NSUInteger opens = 0;
+    NSMutableArray *opens = [NSMutableArray array];
+    NSString *owner = NSBundle.mainBundle.bundleIdentifier;
+    __block NSString *foreground = origin;
     BOOL (^startRecipient)(void) = ^BOOL{
         char exe[4 * MAXPATHLEN];
         if (proc_pidpath(getpid(), exe, sizeof(exe)) <= 0) return NO;
@@ -215,13 +220,20 @@ static void verifyOneTapForeground(IKController *controller, NSString *expected,
                         sample ? "sample" : "live", NULL};
         return posix_spawn(&child, exe, NULL, NULL, args, environ) == 0;
     };
-    IMP launch = imp_implementationWithBlock(^BOOL(id sender) {
-        ++opens;
-        return !sample && opens == 1 && startRecipient();
+    IMP launch = imp_implementationWithBlock(^BOOL(id sender, NSString *bundle) {
+        [opens addObject:bundle];
+        if ([bundle isEqual:owner]) {
+            foreground = afterOpen;
+            return child < 0 && startRecipient();
+        }
+        foreground = bundle;
+        return YES;
     });
+    IMP active = imp_implementationWithBlock(^id(id sender) { return foreground; });
     IMP location = imp_implementationWithBlock(^id(id sender) { return directory; });
     IMP oldOpen = method_setImplementation(open, launch), oldDirectory = method_setImplementation(resolve, location);
-    if (sample) check(startRecipient(), "the settings sample already has an active foreground app");
+    IMP oldActive = method_setImplementation(frontmost, active);
+    if ([origin isEqual:owner]) check(startRecipient(), "the settings page already has an active writer");
     check([beads(controller) accessibilityActivate], "first tap accepts the delivery");
     check([beads(controller).accessibilityHint isEqual:@"正在前台复制"] && ![beads(controller) accessibilityActivate],
           "the first tap starts the handoff; repeated taps during transfer do not repeat it");
@@ -235,11 +247,13 @@ static void verifyOneTapForeground(IKController *controller, NSString *expected,
     } while ((!received || child > 0) && CACurrentMediaTime() < limit);
     if (child > 0) { kill(child, SIGKILL); waitpid(child, &status, 0); }
     method_setImplementation(open, oldOpen);
+    method_setImplementation(frontmost, oldActive);
     method_setImplementation(resolve, oldDirectory);
-    imp_removeBlock(launch); imp_removeBlock(location);
+    imp_removeBlock(launch); imp_removeBlock(active); imp_removeBlock(location);
     [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-    check(opens == (sample ? 0 : 1) && received && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+    check(received && WIFEXITED(status) && WEXITSTATUS(status) == 0,
           "one tap copies the exact text once in the authorized separate writer");
+    check([opens isEqualToArray:expectedOpens], "only a successful live handoff still in settings returns to the known original app");
 }
 
 static BOOL settlesTo(IKIslandView *island, IKState state) {
@@ -373,11 +387,12 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     IMP readNonce = imp_implementationWithBlock(^uint64_t(id sender) { return nonce; });
     IMP originalNonce = method_setImplementation(nonceReader, readNonce);
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"000321", NO);
+    NSString *owner = NSBundle.mainBundle.bundleIdentifier, *editor = @"example.editor";
+    verifyOneTapForeground(controller, @"000321", NO, editor, owner, @[owner, editor]);
     returnBeads(controller);
     [controller previewBeadCopy:nonce];
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"00002468", YES);
+    verifyOneTapForeground(controller, @"00002468", YES, owner, owner, @[]);
     check(!board.writes, "unverified sample and live deliveries bypass the HUD writer");
     returnBeads(controller);
     NSString *environment = IKBeadCopyEnvironment();
@@ -391,11 +406,11 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     deliver(mail, @"D", nil, @"验证码 004444");
     check(beads(controller).style == IKCodeDisplayStyleReel, "the live HUD instantiates the selected reel style");
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO);
+    verifyOneTapForeground(controller, @"004444", NO, editor, @"example.new-foreground", @[owner]);
     returnBeads(controller);
     [controller previewBeadCopy:nonce];
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"00002468", YES);
+    verifyOneTapForeground(controller, @"00002468", YES, owner, owner, @[]);
     check(board.writes == 2, "a verified writer's denial falls through on that same tap for live and sample");
     returnBeads(controller);
     settings[@"beadCopyInForeground"] = @YES;
@@ -403,7 +418,16 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [prefs reload];
     deliver(mail, @"D", nil, @"验证码 004444");
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO);
+    verifyOneTapForeground(controller, @"004444", NO, nil, owner, @[owner]);
+    returnBeads(controller);
+    deliver(mail, @"D", nil, @"验证码 004444");
+    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+    verifyOneTapForeground(controller, @"004444", NO, @"com.apple.springboard", owner, @[owner]);
+    returnBeads(controller);
+    deliver(mail, @"D", nil, @"验证码 004444");
+    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
+    verifyOneTapForeground(controller, @"004444", NO, owner, owner, @[]);
+    puts("Foreground return: original app once; sample, switched app, unknown origin, Home and already-active settings passed");
     check(board.writes == 2, "foreground preference bypasses the denied HUD writer from the first tap");
     returnBeads(controller);
     settings[@"beadCopyInForeground"] = @NO;
@@ -469,8 +493,11 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     board.denied = NO;
     returnBeads(controller);
     prefs.beadTapCopy = YES;
-    Method openApp = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy));
-    IMP refused = imp_implementationWithBlock(^BOOL(id sender) { return NO; });
+    Method openApp = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy:));
+    Method frontmost = class_getInstanceMethod(IKController.class, @selector(frontmostAppForCodeCopy));
+    IMP previous = imp_implementationWithBlock(^id(id sender) { return editor; });
+    IMP originalFrontmost = method_setImplementation(frontmost, previous);
+    IMP refused = imp_implementationWithBlock(^BOOL(id sender, NSString *bundle) { return NO; });
     IMP originalOpen = method_setImplementation(openApp, refused);
     deliver(mail, @"C", nil, @"验证码 003333");
     [beads(controller) renderAt:CACurrentMediaTime()+0.8];
@@ -504,6 +531,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [controller setPreviewScreenLocked:YES];
     [controller tapBeads];
     method_setImplementation(openApp, originalOpen); imp_removeBlock(refused);
+    method_setImplementation(frontmost, originalFrontmost); imp_removeBlock(previous);
     method_setImplementation(nonceReader, originalNonce); imp_removeBlock(readNonce);
     check(board.writes == 7, "late tap after locking cannot write");
     method_setImplementation(general, original);

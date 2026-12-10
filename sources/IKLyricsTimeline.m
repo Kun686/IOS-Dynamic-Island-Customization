@@ -67,11 +67,9 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
     }
 }
 
-@interface IKLocalSocketListener ()
-@property(nonatomic, strong) dispatch_source_t listener;
-@end
-
-@implementation IKLocalSocketListener
+@implementation IKLocalSocketListener {
+    dispatch_block_t _releaseEndpoint;
+}
 - (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)readerUID status:(NSDictionary **)status
                            accept:(void (^)(int))handler {
     if (!(self = [super init])) return nil;
@@ -127,9 +125,9 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
         if (listen(fd, 4) != 0) return IKLiveSocketFailure(status, @"listen", errno);
         dispatch_queue_t queue = dispatch_queue_create("com.islandkit.local.socket",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-        _listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
-        if (!_listener) return IKLiveSocketFailure(status, @"listen-source", ENOMEM);
-        dispatch_source_set_event_handler(_listener, ^{
+        dispatch_source_t listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
+        if (!listener) return IKLiveSocketFailure(status, @"listen-source", ENOMEM);
+        dispatch_source_set_event_handler(listener, ^{
             @autoreleasepool {
                 int peer = accept(fd, NULL, NULL);
                 if (peer < 0) return;
@@ -140,16 +138,19 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
                 close(peer);
             }
         });
-        dispatch_source_set_cancel_handler(_listener, ^{
+        // GCD owns the listening fd until its last accept callback has left.
+        // The callback never uses the directory fd or the flock.
+        dispatch_source_set_cancel_handler(listener, ^{ close(fd); });
+        _releaseEndpoint = ^{
+            dispatch_source_cancel(listener);
             struct stat current;
             if (fstatat(dir, "ls", &current, AT_SYMLINK_NOFOLLOW) == 0 && current.st_dev == inode.st_dev && current.st_ino == inode.st_ino)
                 unlinkat(dir, "ls", 0);
-            close(fd);
             close(lock);
             close(dir);
-        });
+        };
         listening = YES;
-        dispatch_resume(_listener);
+        dispatch_resume(listener);
         if (status) *status = @{@"stage":@"ready", @"errno":@0};
         return self;
     } @finally {
@@ -162,7 +163,16 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
     }
 }
 
-- (void)dealloc { if (_listener) dispatch_source_cancel(_listener); }
+- (void)invalidate {
+    @synchronized (self) {
+        if (_releaseEndpoint) {
+            _releaseEndpoint();
+            _releaseEndpoint = nil;
+        }
+    }
+}
+
+- (void)dealloc { [self invalidate]; }
 @end
 
 @interface IKLiveLyricsPublisher ()

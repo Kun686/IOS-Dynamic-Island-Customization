@@ -162,6 +162,8 @@ struct BeadSettingsCapture {
                     precondition(reopened.s.usesForegroundCodeCopy == (saved != environment))
                     precondition(text.contains("测试复制示例号码") == (status.state == .running),
                                  "Only a running HUD can present the sample")
+                    precondition(text.contains("单独测试悬浮窗复制") == (status.state == .running),
+                                 "The background-only test is accessible before starting a sample")
                     precondition(text.contains("已验证跨应用复制") == (enabled && saved == environment),
                                  "The footer must reflect the current build and system")
                     precondition(text.contains("只会收回") == !enabled, "Describe the saved opt-out on reopening")
@@ -174,7 +176,8 @@ struct BeadSettingsCapture {
         let foreground = Store(preferencesPath: fixture.path)
         precondition(foreground.s.beadCopyInForeground && foreground.s.beadCopyVerifiedEnvironment.isEmpty)
         let foregroundPage = try pageText(store: foreground, hud: running)
-        precondition(foregroundPage.contains("切回需要填码的应用"))
+        precondition(foregroundPage.contains("尝试返回刚才的应用") && foregroundPage.contains("手动切回粘贴"))
+        precondition(!foregroundPage.contains("单独测试悬浮窗复制"))
         store.s.beadCopyInForeground = false
         print("Copy settings: row visible in 16/16 states; opt-out persists on reopen; sample button and footer passed")
     }

@@ -3381,6 +3381,7 @@ static void IKCornerHeart(CGPoint p, CGFloat r, UIColor *color) {
         _ribbonTail.strokeColor = [UIColor colorWithRed:0.85 green:0.73 blue:0.96 alpha:1].CGColor;
         _ribbonTail.lineWidth = 5;
         _ribbonTail.lineCap = kCALineCapRound;
+        _ribbonTail.lineJoin = kCALineJoinRound;
         [self.layer insertSublayer:_ribbonTail below:_panel.layer];
     }
     _countdown = [UIView new];
@@ -3672,20 +3673,49 @@ static void IKCornerHeart(CGPoint p, CGFloat r, UIColor *color) {
     if (_ribbonTail) {
         _ribbonTail.opacity = _reduced ? 0 : alpha*(1-_corner.open);
         if (_ribbonTail.opacity <= 0) { _ribbonTail.path = nil; return; }
-        CGFloat tail = IKBeadMix(start, x, _corner.open);
+        CGPoint knot = [_corner convertPoint:CGPointMake(_corner.bounds.size.width-IKCornerWidth/2,
+                                                         15+5*(1-_corner.open)) toView:self];
+        CGFloat tail = IKBeadMix(start, knot.x, _corner.open);
+        NSInteger steps = MAX(2, MIN(96, (NSInteger)ceil(fabs(knot.x-tail)/8)));
+        CGFloat approach = MIN(52, MAX(28, island.size.width*0.4));
+        CGPoint previous = CGPointZero;
         UIBezierPath *path = [UIBezierPath bezierPath];
-        for (int step = 0; step <= 20; step++) {
-            CGFloat u = step/20.0, px = IKBeadMix(tail, x, u);
-            CGFloat py = IKBeadMix(row-6, y-5, u) - 5*arc*sin(2*M_PI*u);
+        for (NSInteger step = 0; step <= steps; step++) {
+            CGFloat u = (CGFloat)step/steps, px = IKBeadMix(tail, knot.x, u);
+            CGFloat py = IKBeadMix(row-6, knot.y, u) - 5*arc*sin(2*M_PI*u);
             if (beside) {
                 CGFloat gap = MAX(CGRectGetMinX(island)-px, px-CGRectGetMaxX(island));
-                py = IKBeadMix(py, MAX(py, CGRectGetMaxY(island)+5), 1-IKBeadEase(gap/18));
+                CGFloat ramp = px > CGRectGetMaxX(island) ? MIN(approach, MAX(1, knot.x-CGRectGetMaxX(island)-5)) : approach;
+                py = IKBeadMix(py, MAX(py, CGRectGetMaxY(island)+5), 1-IKBeadEase((gap-5)/ramp));
             }
-            if (step) [path addLineToPoint:CGPointMake(px,py)];
-            else [path moveToPoint:CGPointMake(px,py)];
+            CGPoint point = step == steps ? knot : CGPointMake(px, py);
+            if (step) [path addQuadCurveToPoint:CGPointMake((previous.x+point.x)/2, (previous.y+point.y)/2) controlPoint:previous];
+            else [path moveToPoint:point];
+            previous = point;
         }
+        [path addLineToPoint:knot];
         _ribbonTail.path = path.CGPath;
     }
+}
+
+- (void)maskRabbitBehindIsland {
+    CGRect island = self.occupiedIsland;
+    if (CGRectIsEmpty(island) || !CGRectIntersectsRect(island, _corner.frame)) {
+        _corner.layer.mask = nil;
+        return;
+    }
+    // Clip only the small moving character. Convert the physical silhouette
+    // after positioning it so the edge stays fixed even during a copy/return.
+    CGRect local = [_corner convertRect:island fromView:self];
+    CGFloat r = MIN(island.size.width, island.size.height)/2;
+    CGSize radii = CGSizeMake(r*local.size.width/island.size.width, r*local.size.height/island.size.height);
+    UIBezierPath *visible = [UIBezierPath bezierPathWithRect:_corner.bounds];
+    [visible appendPath:[UIBezierPath bezierPathWithRoundedRect:local byRoundingCorners:UIRectCornerAllCorners cornerRadii:radii]];
+    CAShapeLayer *mask = (CAShapeLayer *)_corner.layer.mask ?: [CAShapeLayer layer];
+    mask.fillRule = kCAFillRuleEvenOdd;
+    mask.frame = _corner.bounds;
+    mask.path = visible.CGPath;
+    _corner.layer.mask = mask;
 }
 
 - (void)renderAt:(CFTimeInterval)now {
@@ -3773,7 +3803,7 @@ static void IKCornerHeart(CGPoint p, CGFloat r, UIColor *color) {
     }
     double remaining = _stay > 0 ? IKUnit(1 - MAX(0, t - settled) / _stay) : 1;
     CGFloat width = (span - 12) * fit * remaining;
-    _countdown.frame = CGRectMake(cx-width/2, row+d/2+7, width, 2);
+    _countdown.frame = CGRectMake(cx-width/2, row+d*fit/2+7, width, 2);
     _failure.hidden = _phase != IKBeadFalling || (now >= _failureUntil && !_offersForegroundCopy);
     if (_failure.hidden && _phase == IKBeadFalling && _failureUntil > 0) {
         self.accessibilityHint = _hintBeforeFailure;
@@ -3931,6 +3961,7 @@ static void IKCornerHeart(CGPoint p, CGFloat r, UIColor *color) {
         if (_phase == IKBeadFalling) _orbitTrail.path = trail.CGPath;
         _orbitTrail.opacity = _reduced ? 0 : _phase == IKBeadFalling ? 0.74 : _trailOpacity*(1-IKBeadEase(phaseTime/0.12));
     }
+    if (_style == IKCodeDisplayStyleRabbit) [self maskRabbitBehindIsland];
     _link.preferredFramesPerSecond = _phase == IKBeadFalling && t > settled + 1.4 ? 30 : 60;
     _link.paused = (_reduced || _panel || _orbitTrail) && (_failure.hidden || _offersForegroundCopy) && _stay == 0 &&
         !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;

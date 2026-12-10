@@ -538,11 +538,11 @@ struct BeadSettingsForm: View {
                     Button("测试复制示例号码") {
                         startCopyTest()
                     }.frame(minHeight: 44)
+                    if !store.s.beadCopyInForeground {
+                        Button("单独测试悬浮窗复制") { startCopyTest(backgroundOnly: true) }.frame(minHeight: 44)
+                    }
                     if copyChallenge != 0 {
                         let request = copyChallenge
-                        if IKBeadSampleAllowsForeground(request) && !store.s.beadCopyInForeground {
-                            Button("单独测试悬浮窗复制") { startCopyTest(backgroundOnly: true) }.frame(minHeight: 44)
-                        }
                         PasteButton(payloadType: String.self) { strings in
                             guard scenePhase == .active, copyChallenge == request else { return }
                             guard strings.count == 1, IKBeadMatchesSample(request, strings.first) else {
@@ -570,9 +570,9 @@ struct BeadSettingsForm: View {
                 }
                 else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
                 else if store.s.beadCopyInForeground {
-                    Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。")
+                    Text("轻点验证码会打开灵动岛并复制，写入后会尝试返回刚才的应用。如果停在这里，可以手动切回粘贴。")
                 } else if store.s.usesForegroundCodeCopy {
-                    Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。通过悬浮窗复制测试后，可在原应用直接复制。")
+                    Text("轻点验证码会打开灵动岛并复制，写入后会尝试返回刚才的应用。通过悬浮窗复制测试后，可在原应用直接复制。")
                 } else {
                     Text("已验证跨应用复制。悬浮窗写入失败时将打开灵动岛完成这次复制。号码在本机剪贴板最多保留一分钟。")
                 }

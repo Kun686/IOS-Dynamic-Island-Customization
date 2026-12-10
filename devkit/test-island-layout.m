@@ -1375,12 +1375,13 @@ static UIImage *codeFrame(IKCodeBeadsView *stage, BOOL light, BOOL landscape, CG
         [ridge closePath];
         [[hill colorWithAlphaComponent:0.75] setFill];
         [ridge fill];
-        if (stage.code) [stage.layer renderInContext:cg];
         if (!landscape) {
             CGRect island = CGRectIsEmpty(stage.occupiedIsland) ? CGRectMake((size.width-125)/2, 11, 125, 37) : stage.occupiedIsland;
             [UIColor.blackColor setFill];
             [[UIBezierPath bezierPathWithRoundedRect:island cornerRadius:island.size.height/2] fill];
         }
+        // The HUD brings the verification view above the island on device.
+        if (stage.code) [stage.layer renderInContext:cg];
     }];
 }
 static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, BOOL landscape) {
@@ -1541,9 +1542,10 @@ static void verifyCodeReels(void) {
 }
 
 static IKCodeBeadsView *makeCodeStyle(IKCodeDisplayStyle style, NSString *code, BOOL reduced, BOOL landscape) {
+    NSTimeInterval stay = style >= IKCodeDisplayStyleRabbit ? 4.3 : 0;
     IKCodeBeadsView *view = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor
         classic:reduced || (style >= IKCodeDisplayStyleRabbit && code.length == 6)
-        duration:0 reduceMotion:reduced style:style];
+        duration:stay reduceMotion:reduced style:style];
     view.frame = CGRectMake(0, 0, landscape ? 594 : 320, 148);
     view.islandBottom = landscape ? 0 : 48;
     [view start];
@@ -1677,6 +1679,7 @@ static void verifyCornerCodeStyles(void) {
 
 static void verifyCharacterDesigns(void) {
     NSMutableSet *restingFrames = [NSMutableSet set];
+    BOOL sawScaledCountdown = NO;
     for (IKCodeDisplayStyle style = IKCodeDisplayStyleRabbit; style <= IKCodeDisplayStylePennants; style++) {
         for (NSString *code in @[@"0482", @"0aB7C2", @"00AbCd78"]) {
             BOOL reduced = code.length == 4;
@@ -1690,11 +1693,38 @@ static void verifyCharacterDesigns(void) {
             if (!reduced) {
                 if (style == IKCodeDisplayStyleRabbit)
                     check(panel.center.x < CGRectGetMinX(view.occupiedIsland) && panel.alpha > 0.5, "rabbit peeks out on the left");
+                if (style == IKCodeDisplayStyleRabbit && code.length == 6) {
+                    CAShapeLayer *mask = (CAShapeLayer *)panel.layer.mask;
+                    CGRect overlap = CGRectIntersection(view.occupiedIsland, panel.frame);
+                    CGPoint hidden = CGPointMake(CGRectGetMidX(overlap), CGRectGetMidY(view.occupiedIsland));
+                    CGPoint visible = [panel convertPoint:panel.center fromView:view];
+                    check(!CGRectIsEmpty(overlap) && [mask.fillRule isEqual:kCAFillRuleEvenOdd] &&
+                          !CGPathContainsPoint(mask.path, NULL, [panel convertPoint:hidden fromView:view], true) &&
+                          CGPathContainsPoint(mask.path, NULL, visible, true),
+                          "the island occludes only the overlapping part of the peeking rabbit");
+                }
                 [view renderAt:start+0.41];
                 if (style == IKCodeDisplayStyleRabbit) check(panel.alpha < 0.01, "rabbit disappears between the two sides");
                 if (style == IKCodeDisplayStyleRibbon) {
                     CAShapeLayer *tail = [view valueForKey:@"ribbonTail"];
                     check(tail.path && tail.opacity > 0.8, "ribbon unspools before the bow ties");
+                    [view renderAt:start+0.90];
+                    __block NSUInteger curves = 0;
+                    CGPathApplyWithBlock(tail.path, ^(const CGPathElement *element) {
+                        if (element->type == kCGPathElementAddQuadCurveToPoint) curves++;
+                    });
+                    CGFloat open = [[panel valueForKey:@"open"] doubleValue];
+                    CGPoint knot = [panel convertPoint:CGPointMake(panel.bounds.size.width-25, 15+5*(1-open)) toView:view];
+                    CGPoint end = CGPathGetCurrentPoint(tail.path);
+                    check(curves > 1 && [tail.lineJoin isEqual:kCALineJoinRound] && [tail.lineCap isEqual:kCALineCapRound] &&
+                          hypot(end.x-knot.x, end.y-knot.y) < 0.1, "rounded ribbon follows a curved detour all the way to the bow");
+                    if (code.length == 6) {
+                        CGPathRef stroke = CGPathCreateCopyByStrokingPath(tail.path, NULL, tail.lineWidth, kCGLineCapRound, kCGLineJoinRound, 1);
+                        check(CGRectGetMaxY(CGPathGetBoundingBox(stroke)) > CGRectGetMaxY(view.occupiedIsland) &&
+                              !CGPathContainsPoint(stroke, NULL, CGPointMake(215, 47), false),
+                              "ribbon clears the lower edge of the physical cutout");
+                        CGPathRelease(stroke);
+                    }
                 }
                 if (style == IKCodeDisplayStyleBubble)
                     check([[panel valueForKey:@"open"] doubleValue] == 0, "bubble travels intact before it pops");
@@ -1705,6 +1735,13 @@ static void verifyCharacterDesigns(void) {
                 }
             }
             [view renderAt:start+1.35];
+            if (style == IKCodeDisplayStyleRabbit) check(!panel.layer.mask, "the parked rabbit releases its silhouette mask");
+            if (panel.transform.d < 0.99) {
+                UIView *countdown = [view valueForKey:@"countdown"];
+                check(countdown.alpha > 0 && near(CGRectGetMinY(countdown.frame)-CGRectGetMaxY(panel.frame), 7, 0.1),
+                      "the visible countdown stays seven points below the scaled character");
+                sawScaledCountdown = YES;
+            }
             check(near(CGRectGetMaxX(panel.frame), 420, 0.1) && !CGRectIntersectsRect(panel.frame, view.occupiedIsland) &&
                   [view pointInside:panel.center withEvent:nil] && ![view pointInside:CGPointMake(215,30) withEvent:nil],
                   "right dock and the physical cutout have disjoint touch regions");
@@ -1766,6 +1803,8 @@ static void verifyCharacterDesigns(void) {
         [view clear];
     }
     check(restingFrames.count == 4, "the four new designs have distinct reading frames");
+    check(sawScaledCountdown, "a narrow corner exercised the scaled countdown");
+    puts("Corner artwork: rabbit silhouette, rounded ribbon to bow and 7 pt scaled countdown passed");
     puts("Character designs: peek, ribbon, bubble and pennants; status row, expanded island, reduced motion and copy response passed");
 }
 

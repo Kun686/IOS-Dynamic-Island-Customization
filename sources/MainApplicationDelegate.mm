@@ -100,7 +100,19 @@
     [self prepareSettingsWindow];
 }
 
+- (void)stopCopyListener {
+    if (!_copyListener) return;
+    ++_copyActivation;
+    [_copyListener invalidate];
+    _copyListener = nil;
+}
+
+- (void)applicationWillResignActive:(UIApplication *)application {
+    [self stopCopyListener];
+}
+
 - (void)applicationDidEnterBackground:(UIApplication *)application {
+    [self stopCopyListener];
     // UIKit snapshots the settings window after this callback returns.
     [self prepareSettingsWindow];
 }
@@ -109,12 +121,13 @@
     log_debug(OS_LOG_DEFAULT, "- [MainApplicationDelegate applicationDidBecomeActive:%{public}@]", application);
 
     __weak typeof(self) weakSelf = self;
-    ++_copyActivation;
     if (!_copyListener) {
+        NSUInteger activation = ++_copyActivation;
         _copyListener = IKListenForCodeCopy(IKForegroundCopyDirectory, ^NSUInteger{
             MainApplicationDelegate *owner = weakSelf;
-            if (!owner || application.applicationState != UIApplicationStateActive || !application.protectedDataAvailable) return 0;
-            return owner->_copyActivation;
+            if (!owner || owner->_copyActivation != activation ||
+                application.applicationState != UIApplicationStateActive || !application.protectedDataAvailable) return 0;
+            return activation;
         }, ^BOOL(NSString *code, BOOL sample) {
             IKPrefs *prefs = IKPrefs.shared;
             [prefs reload];

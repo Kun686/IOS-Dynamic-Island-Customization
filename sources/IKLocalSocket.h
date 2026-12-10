@@ -7,6 +7,9 @@
 @interface IKLocalSocketListener : NSObject
 - (instancetype)initWithDirectory:(NSURL *)directory readerUID:(uid_t)uid
                            status:(NSDictionary **)status accept:(void (^)(int peer))handler;
+// Withdraw the endpoint and release its file lock before returning. A peer
+// callback already in flight can finish on its queue after this call.
+- (void)invalidate;
 @end
 
 // The caller closes the connected descriptor. Deadlines use systemUptime.
