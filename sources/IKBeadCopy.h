@@ -14,6 +14,12 @@ static inline NSString * _Nullable IKBeadCopyEnvironment(void) {
     return [NSString stringWithFormat:@"%@/%@", build, system];
 }
 
+// An in-place write is useful only after the settings process has pasted the
+// matching challenge on this build and OS. Both normal entry points use this.
+static inline BOOL IKBeadUsesForeground(BOOL alwaysForeground, BOOL backgroundVerified) {
+    return alwaysForeground || !backgroundVerified;
+}
+
 static inline int IKBeadNotifyToken(void) {
     static int challenge = -1;
     static dispatch_once_t once;
@@ -28,15 +34,17 @@ static inline uint64_t IKBeadTestNonce(void) {
     return token >= 0 && notify_get_state(token, &value) == NOTIFY_STATUS_OK ? value : 0;
 }
 static const uint64_t IKBeadForegroundSampleFlag = UINT64_C(1) << 63;
-static inline BOOL IKBeadIsForegroundSample(uint64_t challenge) {
+// Regular samples can use either writer. Only the separate background probe
+// (no flag) can grant a new background-paste verification.
+static inline BOOL IKBeadSampleAllowsForeground(uint64_t challenge) {
     return (challenge & IKBeadForegroundSampleFlag) != 0;
 }
-static inline uint64_t IKBeadBeginCopyTestMode(BOOL foreground) {
+static inline uint64_t IKBeadBeginCopyTestMode(BOOL allowForeground) {
     int token = IKBeadNotifyToken();
     if (token < 0) return 0;
     uint64_t value = 1 + arc4random_uniform(99999999);
     if ((IKBeadTestNonce() & ~IKBeadForegroundSampleFlag) == value) value = value % 99999999 + 1;
-    if (foreground) value |= IKBeadForegroundSampleFlag;
+    if (allowForeground) value |= IKBeadForegroundSampleFlag;
     return notify_set_state(token, value) == NOTIFY_STATUS_OK ? value : 0;
 }
 static inline uint64_t IKBeadBeginCopyTest(void) {
@@ -52,7 +60,7 @@ static inline BOOL IKBeadMatchesSample(uint64_t challenge, NSString * _Nullable 
 }
 
 // Never read the previous clipboard contents. Only the recipient can confirm a paste.
-static inline NSString *IKWriteCodeText(NSString *text) {
+static inline NSString * _Nonnull IKWriteCodeText(NSString * _Nonnull text) {
     @try {
         UIPasteboard *board = UIPasteboard.generalPasteboard;
         if (!board) return @"unavailable";

@@ -41,6 +41,7 @@ typedef struct {
 @property (nonatomic, readonly) BOOL beadCopyVerified;
 @property (nonatomic, copy) NSSet<NSString *> *beadSources;
 @property (nonatomic) NSInteger beadStay, beadColorMode, codeStyle;
+@property (nonatomic) NSInteger codePlacement;
 @property (nonatomic, strong) UIColor *beadColor;
 @property (nonatomic) BOOL lyricEnabled;
 @property (nonatomic) BOOL spinEnabled;

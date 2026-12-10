@@ -143,10 +143,18 @@ FOUNDATION_EXTERN CGFloat IKRingAngle(CGFloat w, CGFloat h, CGFloat r, CGFloat p
 typedef NS_ENUM(NSInteger, IKCodeDisplayStyle) {
     IKCodeDisplayStyleBeads = 0, IKCodeDisplayStyleReel = 1, IKCodeDisplayStyleFilm = 2,
     IKCodeDisplayStyleNeon = 3, IKCodeDisplayStyleOrbit = 4, IKCodeDisplayStyleMatrix = 5,
-    IKCodeDisplayStyleEnvelope = 6, IKCodeDisplayStyleGhost = 7, IKCodeDisplayStyleLock = 8
+    IKCodeDisplayStyleEnvelope = 6, IKCodeDisplayStyleGhost = 7, IKCodeDisplayStyleLock = 8,
+    IKCodeDisplayStyleRabbit = 9, IKCodeDisplayStyleRibbon = 10, IKCodeDisplayStyleBubble = 11,
+    IKCodeDisplayStylePennants = 12
 };
 static inline IKCodeDisplayStyle IKCodeStyleForValue(NSInteger value) {
-    return value >= IKCodeDisplayStyleBeads && value <= IKCodeDisplayStyleLock ? (IKCodeDisplayStyle)value : IKCodeDisplayStyleBeads;
+    return value >= IKCodeDisplayStyleBeads && value <= IKCodeDisplayStylePennants ? (IKCodeDisplayStyle)value : IKCodeDisplayStyleBeads;
+}
+typedef NS_ENUM(NSInteger, IKCodePlacement) {
+    IKCodePlacementAutomatic, IKCodePlacementBelowIsland, IKCodePlacementTopCorner
+};
+static inline IKCodePlacement IKCodePlacementForValue(NSInteger value) {
+    return value == IKCodePlacementBelowIsland || value == IKCodePlacementTopCorner ? (IKCodePlacement)value : IKCodePlacementAutomatic;
 }
 @interface IKCodeBeadsView : UIView
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
@@ -161,11 +169,14 @@ static inline IKCodeDisplayStyle IKCodeStyleForValue(NSInteger value) {
 @property (nonatomic, copy) BOOL (^canBegin)(void);
 @property (nonatomic) CGFloat islandBottom;
 @property (nonatomic) CGFloat islandCenterX;
+@property (nonatomic) CGRect occupiedIsland;
+@property (nonatomic) IKCodePlacement placement;
 // The inline animation sample ends with a preview receipt.
 @property (nonatomic) BOOL demonstratesCopy;
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 - (void)start;
 - (void)showCopied;
+- (void)showCopyInProgress;
 - (void)showCopyReceipt:(NSString *)message;
 - (void)showCopyFailure;
 - (void)showCopyIssue:(NSString *)message;

@@ -79,6 +79,7 @@
     if (@available(iOS 16.0, *)) {
         // IslandKit：直接进入自己的界面，不再经过 TrollSpeed 原来的主界面
         [self.window setRootViewController:[IKSettingsFactory makeSettingsViewController]];
+        [self prepareSettingsWindow];
     } else {
         _rootViewController = [[RootViewController alloc] init];
         [self.window setRootViewController:_rootViewController];
@@ -86,6 +87,22 @@
     [self.window makeKeyAndVisible];
 
     return YES;
+}
+
+- (void)prepareSettingsWindow {
+    if (@available(iOS 16.0, *)) {
+        UIViewController *page = self.window.rootViewController;
+        if (page) [IKSettingsFactory prepareSettingsSurface:self.window page:page];
+    }
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    [self prepareSettingsWindow];
+}
+
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    // UIKit snapshots the settings window after this callback returns.
+    [self prepareSettingsWindow];
 }
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
@@ -104,7 +121,7 @@
             if (!prefs.enabled || (prefs.beadHideCaptured && UIScreen.mainScreen.isCaptured)) return NO;
             if (sample) {
                 uint64_t nonce = IKBeadTestNonce();
-                if (!IKBeadIsForegroundSample(nonce) || !IKBeadMatchesSample(nonce, code)) return NO;
+                if (!IKBeadSampleAllowsForeground(nonce) || !IKBeadMatchesSample(nonce, code)) return NO;
             } else if (!prefs.beadsEnabled || !prefs.beadTapCopy) return NO;
             return [IKWriteCodeText(code) isEqualToString:@"written"];
         });

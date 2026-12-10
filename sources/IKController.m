@@ -236,6 +236,7 @@ static BOOL IKOpenNotificationApp(NSString *bundle) {
 - (void)playTransitionDemo;
 - (void)previewBeadCopy:(uint64_t)challenge;
 - (void)refreshNotificationPreviewLease;
+- (CGRect)occupiedIslandForCode;
 @property (nonatomic) NSUInteger previewReadRevision;
 @property (nonatomic) BOOL readingPreviewLease;
 @end
@@ -560,7 +561,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
 
 - (void)refreshBeadGeometry {
     BOOL landscape = UIInterfaceOrientationIsLandscape(self.orientation);
-    CGFloat reserved = self.beads.style >= IKCodeDisplayStyleEnvelope ? 112 : 64;
+    CGFloat reserved = self.beads.style >= IKCodeDisplayStyleEnvelope || self.beads.placement == IKCodePlacementTopCorner ? 112 : 64;
     self.flyStage.topInset = self.beads && landscape ? reserved : 0;
     if (!self.beads) return;
     CGFloat bottom = landscape ? 0 : CGRectGetMaxY([self cutoutRect]);
@@ -569,22 +570,29 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         bottom = CGRectGetMaxY(self.targetFrame);
         outlet = CGRectGetMidX(self.targetFrame);
     }
+    self.beads.occupiedIsland = landscape ? CGRectZero : [self occupiedIslandForCode];
     self.beads.islandBottom = bottom;
     self.beads.islandCenterX = outlet;
     [self.beads layoutInContainer:self.container orientation:self.orientation];
     [self.container bringSubviewToFront:self.beads];
 }
 
+- (uint64_t)currentCopyChallenge { return IKBeadTestNonce(); }
+
 - (BOOL)canForwardCode:(IKBeadDelivery *)delivery {
     return delivery && self.beadDelivery == delivery && !self.pendingBeads && [self canDisplayBeads:delivery] &&
         self.beads.isAccessibilityElement && !self.beads.hidden &&
-        (delivery.copyTest ? delivery.challenge == IKBeadTestNonce() : IKPrefs.shared.beadTapCopy);
+        (delivery.copyTest ? delivery.challenge == [self currentCopyChallenge] : IKPrefs.shared.beadTapCopy);
 }
 
 - (NSURL *)foregroundCopyDirectory { return IKForegroundCopyDirectory; }
 
 - (void)sendCodeWhenActive:(IKBeadDelivery *)delivery deadline:(double)deadline {
-    if (![self canForwardCode:delivery]) { delivery.openingForCopy = NO; return; }
+    if (![self canForwardCode:delivery]) {
+        delivery.openingForCopy = NO;
+        if (delivery && self.beadDelivery == delivery) [self.beads retract];
+        return;
+    }
     BOOL sample = delivery.copyTest;
     NSURL *directory = [self foregroundCopyDirectory];
     __weak IKBeadDelivery *weakDelivery = delivery;
@@ -595,7 +603,11 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         });
         dispatch_async(dispatch_get_main_queue(), ^{
             IKBeadDelivery *current = weakDelivery;
-            if (![self canForwardCode:current]) { current.openingForCopy = NO; return; }
+            if (![self canForwardCode:current]) {
+                current.openingForCopy = NO;
+                if (current && self.beadDelivery == current) [self.beads retract];
+                return;
+            }
             if ([result isEqualToString:@"waiting"] && NSProcessInfo.processInfo.systemUptime < deadline) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                     [self sendCodeWhenActive:weakDelivery deadline:deadline];
@@ -618,28 +630,37 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     return IKOpenNotificationApp(NSBundle.mainBundle.bundleIdentifier);
 }
 
+- (void)beginForegroundCopy:(IKBeadDelivery *)delivery {
+    if (delivery.openingForCopy || ![self canForwardCode:delivery]) return;
+    delivery.foregroundOnTap = YES;
+    delivery.openingForCopy = YES;
+    // A settings sample is already over the active recipient.
+    if (!delivery.copyTest && ![self openAppForCodeCopy]) {
+        delivery.openingForCopy = NO;
+        [IKPrefs log:@"code copy kind=live result=foregroundOpenFailed"];
+        [self.beads offerForegroundCopy:@"灵动岛未打开"];
+        return;
+    }
+    [self.beads showCopyInProgress];
+    [self sendCodeWhenActive:delivery deadline:NSProcessInfo.processInfo.systemUptime + 6];
+}
+
 - (void)tapBeads {
     IKBeadDelivery *delivery = self.beadDelivery;
     if (![self canDisplayBeads:delivery]) { [self clearBeads]; [self update]; return; }
     IKPrefs *p = IKPrefs.shared;
     BOOL test = delivery.copyTest;
+    if (delivery.openingForCopy) return;
+    if (test && delivery.challenge != [self currentCopyChallenge]) { [self.beads retract]; return; }
     if (p.beadHaptics) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
     if (!test && !p.beadTapCopy) {
         [IKPrefs log:@"code copy kind=live result=disabled"];
         [self.beads retract];
         return;
     }
-    if (delivery.foregroundOnTap || (!test && p.beadCopyInForeground)) {
-        if (delivery.openingForCopy || ![self canForwardCode:delivery]) return;
-        // A settings sample is already on screen over the foreground app.
-        if (!test && ![self openAppForCodeCopy]) {
-            [IKPrefs log:@"code copy kind=live result=foregroundOpenFailed"];
-            [self.beads offerForegroundCopy:@"灵动岛未打开"];
-            return;
-        }
-        delivery.openingForCopy = YES;
-        [self.beads offerForegroundCopy:@"正在前台复制"];
-        [self sendCodeWhenActive:delivery deadline:NSProcessInfo.processInfo.systemUptime + 6];
+    BOOL mayUseForeground = !test || IKBeadSampleAllowsForeground(delivery.challenge);
+    if (delivery.foregroundOnTap || (mayUseForeground && IKBeadUsesForeground(p.beadCopyInForeground, p.beadCopyVerified))) {
+        [self beginForegroundCopy:delivery];
         return;
     }
     NSString *result = IKWriteCodeText(delivery.code);
@@ -647,18 +668,12 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (![result isEqual:@"written"]) {
         BOOL uncertain = [result isEqual:@"unchanged"] || [result isEqual:@"noText"];
         NSString *message = uncertain ? @"未确认写入" : @"复制失败";
-        if (test) [self.beads showCopyIssue:message];
-        else {
-            delivery.foregroundOnTap = YES;
-            [self.beads offerForegroundCopy:message];
-        }
+        if (mayUseForeground) [self beginForegroundCopy:delivery];
+        else [self.beads showCopyIssue:message];
     } else if (test) {
         [self.beads showCopyReceipt:@"请回设置粘贴"];
-    } else if (p.beadCopyVerified) {
-        [self.beads showCopied];
     } else {
-        delivery.foregroundOnTap = YES;
-        [self.beads offerForegroundCopy:@"请粘贴确认"];
+        [self.beads showCopied];
     }
 }
 
@@ -674,8 +689,9 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     self.beadDelivery = delivery;
     self.beads = [[IKCodeBeadsView alloc] initWithCode:delivery.code tint:tint classic:!p.liquidGlass
         duration:delivery.copyTest ? 8 : p.beadStay reduceMotion:UIAccessibilityIsReduceMotionEnabled() style:p.codeStyle];
+    self.beads.placement = IKCodePlacementForValue(p.codePlacement);
     self.beads.accessibilityHint = delivery.copyTest ? @"点按复制示例号码" : !p.beadTapCopy ? @"点按或向上轻扫收回" :
-        (p.beadCopyInForeground ? @"点按打开灵动岛前台复制，向上轻扫收回" : @"点按复制，向上轻扫收回");
+        (IKBeadUsesForeground(p.beadCopyInForeground, p.beadCopyVerified) ? @"点按打开灵动岛前台复制，向上轻扫收回" : @"点按复制，向上轻扫收回");
     __weak typeof(self) weak = self;
     if (self.shownState == IKStateLyric || self.shownState == IKStateLyricHang) {
         self.beads.canBegin = ^BOOL{
@@ -720,7 +736,6 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     IKBeadDelivery *sample = [IKBeadDelivery new];
     sample.copyTest = YES;
     sample.challenge = challenge;
-    sample.foregroundOnTap = IKBeadIsForegroundSample(challenge);
     sample.code = text;
     [self showBeadDelivery:sample];
 }
@@ -1289,6 +1304,15 @@ static const CGFloat IKFitMargin = 4.5;
     BOOL centered = !CGRectIsNull(state.frame) && fabs(CGRectGetMidX(state.frame) - sw / 2) < 1.5;
     state.active = state.known && !state.expanded && centered && state.frame.size.width >= cutout.size.width + 16;
     return state;
+}
+
+- (CGRect)occupiedIslandForCode {
+    IKSystemIslandState system = [self systemIslandState];
+    CGRect occupied = [self cutoutRect];
+    if (system.known && !CGRectIsEmpty(system.frame)) occupied = CGRectUnion(occupied, system.frame);
+    if (self.shownState != IKStateHidden && !CGRectIsEmpty(self.targetFrame))
+        occupied = CGRectUnion(occupied, self.targetFrame);
+    return occupied;
 }
 
 // 贴合原生岛（用户 #185）。放歌、音乐 App 在后台时系统岛显示它自己的音乐活动，并沿着自己的轮廓画一圈线；

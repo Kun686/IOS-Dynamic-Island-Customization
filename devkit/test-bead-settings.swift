@@ -44,6 +44,16 @@ struct BeadSettingsCapture {
 
         let restored = SettingsNavigation(defaults: UserDefaults(suiteName: name)!)
         precondition(restored.path == route)
+        nav.recordLifecycle(.background)
+        nav.recordLifecycle(.foreground)
+        restored.recordLifecycle(.launch)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let report = restored.lifecycleReport!.components(separatedBy: "\n")
+        precondition(zip(report.suffix(3), ["background", "foreground", "launch"]).allSatisfy { line, event in
+            line.contains("settings event=\(event) pid=\(pid) depth=2")
+        })
+        for _ in 0..<12 { restored.recordLifecycle(.foreground) }
+        precondition(restored.lifecycleReport!.components(separatedBy: "\n").count == 13)
         let newDetail = scroll(300)
         restored.attach(newDetail, route: route.last)
         await nextLayout()
@@ -82,6 +92,20 @@ struct BeadSettingsCapture {
         loading.contentSize.height = 1200
         await nextLayout()
         precondition(loading.contentOffset.y == 20, "an active reader's drag overrides pending restoration")
+        let surfaceView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let root = UIViewController()
+        let originalView = root.view!
+        surfaceView.addSubview(originalView)
+        for appearance in [UIUserInterfaceStyle.light, .dark] {
+            surfaceView.overrideUserInterfaceStyle = appearance
+            IKSettingsFactory.prepareSettingsSurface(surfaceView, page: root)
+            let traits = UITraitCollection(userInterfaceStyle: appearance)
+            let surface = UIColor.systemGroupedBackground.resolvedColor(with: traits)
+            precondition(root.view === originalView && root.view.superview === surfaceView && root.view.isOpaque && surfaceView.isOpaque)
+            precondition(surfaceView.backgroundColor?.resolvedColor(with: traits) == surface &&
+                         root.view.backgroundColor?.resolvedColor(with: traits) == surface)
+        }
+        print("Settings surface: same root view and opaque adaptive colors; bounded lifecycle history with PID and depth passed")
         print("Settings navigation: six pages, nested routes, inactive return, rebuilt scroll positions, deferred loading, Back and user drag passed")
     }
 
@@ -134,7 +158,8 @@ struct BeadSettingsCapture {
                         fputs("FAIL missing 点按复制 row (running=\(status.state == .running), enabled=\(enabled))\n", stderr)
                         exit(1)
                     }
-                    precondition(text.contains("直接在灵动岛前台复制") == enabled)
+                    precondition(text.contains("始终在灵动岛前台复制") == enabled)
+                    precondition(reopened.s.usesForegroundCodeCopy == (saved != environment))
                     precondition(text.contains("测试复制示例号码") == (status.state == .running),
                                  "Only a running HUD can present the sample")
                     precondition(text.contains("已验证跨应用复制") == (enabled && saved == environment),
@@ -185,12 +210,21 @@ struct BeadSettingsCapture {
         sample.play(in: stage)
         precondition(reel.code == nil && stage.beads !== reel && stage.beads?.style == .reel)
         let choices = BeadPicker.style.choices
-        precondition(choices.map(\.1) == ["落珠", "拨轮滚字", "显影", "霓虹", "星轨", "点阵", "信封团子", "水滴小幽灵", "滚滚小锁"])
+        precondition(choices.map(\.1) == ["落珠", "拨轮滚字", "显影", "霓虹", "星轨", "点阵", "信封团子", "水滴小幽灵", "滚滚小锁",
+                                         "兔耳躲猫猫", "蝴蝶结丝带", "泡泡糖", "云朵彩旗"])
         for (value, _) in choices {
             store.s.codeStyle = value
             sample.settings = Store(preferencesPath: fixture.path).s
             sample.play(in: stage)
             precondition(stage.beads?.style.rawValue == value && stage.beads?.code == "048210")
+        }
+        let placements = BeadPicker.placement.choices
+        precondition(placements.map(\.1) == ["跟随样式", "岛下方", "顶部角落"])
+        for (value, _) in placements {
+            store.s.codePlacement = value
+            sample.settings = Store(preferencesPath: fixture.path).s
+            sample.play(in: stage)
+            precondition(stage.beads?.placement.rawValue == value && stage.beads?.style == .pennants)
         }
         stage.beads?.onTap?()
         precondition(stage.beads?.accessibilityLabel == "动效预览")

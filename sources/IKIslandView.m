@@ -2936,10 +2936,10 @@ static UIImage *IKDotLetter(NSString *letter, UIColor *color) {
 }
 @end
 
-// These three characters travel at their compact size. The reading surface
-// opens towards the left after docking, keeping its right edge on screen.
+// The characters share their clock, right-hand dock and accessible number.
 static const CGFloat IKCornerWidth = 50, IKCornerHeight = 52;
 static const double IKCornerTravel = 0.82, IKCornerUnfold = 0.34;
+static const double IKCornerIdleCycle = 2.6, IKCornerBlink = 0.30;
 
 static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     if (fill) { [fill setFill]; [path fill]; }
@@ -2952,15 +2952,36 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     }
 }
 
+static UIBezierPath *IKCornerPolygon(const CGPoint *points, NSUInteger count) {
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:points[0]];
+    for (NSUInteger i = 1; i < count; i++) [path addLineToPoint:points[i]];
+    [path closePath];
+    return path;
+}
+
+static void IKCornerHeart(CGPoint p, CGFloat r, UIColor *color) {
+    UIBezierPath *heart = [UIBezierPath bezierPath];
+    [heart moveToPoint:CGPointMake(p.x, p.y+r)];
+    [heart addCurveToPoint:CGPointMake(p.x, p.y-r*0.45) controlPoint1:CGPointMake(p.x-2*r,p.y-r*0.45)
+              controlPoint2:CGPointMake(p.x-r*0.65,p.y-1.7*r)];
+    [heart addCurveToPoint:CGPointMake(p.x, p.y+r) controlPoint1:CGPointMake(p.x+r*0.65,p.y-1.7*r)
+              controlPoint2:CGPointMake(p.x+2*r,p.y-r*0.45)];
+    [heart closePath];
+    IKCornerPaint(heart, color, nil);
+}
+
 @interface IKCornerCodePanel : UIView <IKCodePanelMotion>
 - (instancetype)initWithCode:(NSString *)code style:(IKCodeDisplayStyle)style tint:(UIColor *)tint classic:(BOOL)classic;
 @property (nonatomic, readonly) CGFloat expandedWidth, travel, open;
+@property (nonatomic) CGFloat expression;
 - (void)setTravel:(CGFloat)travel open:(CGFloat)open;
 @end
 
 @implementation IKCornerCodePanel {
     IKCodeDisplayStyle _kind;
     NSAttributedString *_text;
+    NSArray<NSAttributedString *> *_flags;
     CGSize _textSize;
     UIColor *_body, *_edge, *_paper, *_detail, *_eyes;
 }
@@ -2969,12 +2990,14 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     _kind = style;
     _edge = [UIColor colorWithRed:0.26 green:0.16 blue:0.27 alpha:1];
     _paper = [UIColor colorWithRed:1 green:0.975 blue:0.92 alpha:1];
-    _body = style == IKCodeDisplayStyleEnvelope ? [UIColor colorWithRed:1 green:0.76 blue:0.81 alpha:1] :
-        style == IKCodeDisplayStyleGhost ? [UIColor colorWithRed:0.85 green:0.79 blue:0.99 alpha:1] :
-                                          [UIColor colorWithRed:1 green:0.83 blue:0.53 alpha:1];
-    _eyes = classic ? UIColor.whiteColor : _edge;
-    _detail = IKFlyLighten(tint, 0.45);
-    if (classic) {
+    _body = [UIColor colorWithRed:1 green:0.76 blue:0.81 alpha:1];
+    if (style == IKCodeDisplayStyleGhost || style == IKCodeDisplayStyleRibbon)
+        _body = [UIColor colorWithRed:0.85 green:0.79 blue:0.99 alpha:1];
+    if (style == IKCodeDisplayStyleLock) _body = [UIColor colorWithRed:1 green:0.83 blue:0.53 alpha:1];
+    BOOL darkPaper = classic && style < IKCodeDisplayStyleRabbit;
+    _eyes = darkPaper ? UIColor.whiteColor : _edge;
+    _detail = IKFlyLighten(tint, style >= IKCodeDisplayStyleRabbit ? 0.70 : 0.45);
+    if (darkPaper) {
         _edge = _body;
         _body = [UIColor colorWithWhite:0.12 alpha:1];
         _paper = [UIColor colorWithWhite:0.16 alpha:1];
@@ -2988,6 +3011,16 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     _text = [letters copy];
     _textSize = _text.size;
     _expandedWidth = ceil(_textSize.width) + IKCornerWidth + 16;
+    if (_kind == IKCodeDisplayStylePennants) {
+        NSMutableArray *flags = [NSMutableArray arrayWithCapacity:code.length];
+        for (NSUInteger i = 0; i < code.length; i++) {
+            [flags addObject:[[NSAttributedString alloc] initWithString:[code substringWithRange:NSMakeRange(i, 1)]
+                attributes:@{NSFontAttributeName:[UIFont monospacedSystemFontOfSize:19 weight:UIFontWeightBold],
+                             NSForegroundColorAttributeName:_eyes}]];
+        }
+        _flags = flags;
+        _expandedWidth = IKCornerWidth + 19*code.length + 4;
+    }
     self.backgroundColor = UIColor.clearColor;
     self.opaque = NO;
     self.userInteractionEnabled = NO;
@@ -3003,8 +3036,18 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     [self setNeedsDisplay];
 }
 - (void)renderAtAge:(double)age reduced:(BOOL)reduced {
-    [self setTravel:reduced ? 1 : IKBeadEase(age/IKCornerTravel)
-               open:reduced ? 1 : IKBeadEase((age-IKCornerTravel)/IKCornerUnfold)];
+    CGFloat travel = reduced ? 1 : IKBeadEase(age/IKCornerTravel);
+    CGFloat open = reduced ? 1 : IKBeadEase((age-IKCornerTravel)/IKCornerUnfold);
+    if (_flags && !reduced) open = 0.80*travel + 0.20*open;
+    double rest = fmod(MAX(0, age-self.settleDuration), IKCornerIdleCycle);
+    CGFloat blink = IKUnit((rest-IKCornerIdleCycle+IKCornerBlink)/IKCornerBlink);
+    self.expression = reduced ? 0 : sin(M_PI*blink);
+    [self setTravel:travel open:open];
+}
+- (void)setExpression:(CGFloat)expression {
+    if (fabs(_expression-expression) < 0.001) return;
+    _expression = expression;
+    [self setNeedsDisplay];
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     CGFloat w = self.bounds.size.width;
@@ -3014,7 +3057,8 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
 }
 - (void)faceAt:(CGPoint)p {
     for (NSInteger side = -1; side <= 1; side += 2) {
-        IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x+side*7-1.6, p.y-2, 3.2, 4.3)], _eyes, nil);
+        CGFloat eye = 4.3-3.2*_expression;
+        IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x+side*7-1.6, p.y-eye/2, 3.2, eye)], _eyes, nil);
         IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x+side*11-2.8, p.y+2, 5.6, 2.8)],
                       [UIColor colorWithRed:0.95 green:0.51 blue:0.61 alpha:1], nil);
     }
@@ -3085,9 +3129,150 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     [self faceAt:CGPointMake(0, 6)];
     CGContextRestoreGState(cg);
 }
+- (void)drawNumberAtHeight:(CGFloat)y clipWidth:(CGFloat)width {
+    if (_open <= 0 || width <= 0) return;
+    CGContextRef cg = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(cg);
+    CGContextClipToRect(cg, CGRectMake(6, 3, width, 46));
+    [_text drawAtPoint:CGPointMake(9, y-_textSize.height/2)];
+    CGContextRestoreGState(cg);
+}
+
+- (void)drawRabbit:(CGFloat)x {
+    CGFloat peek = IKBeadEase(_travel/0.2), twitch = _expression*0.42;
+    CGContextRef cg = UIGraphicsGetCurrentContext();
+    for (NSInteger side = -1; side <= 1; side += 2) {
+        CGContextSaveGState(cg);
+        CGContextTranslateCTM(cg, x+side*6, 22);
+        CGContextRotateCTM(cg, side*(0.16+twitch));
+        CGRect ear = CGRectMake(-4, -19*peek, 8, 20*peek);
+        IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:ear], _paper, _edge);
+        if (peek > 0.4) IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectInset(ear, 2.5, 3)], _body, nil);
+        CGContextRestoreGState(cg);
+    }
+    IKCornerPaint([UIBezierPath bezierPathWithRoundedRect:CGRectMake(x-16, 18, 32, 26) cornerRadius:13], _paper, _edge);
+    [self faceAt:CGPointMake(x, 29)];
+    if (_open <= 0) return;
+    CGFloat y = 16-6*_open;
+    CGRect board = CGRectMake(1, y, MAX(2, x-9), 32);
+    IKCornerPaint([UIBezierPath bezierPathWithRoundedRect:CGRectOffset(board, 0, 2) cornerRadius:7], _body, _edge);
+    IKCornerPaint([UIBezierPath bezierPathWithRoundedRect:board cornerRadius:7], _paper, _edge);
+    IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-14, 34, 9, 7)], _body, _edge);
+    [self drawNumberAtHeight:y+16 clipWidth:self.bounds.size.width-IKCornerWidth-6];
+}
+
+- (void)drawRibbon:(CGFloat)x {
+    if (_open > 0) {
+        CGFloat y = 17+3*(1-_open);
+        CGPoint tail[] = {{x+3,10},{x+13,20},{x+7,40},{9,46},{2,45},{8,31},{2,y+4},{x-7,y-2}};
+        IKCornerPaint(IKCornerPolygon(tail, 8), _paper, _edge);
+        UIBezierPath *seam = [UIBezierPath bezierPath];
+        [seam moveToPoint:CGPointMake(12, 42)]; [seam addLineToPoint:CGPointMake(x-5, 37)];
+        CGFloat stitch[] = {2,3};
+        [seam setLineDash:stitch count:2 phase:0];
+        IKCornerPaint(seam, nil, _body);
+        [self drawNumberAtHeight:29 clipWidth:self.bounds.size.width-IKCornerWidth-6];
+    }
+    CGContextRef cg = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(cg);
+    CGContextTranslateCTM(cg, x, 15+5*(1-_open));
+    CGFloat tied = 0.28+0.72*_open;
+    CGContextScaleCTM(cg, tied*(1-0.14*_expression), 0.75+0.25*tied);
+    for (NSInteger side = -1; side <= 1; side += 2) {
+        UIBezierPath *loop = [UIBezierPath bezierPath];
+        [loop moveToPoint:CGPointZero];
+        [loop addQuadCurveToPoint:CGPointMake(side*20,-9) controlPoint:CGPointMake(side*19,-17)];
+        [loop addQuadCurveToPoint:CGPointMake(side*17,9) controlPoint:CGPointMake(side*24,5)];
+        [loop addQuadCurveToPoint:CGPointZero controlPoint:CGPointMake(side*10,8)];
+        IKCornerPaint(loop, _body, _edge);
+        UIBezierPath *pleat = [UIBezierPath bezierPath];
+        [pleat moveToPoint:CGPointMake(side*4,1)]; [pleat addLineToPoint:CGPointMake(side*13,-2)];
+        IKCornerPaint(pleat, nil, _edge);
+    }
+    IKCornerPaint([UIBezierPath bezierPathWithRoundedRect:CGRectMake(-4,-5,8,10) cornerRadius:3], _detail, _edge);
+    if (_expression > 0.1) {
+        CGFloat r = 4*_expression;
+        CGPoint glint[] = {{5,-6-r},{6,-6},{5+r,-5},{6,-4},{5,-5+r},{4,-4},{5-r,-5},{4,-6}};
+        IKCornerPaint(IKCornerPolygon(glint,8), _paper, nil);
+    }
+    CGContextRestoreGState(cg);
+}
+
+- (void)drawBubble:(CGFloat)x {
+    if (_open > 0) {
+        CGFloat w = self.bounds.size.width;
+        CGPoint wrapper[] = {{1,10},{11,15},{w-18,15},{w-2,9},{w-6,23},{w-1,31},{w-4,44},
+                             {w-18,39},{11,40},{2,46},{5,34},{1,26},{6,20}};
+        IKCornerPaint(IKCornerPolygon(wrapper,13), _body, _edge);
+        IKCornerPaint([UIBezierPath bezierPathWithRoundedRect:CGRectMake(6,13,MAX(1,x),29) cornerRadius:10], _paper, _edge);
+        [self drawNumberAtHeight:28 clipWidth:w-IKCornerWidth-6];
+        for (NSUInteger i = 0; i < 3; i++) {
+            CGFloat angle = (i-1.0)*1.4-M_PI_2;
+            CGFloat burst = sin(M_PI*_open);
+            CGFloat radius = 8+14*burst;
+            CGPoint p = CGPointMake(x+radius*cos(angle), 28+radius*sin(angle)-_expression*2);
+            IKCornerHeart(p, 2.5+3*burst, _edge);
+            IKCornerHeart(p, 1.6+2.2*burst, _body);
+        }
+    }
+    if (_open < 0.55) {
+        CGFloat inflate = 0.22+0.78*IKBeadEase(_travel/0.20);
+        CGFloat pop = IKUnit(_open/0.55), r = (16+4*pop)*inflate;
+        CGContextRef cg = UIGraphicsGetCurrentContext();
+        CGContextSaveGState(cg);
+        CGContextSetAlpha(cg, 1-pop);
+        IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-r,26-r,r*2,r*2)], _body, _edge);
+        IKCornerPaint([UIBezierPath bezierPathWithOvalInRect:CGRectMake(x-r*0.56,26-r*0.66,r*0.46,r*0.29)], _paper, nil);
+        CGContextRestoreGState(cg);
+    }
+}
+
+- (void)drawPennants:(CGFloat)x {
+    CGFloat w = self.bounds.size.width;
+    if (_open > 0) {
+        CGContextRef cg = UIGraphicsGetCurrentContext();
+        CGContextSaveGState(cg);
+        CGContextClipToRect(cg, CGRectMake(1, 2, MAX(0, w-IKCornerWidth+2), 48));
+        CGFloat start = w-IKCornerWidth-19*_flags.count;
+        UIBezierPath *cord = [UIBezierPath bezierPath];
+        [cord moveToPoint:CGPointMake(start-2,13)];
+        [cord addQuadCurveToPoint:CGPointMake(x,12) controlPoint:CGPointMake(x*0.5,21)];
+        IKCornerPaint(cord, nil, _edge);
+        NSUInteger i = 0;
+        for (NSAttributedString *letter in _flags) {
+            CGFloat u = (i+0.5)/_flags.count;
+            CGContextSaveGState(cg);
+            CGContextTranslateCTM(cg, start+9.5+i*19, 13+4*sin(M_PI*u));
+            CGContextRotateCTM(cg, (0.10*(1-_open)+0.07*_expression)*sin(i*0.9+_travel*7));
+            CGPoint flag[] = {{-9,0},{9,0},{9,19},{0,28},{-9,19}};
+            UIColor *color = i%3 == 0 ? _body : i%3 == 1 ? _paper : _detail;
+            IKCornerPaint(IKCornerPolygon(flag,5), color, _edge);
+            [letter drawAtPoint:CGPointMake(-letter.size.width/2, 11-letter.size.height/2)];
+            CGContextRestoreGState(cg);
+            i++;
+        }
+        CGContextRestoreGState(cg);
+    }
+    UIBezierPath *cloud = [UIBezierPath bezierPath];
+    [cloud moveToPoint:CGPointMake(x-13,39)];
+    [cloud addCurveToPoint:CGPointMake(x-13,20) controlPoint1:CGPointMake(x-27,39) controlPoint2:CGPointMake(x-27,22)];
+    [cloud addCurveToPoint:CGPointMake(x+12,17) controlPoint1:CGPointMake(x-12,4) controlPoint2:CGPointMake(x+7,3)];
+    [cloud addCurveToPoint:CGPointMake(x+14,39) controlPoint1:CGPointMake(x+27,14) controlPoint2:CGPointMake(x+28,38)];
+    [cloud closePath];
+    IKCornerPaint(cloud, _paper, _edge);
+    [self faceAt:CGPointMake(x,27)];
+}
+
 - (void)drawRect:(CGRect)rect {
     CGFloat w = self.bounds.size.width;
     CGFloat x = w-IKCornerWidth/2;
+    switch (_kind) {
+        case IKCodeDisplayStyleRabbit: [self drawRabbit:x]; return;
+        case IKCodeDisplayStyleRibbon: [self drawRibbon:x]; return;
+        case IKCodeDisplayStyleBubble: [self drawBubble:x]; return;
+        case IKCodeDisplayStylePennants: [self drawPennants:x]; return;
+        default: break;
+    }
     if (_kind == IKCodeDisplayStyleGhost) {
         [self drawGhost:w];
     } else {
@@ -3107,13 +3292,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
         if (_kind == IKCodeDisplayStyleEnvelope) [self drawEnvelopeAt:x];
         else [self drawLockAt:x];
     }
-    if (_open > 0) {
-        CGContextRef cg = UIGraphicsGetCurrentContext();
-        CGContextSaveGState(cg);
-        CGContextClipToRect(cg, CGRectMake(6, 8, MAX(0, w-IKCornerWidth-7), 37));
-        [_text drawAtPoint:CGPointMake(9, 28-_textSize.height/2)];
-        CGContextRestoreGState(cg);
-    }
+    [self drawNumberAtHeight:28 clipWidth:w-IKCornerWidth-7];
 }
 @end
 
@@ -3123,7 +3302,9 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     IKCornerCodePanel *_corner;
     UIEdgeInsets _cornerInsets;
     CGFloat _cornerDepartureOpen, _cornerDepartureWidth;
-    CAShapeLayer *_neck, *_orbitTrail;
+    CAShapeLayer *_neck, *_orbitTrail, *_ribbonTail;
+    CGFloat _ribbonOpacity;
+    NSTimer *_idleWake;
     UIView *_countdown, *_ripple;
     UILabel *_receipt, *_failure;
     NSString *_hintBeforeFailure;
@@ -3135,7 +3316,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     CGAffineTransform _panelTransform;
     CGFloat _receiptOpacity, _panelOpacity, _lineOpacity, _neckOpacity, _trailOpacity;
     NSInteger _lastReturningPearl;
-    BOOL _reduced, _classic, _settled, _offersForegroundCopy;
+    BOOL _reduced, _classic, _settled, _offersForegroundCopy, _copyPending;
 }
 
 - (instancetype)initWithCode:(NSString *)code tint:(UIColor *)tint classic:(BOOL)classic
@@ -3194,6 +3375,14 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
         _panel = [[IKCodeSign alloc] initWithCode:code style:_style accent:accent classic:classic];
     }
     if (_panel) [self addSubview:_panel];
+    if (_style == IKCodeDisplayStyleRibbon) {
+        _ribbonTail = [CAShapeLayer layer];
+        _ribbonTail.fillColor = nil;
+        _ribbonTail.strokeColor = [UIColor colorWithRed:0.85 green:0.73 blue:0.96 alpha:1].CGColor;
+        _ribbonTail.lineWidth = 5;
+        _ribbonTail.lineCap = kCALineCapRound;
+        [self.layer insertSublayer:_ribbonTail below:_panel.layer];
+    }
     _countdown = [UIView new];
     _countdown.userInteractionEnabled = NO;
     _countdown.backgroundColor = accent;
@@ -3240,7 +3429,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
 
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
     IKLayoutOverlay(self, container, orientation);
-    if (_corner) {
+    if (_corner || self.placement == IKCodePlacementTopCorner) {
         CGRect safe = [self convertRect:UIEdgeInsetsInsetRect(container.bounds, container.safeAreaInsets) fromView:container];
         if (CGRectIsEmpty(safe)) safe = self.bounds;
         _cornerInsets = UIEdgeInsetsMake(MAX(0, CGRectGetMinY(safe)), MAX(0, CGRectGetMinX(safe)), 0,
@@ -3269,9 +3458,9 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
 }
 - (void)frame:(CADisplayLink *)link { [self renderAt:link.timestamp]; }
 - (BOOL)openFailureSource {
-    if (!self.onOpenSource || _failure.hidden || self.hidden || !_code || _phase != IKBeadFalling) return NO;
+    if (_copyPending || !self.onOpenSource || _failure.hidden || self.hidden || !_code || _phase != IKBeadFalling) return NO;
     if (self.onOpenSource()) return YES;
-    [self showCopyIssue:@"来源未打开" foreground:_offersForegroundCopy];
+    [self showCopyIssue:@"来源未打开" foreground:_offersForegroundCopy pending:NO];
     return NO;
 }
 - (void)tap:(UITapGestureRecognizer *)tap {
@@ -3284,7 +3473,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     }
 }
 - (BOOL)accessibilityActivate {
-    if (self.hidden || _phase != IKBeadFalling || !_code || !self.onTap) return NO;
+    if (_copyPending || self.hidden || _phase != IKBeadFalling || !_code || !self.onTap) return NO;
     self.onTap();
     return YES;
 }
@@ -3301,6 +3490,8 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
 }
 
 - (void)saveDeparture {
+    [_idleWake invalidate];
+    _idleWake = nil;
     for (IKCodePearl *pearl in _pearls) {
         pearl.departure = pearl.center;
         pearl.departureAlpha = pearl.alpha;
@@ -3316,6 +3507,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     _lineOpacity = _countdown.alpha;
     _neckOpacity = _neck.hidden ? 0 : _neck.opacity;
     _trailOpacity = _orbitTrail.opacity;
+    _ribbonOpacity = _ribbonTail.opacity;
     _failure.hidden = YES;
     self.accessibilityCustomActions = nil;
     _link.paused = NO;
@@ -3338,24 +3530,29 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     [self showCopyIssue:@"复制失败"];
 }
 - (void)showCopyIssue:(NSString *)message {
-    [self showCopyIssue:message foreground:NO];
+    [self showCopyIssue:message foreground:NO pending:NO];
 }
 - (void)offerForegroundCopy:(NSString *)message {
-    [self showCopyIssue:message foreground:YES];
+    [self showCopyIssue:message foreground:YES pending:NO];
 }
-- (void)showCopyIssue:(NSString *)message foreground:(BOOL)foreground {
+- (void)showCopyInProgress {
+    [self showCopyIssue:@"正在前台复制" foreground:NO pending:YES];
+}
+- (void)showCopyIssue:(NSString *)message foreground:(BOOL)foreground pending:(BOOL)pending {
     if (_phase != IKBeadFalling || !_code) return;
     if (_failure.hidden) _hintBeforeFailure = self.accessibilityHint;
     _offersForegroundCopy = foreground;
+    _copyPending = pending;
     _failureUntil = CACurrentMediaTime() + 8;
     _link.paused = NO;
     _failure.numberOfLines = foreground ? 2 : 1;
-    _failure.text = foreground ? [message stringByAppendingString:self.onOpenSource ? @"\n前台复制　·　打开来源" : @"\n点号码前台复制"] :
+    _failure.text = pending ? message : foreground ? [message stringByAppendingString:self.onOpenSource ? @"\n前台复制　·　打开来源" : @"\n点号码前台复制"] :
         [message stringByAppendingString:self.onOpenSource ? @" · 打开来源应用" : @" · 点按重试"];
-    self.accessibilityHint = foreground ? [message stringByAppendingString:@"，轻点号码打开灵动岛，在前台复制。"] :
+    self.accessibilityHint = pending ? message : foreground ? [message stringByAppendingString:@"，轻点号码打开灵动岛，在前台复制。"] :
         [message stringByAppendingString:self.onOpenSource
         ? @"，轻点号码重试，也可打开来源应用" : @"，轻点号码重试，或向上轻扫收回"];
-    if (self.onOpenSource) {
+    self.accessibilityCustomActions = nil;
+    if (self.onOpenSource && !pending) {
         __weak IKCodeBeadsView *weak = self;
         self.accessibilityCustomActions = @[[[UIAccessibilityCustomAction alloc] initWithName:@"打开来源应用"
             actionHandler:^BOOL(UIAccessibilityCustomAction *action) { return [weak openFailureSource]; }]];
@@ -3383,6 +3580,8 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     if (end) end();
 }
 - (void)clear {
+    [_idleWake invalidate];
+    _idleWake = nil;
     [_link invalidate];
     _link = nil;
     _code = nil;
@@ -3401,14 +3600,23 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     [self removeFromSuperview];
 }
 - (void)willMoveToSuperview:(UIView *)parent {
-    if (!parent) { [_link invalidate]; _link = nil; }
+    if (!parent) { [_link invalidate]; _link = nil; [_idleWake invalidate]; _idleWake = nil; }
     [super willMoveToSuperview:parent];
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (_phase == IKBeadReturning || self.hidden || self.alpha < 0.01 || !_code) return NO;
+    if (!CGRectContainsPoint(self.bounds, point)) return NO;
+    if ((_corner || self.placement == IKCodePlacementTopCorner) && CGRectContainsPoint(self.occupiedIsland, point)) return NO;
     if (_phase == IKBeadCopied) return CGRectContainsPoint(_receipt.frame, point);
     if (!_failure.hidden && CGRectContainsPoint(_failure.frame, point)) return YES;
-    if (_corner) return _corner.alpha > 0.25 && [_corner pointInside:[_corner convertPoint:point fromView:self] withEvent:event];
+    if (_corner) {
+        if (_corner.alpha <= 0.25) return NO;
+        CGPoint local = [_corner convertPoint:point fromView:self];
+        if ([_corner pointInside:local withEvent:event]) return YES;
+        if (!_settled || _corner.frame.size.height >= 44) return NO;
+        CGRect readingTarget = CGRectInset(_corner.frame, 2, -(44-_corner.frame.size.height)/2);
+        return CGRectContainsPoint(readingTarget, point);
+    }
     if (_panel) return _panel.alpha > 0.25 && CGRectContainsPoint(CGRectInset(_panel.frame, -2, -2), point);
     if (_settled) {
         CGRect row = CGRectUnion(_pearls.firstObject.frame, _pearls.lastObject.frame);
@@ -3420,6 +3628,64 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
         if (pearl.alpha > 0.25 && hypot(point.x - pearl.center.x, point.y - pearl.center.y) <= radius) return YES;
     }
     return NO;
+}
+
+- (void)placeCharacterAtAge:(double)t from:(CGFloat)start dock:(CGFloat)dock row:(CGFloat)row
+                      scale:(CGFloat)fit besideIsland:(BOOL)beside {
+    [_corner renderAtAge:t reduced:_reduced];
+    CGFloat p = _corner.travel, width = _corner.bounds.size.width*fit;
+    CGFloat end = dock-IKCornerWidth*fit/2;
+    CGFloat x = IKBeadMix(start, end, p) - (width-IKCornerWidth*fit)/2;
+    CGFloat alpha = IKBeadEase(t/(_reduced ? 0.18 : 0.10));
+    CGFloat hop = sin(2*M_PI*p), arc = sin(M_PI*p);
+    CGFloat lift = _style == IKCodeDisplayStyleEnvelope ? 8*hop*hop :
+                   (_style == IKCodeDisplayStyleGhost || _style == IKCodeDisplayStyleBubble ||
+                    _style == IKCodeDisplayStylePennants) ? 7*arc-2*hop : 2*arc;
+    CGRect island = self.occupiedIsland;
+    if (_style == IKCodeDisplayStyleRabbit && !_reduced) {
+        CGFloat mid = CGRectIsEmpty(island) ? CGRectGetMidX(self.bounds) : CGRectGetMidX(island);
+        CGFloat half = CGRectIsEmpty(island) ? 40 : island.size.width/2;
+        CGFloat leftLip = MAX(12, mid-half), rightLip = MIN(dock-8, mid+half);
+        if (p < 0.47) {
+            CGFloat peek = sin(M_PI*p/0.47);
+            x = leftLip+(6-24*peek)*fit;
+            alpha *= IKBeadEase(peek/0.65);
+        } else {
+            CGFloat appear = IKBeadEase((p-0.52)/0.48);
+            x = IKBeadMix(rightLip, end, appear) - (width-IKCornerWidth*fit)/2;
+            alpha *= IKBeadEase(appear/0.24);
+        }
+    }
+    CGFloat y = row-(lift+1.2*_corner.expression)*fit;
+    if (beside && !CGRectIsEmpty(island) && _style != IKCodeDisplayStyleRabbit) {
+        // Bend below the hardware for the crossing. Once both edges clear it,
+        // the character climbs back into the status-bar row.
+        CGFloat clearance = MAX(CGRectGetMinX(island)-(x+width/2), x-width/2-CGRectGetMaxX(island));
+        CGFloat dockGap = MAX(2, dock-_corner.expandedWidth*fit-CGRectGetMaxX(island));
+        CGFloat detour = 1-IKBeadEase(clearance/MIN(18, dockGap));
+        y = IKBeadMix(y, MAX(y, CGRectGetMaxY(island)+3+IKCornerHeight*fit/2), detour);
+    }
+    CGFloat press = _style == IKCodeDisplayStyleEnvelope ? 0.075*arc*cos(4*M_PI*p) : 0;
+    _corner.transform = CGAffineTransformMakeScale(fit*(1+press), fit*(1-press));
+    _corner.center = CGPointMake(x, y);
+    _corner.alpha = alpha;
+    if (_ribbonTail) {
+        _ribbonTail.opacity = _reduced ? 0 : alpha*(1-_corner.open);
+        if (_ribbonTail.opacity <= 0) { _ribbonTail.path = nil; return; }
+        CGFloat tail = IKBeadMix(start, x, _corner.open);
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        for (int step = 0; step <= 20; step++) {
+            CGFloat u = step/20.0, px = IKBeadMix(tail, x, u);
+            CGFloat py = IKBeadMix(row-6, y-5, u) - 5*arc*sin(2*M_PI*u);
+            if (beside) {
+                CGFloat gap = MAX(CGRectGetMinX(island)-px, px-CGRectGetMaxX(island));
+                py = IKBeadMix(py, MAX(py, CGRectGetMaxY(island)+5), 1-IKBeadEase(gap/18));
+            }
+            if (step) [path addLineToPoint:CGPointMake(px,py)];
+            else [path moveToPoint:CGPointMake(px,py)];
+        }
+        _ribbonTail.path = path.CGPath;
+    }
 }
 
 - (void)renderAt:(CFTimeInterval)now {
@@ -3441,12 +3707,30 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     CGFloat top = self.islandBottom, row = top + 20 + d/2;
     CGFloat outlet = self.islandCenterX > 0 ? self.islandCenterX : cx;
     CGFloat left = _cornerInsets.left+10, right = self.bounds.size.width-_cornerInsets.right-10;
-    if (_corner) {
+    BOOL cornerDock = self.placement == IKCodePlacementTopCorner || (_corner && self.placement == IKCodePlacementAutomatic);
+    BOOL beside = NO;
+    CGFloat dock = right;
+    if (cornerDock || _corner) {
         fit = MIN(1, MAX(0.1, (right-left)/span));
-        cx = right-span*fit/2;
-        top = MAX(top, _cornerInsets.top);
-        row = top+10+d*fit/2;
-        outlet = right-IKCornerWidth*fit/2;
+        CGRect island = self.occupiedIsland;
+        CGFloat sideFit = MIN(fit, (right-CGRectGetMaxX(island)-6)/span);
+        // At smaller scales, eight mixed characters would be harder to read.
+        beside = cornerDock && !CGRectIsEmpty(island) && sideFit >= 0.67 &&
+                 CGRectGetMinX(island)-left >= IKCornerWidth*sideFit;
+        if (beside) {
+            fit = sideFit;
+            row = MAX(d*fit/2+4, CGRectGetMidY(island));
+            top = row-d*fit/2;
+        } else {
+            top = MAX(_cornerInsets.top, MAX(top, CGRectGetMaxY(island)));
+            row = top+10+d*fit/2;
+        }
+        if (cornerDock) cx = right-span*fit/2;
+        else {
+            cx = MIN(right-span*fit/2, MAX(left+span*fit/2, outlet));
+            dock = cx+span*fit/2;
+        }
+        outlet = _corner ? dock-IKCornerWidth*fit/2 : cx;
     }
     double t = MAX(0, now - _began);
     double settled = _panel ? _panel.settleDuration : IKBeadCharge + (n-1)*IKBeadSpacingTime + IKBeadFlight;
@@ -3471,16 +3755,7 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_corner && _phase == IKBeadFalling) {
-        [_corner renderAtAge:t reduced:_reduced];
-        CGFloat p = _corner.travel;
-        CGFloat compactRight = IKBeadMix(left+IKCornerWidth*fit, right, p);
-        CGFloat hop = sin(2*M_PI*p), arc = sin(M_PI*p);
-        CGFloat lift = _style == IKCodeDisplayStyleEnvelope ? 8*hop*hop :
-                       _style == IKCodeDisplayStyleGhost ? 7*arc-2*hop : 2*arc;
-        CGFloat press = _style == IKCodeDisplayStyleEnvelope ? 0.075*arc*cos(4*M_PI*p) : 0;
-        _corner.transform = CGAffineTransformMakeScale(fit*(1+press), fit*(1-press));
-        _corner.center = CGPointMake(compactRight-_corner.bounds.size.width*fit/2, row-lift*fit);
-        _corner.alpha = IKBeadEase(t/(_reduced ? 0.18 : 0.10));
+        [self placeCharacterAtAge:t from:cornerDock ? left-12*fit : cx dock:dock row:row scale:fit besideIsland:beside];
     }
     _neck.opacity = _phase == IKBeadFalling ? 1 : _neckOpacity*(1-IKBeadEase(phaseTime/0.14));
     _neck.hidden = _panel || _orbitTrail || _reduced || (_phase == IKBeadFalling ? t >= settled : _neck.opacity <= 0);
@@ -3506,11 +3781,12 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
         _hintBeforeFailure = nil;
         _failureUntil = 0;
     }
-    CGFloat hintWidth = MIN(_corner ? MAX(1, right-left) : self.bounds.size.width, self.onOpenSource ? 172 : 134);
+    BOOL anchored = _corner || cornerDock;
+    CGFloat hintWidth = MIN(anchored ? MAX(1, right-left) : self.bounds.size.width, self.onOpenSource ? 172 : 134);
     _failure.bounds = CGRectMake(0, 0, hintWidth, self.onOpenSource || _offersForegroundCopy ? 44 : 22);
-    CGFloat hintX = _corner ? MAX(left+hintWidth/2, MIN(_corner.center.x, right-hintWidth/2)) : cx;
-    CGFloat hintY = row+d/2+4;
-    if (_corner) hintY = MIN(hintY, MAX(0, self.bounds.size.height-_failure.bounds.size.height));
+    CGFloat hintX = anchored ? MAX(left+hintWidth/2, MIN(_corner ? _corner.center.x : cx, right-hintWidth/2)) : cx;
+    CGFloat hintY = MAX(row+d*fit/2+4, anchored ? CGRectGetMaxY(self.occupiedIsland)+3 : 0);
+    if (anchored) hintY = MIN(hintY, MAX(0, self.bounds.size.height-_failure.bounds.size.height));
     _failure.center = CGPointMake(hintX, hintY+_failure.bounds.size.height/2);
     _countdown.alpha = _phase == IKBeadFalling
         ? (_stay > 0 && _failure.hidden ? 0.8 * IKUnit((t - settled)/0.18) : 0)
@@ -3528,8 +3804,11 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     } else {
         _receipt.alpha = _phase == IKBeadCopied ? IKBeadEase((merge - 0.25)/0.75) : 0;
         _receipt.bounds = CGRectMake(0, 0, _reduced ? 100 : IKBeadMix(d, 100, merge), d);
-        CGFloat receiptX = _corner ? MAX(left+50, MIN(_panelDeparture.x, right-50)) : cx;
-        _receipt.center = CGPointMake(receiptX, row);
+        CGFloat receiptX = cornerDock ? right-_receipt.bounds.size.width/2 : cx;
+        CGFloat receiptY = MAX(row, _receipt.bounds.size.height/2+2);
+        _receipt.center = CGPointMake(receiptX, receiptY);
+        if (anchored && CGRectIntersectsRect(_receipt.frame, self.occupiedIsland))
+            _receipt.center = CGPointMake(receiptX, CGRectGetMaxY(self.occupiedIsland)+3+_receipt.bounds.size.height/2);
     }
     _receipt.layer.cornerRadius = _receipt.bounds.size.height/2;
     CGFloat wave = IKUnit((phaseTime - returnFlight + 0.06)/0.26);
@@ -3540,16 +3819,21 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     if (_corner && _phase != IKBeadFalling) {
         BOOL returning = _phase == IKBeadReturning;
         CGFloat p = returning ? IKBeadEase(phaseTime/returnFlight) : merge;
+        _ribbonTail.opacity = _ribbonOpacity*(1-p);
         if (!_reduced) {
+            _corner.expression = sin(M_PI*p);
             if (returning) {
                 [_corner setTravel:_corner.travel open:_cornerDepartureOpen*(1-p)];
                 CGFloat scale = _panelTransform.a*(1-0.15*p);
                 CGFloat edge = _panelDeparture.x+_cornerDepartureWidth*_panelTransform.a/2;
                 _corner.transform = CGAffineTransformMakeScale(scale, _panelTransform.d*(1-0.15*p));
-                _corner.center = CGPointMake(edge-_corner.bounds.size.width*scale/2, _panelDeparture.y-8*p);
+                CGFloat exitX = edge-_corner.bounds.size.width*scale/2;
+                if (_style == IKCodeDisplayStyleRabbit && !CGRectIsEmpty(self.occupiedIsland))
+                    exitX = IKBeadMix(exitX, CGRectGetMaxX(self.occupiedIsland)-4, p);
+                _corner.center = CGPointMake(exitX, _panelDeparture.y-8*p);
             } else {
                 _corner.center = CGPointMake(IKBeadMix(_panelDeparture.x, _receipt.center.x, p),
-                                             IKBeadMix(_panelDeparture.y, row, p));
+                                             IKBeadMix(_panelDeparture.y, row, p)-4*_corner.expression);
                 _corner.transform = CGAffineTransformMakeScale(IKBeadMix(_panelTransform.a, 100/_cornerDepartureWidth, p),
                                                               _panelTransform.d);
             }
@@ -3650,6 +3934,19 @@ static void IKCornerPaint(UIBezierPath *path, UIColor *fill, UIColor *outline) {
     _link.preferredFramesPerSecond = _phase == IKBeadFalling && t > settled + 1.4 ? 30 : 60;
     _link.paused = (_reduced || _panel || _orbitTrail) && (_failure.hidden || _offersForegroundCopy) && _stay == 0 &&
         !self.demonstratesCopy && t >= settled && _phase == IKBeadFalling;
+    if (_link.paused && _corner && !_reduced) {
+        double untilBlink = IKCornerIdleCycle-IKCornerBlink-fmod(t-settled, IKCornerIdleCycle);
+        if (untilBlink <= 0) _link.paused = NO;
+        else if (!_idleWake) {
+            __weak typeof(self) weak = self;
+            _idleWake = [NSTimer scheduledTimerWithTimeInterval:untilBlink repeats:NO block:^(NSTimer *timer) {
+                IKCodeBeadsView *stage = weak;
+                if (!stage) return;
+                stage->_idleWake = nil;
+                stage->_link.paused = NO;
+            }];
+        }
+    }
     [CATransaction commit];
 }
 @end

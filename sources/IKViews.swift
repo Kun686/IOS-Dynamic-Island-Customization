@@ -6,11 +6,23 @@ import UniformTypeIdentifiers
 // 供 Objective-C 的主程序调用：整个 App 的界面
 @objc(IKSettingsFactory)
 public final class IKSettingsFactory: NSObject {
-    @objc public static func makeSettingsViewController() -> UIViewController {
+    @MainActor @objc public static func makeSettingsViewController() -> UIViewController {
         if #available(iOS 16.0, *) {
-            return UIHostingController(rootView: IKSettingsRoot())
+            let navigation = SettingsNavigation()
+            navigation.recordLifecycle(.launch)
+            return UIHostingController(rootView: IKSettingsRoot(navigation: navigation))
         }
         return UIViewController()
+    }
+
+    @MainActor @objc public static func prepareSettingsSurface(_ window: UIView, page: UIViewController) {
+        let surface = UIColor.systemGroupedBackground
+        window.backgroundColor = surface
+        window.isOpaque = true
+        page.view.backgroundColor = surface
+        page.view.isOpaque = true
+        window.layoutIfNeeded()
+        page.view.layoutIfNeeded()
     }
 }
 
@@ -18,7 +30,7 @@ public final class IKSettingsFactory: NSObject {
 @available(iOS 16.0, *)
 struct IKSettingsRoot: View {
     @StateObject private var store = Store()
-    @StateObject private var navigation = SettingsNavigation()
+    let navigation: SettingsNavigation
     var body: some View {
         SettingsStack()
             .modifier(IKSettingsLifecycle())
@@ -80,7 +92,13 @@ struct IKSettingsLifecycle: ViewModifier {
                 NotificationEditorTrace.shared.setForeground(false)
                 scenePhase = .inactive
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in scenePhase = .background }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                navigation.recordLifecycle(.background)
+                scenePhase = .background
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                navigation.recordLifecycle(.foreground)
+            }
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
                 if phase == .background { store.cachedNotificationApps = nil }
@@ -406,14 +424,17 @@ struct BeadSettingsView: View {
 }
 
 enum BeadPicker: String {
-    case style = "显示样式", stay = "停留时长", color = "显示颜色"
+    case style = "显示样式", placement = "显示位置", stay = "停留时长", color = "显示颜色"
     var choices: [(Int, String)] {
         switch self {
         case .style:
             let styles: [(IKCodeDisplayStyle, String)] = [(.beads, "落珠"), (.reel, "拨轮滚字"), (.film, "显影"),
                                                           (.neon, "霓虹"), (.orbit, "星轨"), (.matrix, "点阵"),
-                                                          (.envelope, "信封团子"), (.ghost, "水滴小幽灵"), (.lock, "滚滚小锁")]
+                                                          (.envelope, "信封团子"), (.ghost, "水滴小幽灵"), (.lock, "滚滚小锁"),
+                                                          (.rabbit, "兔耳躲猫猫"), (.ribbon, "蝴蝶结丝带"), (.bubble, "泡泡糖"), (.pennants, "云朵彩旗")]
             return styles.map { ($0.rawValue, $1) }
+        case .placement: return [(IKCodePlacement.automatic.rawValue, "跟随样式"), (IKCodePlacement.belowIsland.rawValue, "岛下方"),
+                                 (IKCodePlacement.topCorner.rawValue, "顶部角落")]
         case .stay: return [(5, "5 秒"), (8, "8 秒"), (12, "12 秒"), (0, "直到点按")]
         case .color: return [(0, "跟随强调色"), (1, "玻璃"), (2, "自定义")]
         }
@@ -421,6 +442,7 @@ enum BeadPicker: String {
     var field: WritableKeyPath<Settings, Int> {
         switch self {
         case .style: return \.codeStyle
+        case .placement: return \.codePlacement
         case .stay: return \.beadStay
         case .color: return \.beadColorMode
         }
@@ -465,9 +487,9 @@ struct BeadSettingsForm: View {
         }.buttonStyle(.plain)
     }
 
-    private func startCopyTest(foreground: Bool) {
-        if !foreground && !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
-        copyChallenge = IKBeadBeginCopyTestMode(foreground)
+    private func startCopyTest(backgroundOnly: Bool = false) {
+        if backgroundOnly && !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
+        copyChallenge = IKBeadBeginCopyTestMode(!backgroundOnly)
         guard copyChallenge != 0 else { testMessage = "示例请求未送达，请重新测试。"; return }
         testMessage = nil
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -480,6 +502,7 @@ struct BeadSettingsForm: View {
                 toggle("显示验证码", $store.s.beadsEnabled)
                 Divider()
                 choiceRow(.style)
+                choiceRow(.placement)
                 Button {
                     preview += 1
                 } label: {
@@ -510,15 +533,15 @@ struct BeadSettingsForm: View {
                 toggle("录屏时隐藏", $store.s.beadHideCaptured)
                 toggle("触感反馈", $store.s.beadHaptics)
                 toggle("点按复制", $store.s.beadTapCopy)
-                if store.s.beadTapCopy { toggle("直接在灵动岛前台复制", $store.s.beadCopyInForeground) }
+                if store.s.beadTapCopy { toggle("始终在灵动岛前台复制", $store.s.beadCopyInForeground) }
                 if hud.state == .running {
                     Button("测试复制示例号码") {
-                        startCopyTest(foreground: false)
+                        startCopyTest()
                     }.frame(minHeight: 44)
                     if copyChallenge != 0 {
                         let request = copyChallenge
-                        if !IKBeadIsForegroundSample(request) {
-                            Button("改测前台复制") { startCopyTest(foreground: true) }.frame(minHeight: 44)
+                        if IKBeadSampleAllowsForeground(request) && !store.s.beadCopyInForeground {
+                            Button("单独测试悬浮窗复制") { startCopyTest(backgroundOnly: true) }.frame(minHeight: 44)
                         }
                         PasteButton(payloadType: String.self) { strings in
                             guard scenePhase == .active, copyChallenge == request else { return }
@@ -526,8 +549,8 @@ struct BeadSettingsForm: View {
                                 testMessage = "粘贴内容与本次示例不符。请重新测试，再粘贴新的示例号码。"
                                 return
                             }
-                            if IKBeadIsForegroundSample(request) {
-                                testMessage = "前台复制的示例号码核对成功。"
+                            if IKBeadSampleAllowsForeground(request) {
+                                testMessage = "本次示例号码核对成功。"
                             } else if let environment = IKBeadCopyEnvironment() {
                                 store.s.beadCopyVerifiedEnvironment = environment
                                 testMessage = "已验证跨应用复制。"
@@ -541,18 +564,23 @@ struct BeadSettingsForm: View {
             }
             Group {
                 if let testMessage { Text(testMessage) }
-                else if copyChallenge != 0 { Text("轻点顶部示例，再点「粘贴」核对号码。悬浮窗写入失败时可改测前台复制。") }
+                else if copyChallenge != 0 {
+                    Text(IKBeadSampleAllowsForeground(copyChallenge) ? "轻点顶部示例，再点「粘贴」核对号码。" :
+                            "本次单独测试悬浮窗。轻点顶部示例，再点「粘贴」核对号码。")
+                }
                 else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
-                else if store.s.beadCopyInForeground { Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。") }
-                else if let environment = IKBeadCopyEnvironment(), store.s.beadCopyVerifiedEnvironment == environment {
-                    Text("已验证跨应用复制。号码在本机剪贴板最多保留一分钟。")
+                else if store.s.beadCopyInForeground {
+                    Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。")
+                } else if store.s.usesForegroundCodeCopy {
+                    Text("轻点验证码会打开灵动岛并复制。切回需要填码的应用即可粘贴。通过悬浮窗复制测试后，可在原应用直接复制。")
                 } else {
-                    Text("轻点验证码复制。若粘贴不出来，再点号码打开灵动岛，由前台复制。号码在本机剪贴板最多保留一分钟。")
+                    Text("已验证跨应用复制。悬浮窗写入失败时将打开灵动岛完成这次复制。号码在本机剪贴板最多保留一分钟。")
                 }
             }.font(.footnote).foregroundStyle(.secondary)
         }
         .padding(16)
         .onChange(of: store.s.codeStyle) { _ in if preview == 0 { preview = 1 } }
+        .onChange(of: store.s.codePlacement) { _ in if preview == 0 { preview = 1 } }
         .onChange(of: store.s.beadTapCopy) { _ in if copyChallenge == 0 { testMessage = nil } }
         .task(id: scenePhase) {
             if scenePhase == .active { await hud.refresh(for: .active) }
@@ -578,12 +606,15 @@ struct BeadSample: UIViewRepresentable {
         var beads: IKCodeBeadsView?
         var revision = 0
         var codeStyle = -1
+        var placement = -1
         override func layoutSubviews() {
             super.layoutSubviews()
             island.frame = CGRect(x: (bounds.width - 88) / 2, y: 7, width: 88, height: 24)
             island.layer.cornerRadius = 12
             beads?.frame = bounds
             beads?.islandBottom = island.frame.maxY
+            beads?.occupiedIsland = island.frame
+            bringSubviewToFront(island)
         }
     }
     func makeUIView(context: Context) -> Stage {
@@ -596,9 +627,10 @@ struct BeadSample: UIViewRepresentable {
         play(in: stage)
     }
     func play(in stage: Stage) {
-        guard stage.revision != revision || stage.codeStyle != settings.codeStyle else { return }
+        guard stage.revision != revision || stage.codeStyle != settings.codeStyle || stage.placement != settings.codePlacement else { return }
         stage.revision = revision
         stage.codeStyle = settings.codeStyle
+        stage.placement = settings.codePlacement
         stage.beads?.clear()
         let tint = settings.beadColorMode == 1 ? UIColor(white: 0.83, alpha: 1) :
             UIColor(Color(hex: settings.beadColorMode == 2 ? settings.beadColor : settings.accent))
@@ -606,6 +638,7 @@ struct BeadSample: UIViewRepresentable {
                                           duration: Double(settings.beadStay), reduceMotion: UIAccessibility.isReduceMotionEnabled,
                                           style: IKCodeDisplayStyle(rawValue: settings.codeStyle) ?? .beads) else { return }
         stage.beads = beads
+        beads.placement = IKCodePlacementForValue(settings.codePlacement)
         stage.addSubview(beads)
         stage.setNeedsLayout()
         stage.layoutIfNeeded()
@@ -1151,6 +1184,7 @@ private let IKPlaybackReportPath = "/var/mobile/Library/IslandKit/playback-repor
 
 @available(iOS 16.0, *)
 struct LyricView: View {
+    @EnvironmentObject private var navigation: SettingsNavigation
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var scenePhase
     @State private var choosingLyrics = false
@@ -1167,6 +1201,7 @@ struct LyricView: View {
     // 写文件失败时照样复制和分享，状态行写明没保存成的原因
     private func exportReport() {
         let sample = sampleReport
+        let settingsHistory = navigation.lifecycleReport
         exportingReport = true
         Task {
             let hudResponded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -1176,7 +1211,7 @@ struct LyricView: View {
                 let history = IKMusicCenter.playbackDiagnosticReport()
                 // 第一行是本 App 临时目录和数据目录的情况，自定义图标、导出失败时靠它判断是不是权限问题
                 let requestStatus = hudResponded ? nil : "本次请求超时，下方为已保存的历史记录。需要当前快照时，请在首页确认悬浮窗已启动后再导出。"
-                let text = [IKAppStorageDiagnostic(), requestStatus, history, sample].compactMap { $0 }.joined(separator: "\n")
+                let text = [IKAppStorageDiagnostic(), requestStatus, history, settingsHistory, sample].compactMap { $0 }.joined(separator: "\n")
                 guard IKEnsureDataDirectoryWritable() else {
                     return (text, "数据目录 /var/mobile/Library/IslandKit 不可写，请在首页把运行开关关掉再打开后重试")
                 }

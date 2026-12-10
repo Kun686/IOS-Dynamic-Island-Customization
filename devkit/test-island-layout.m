@@ -1375,11 +1375,12 @@ static UIImage *codeFrame(IKCodeBeadsView *stage, BOOL light, BOOL landscape, CG
         [ridge closePath];
         [[hill colorWithAlphaComponent:0.75] setFill];
         [ridge fill];
-        if (!landscape) {
-            [UIColor.blackColor setFill];
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake((size.width-125)/2, 11, 125, 37) cornerRadius:18.5] fill];
-        }
         if (stage.code) [stage.layer renderInContext:cg];
+        if (!landscape) {
+            CGRect island = CGRectIsEmpty(stage.occupiedIsland) ? CGRectMake((size.width-125)/2, 11, 125, 37) : stage.occupiedIsland;
+            [UIColor.blackColor setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:island cornerRadius:island.size.height/2] fill];
+        }
     }];
 }
 static void writeBeadFrame(IKCodeBeadsView *stage, NSString *name, BOOL light, BOOL landscape) {
@@ -1541,7 +1542,8 @@ static void verifyCodeReels(void) {
 
 static IKCodeBeadsView *makeCodeStyle(IKCodeDisplayStyle style, NSString *code, BOOL reduced, BOOL landscape) {
     IKCodeBeadsView *view = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor
-        classic:reduced duration:0 reduceMotion:reduced style:style];
+        classic:reduced || (style >= IKCodeDisplayStyleRabbit && code.length == 6)
+        duration:0 reduceMotion:reduced style:style];
     view.frame = CGRectMake(0, 0, landscape ? 594 : 320, 148);
     view.islandBottom = landscape ? 0 : 48;
     [view start];
@@ -1601,6 +1603,8 @@ static void verifyNewCodeStyles(void) {
 @end
 
 static void verifyCornerCodeStyles(void) {
+    for (NSInteger style = 9; style <= 12; style++)
+        check(IKCodeStyleForValue(style) == style, "the four new character styles round-trip through the renderer");
     NSMutableSet *artwork = [NSMutableSet set];
     for (IKCodeDisplayStyle style = IKCodeDisplayStyleEnvelope; style <= IKCodeDisplayStyleLock; style++) {
         for (NSString *code in @[@"0004", @"02aB7", @"0aB729", @"0000123", @"0xAB3429"]) {
@@ -1615,7 +1619,7 @@ static void verifyCornerCodeStyles(void) {
             if (!reduced) {
                 check(CGRectGetMaxX(entry) < 76 && [view pointInside:panel.center withEvent:nil], "only the travelling character receives taps at entry");
                 [view renderAt:began+0.41];
-                check(fabs(panel.center.x - CGRectGetMidX(view.bounds)) < 1 && ![view pointInside:CGPointMake(275, panel.center.y) withEvent:nil],
+                check(panel.center.x > 130 && panel.center.x < 170 && ![view pointInside:CGPointMake(275, panel.center.y) withEvent:nil],
                       "the moving target crosses the screen without reserving its destination");
             }
             [view renderAt:began+0.82];
@@ -1667,19 +1671,121 @@ static void verifyCornerCodeStyles(void) {
         check(CGRectEqualToRect(panel.frame, from) && ![view pointInside:panel.center withEvent:nil], "interrupted travel withdraws from its current location and releases touches");
         [view clear];
     }
-    check(artwork.count == 3 && IKCodeStyleForValue(9) == IKCodeDisplayStyleBeads, "three distinct corner illustrations and a safe unknown-style fallback");
+    check(artwork.count == 3 && IKCodeStyleForValue(13) == IKCodeDisplayStyleBeads, "three distinct corner illustrations and a safe unknown-style fallback");
     puts("Corner styles: 3 characters, 4-8 digits and mixed case, rotation, reduced motion, copy and touch routing passed");
 }
 
-static void writeStyleComparison(BOOL corners) {
-    NSString *path = NSProcessInfo.processInfo.environment[corners ? @"IK_CORNER_CLIP" : @"IK_STYLE_CLIP"];
+static void verifyCharacterDesigns(void) {
+    NSMutableSet *restingFrames = [NSMutableSet set];
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleRabbit; style <= IKCodeDisplayStylePennants; style++) {
+        for (NSString *code in @[@"0482", @"0aB7C2", @"00AbCd78"]) {
+            BOOL reduced = code.length == 4;
+            IKCodeBeadsView *view = makeCodeStyle(style, code, reduced, NO);
+            view.frame = CGRectMake(0, 0, 430, 148);
+            view.occupiedIsland = CGRectMake(152.5, 11, 125, 37);
+            UIView *panel = [view valueForKey:@"panel"];
+            double start = [[view valueForKey:@"began"] doubleValue];
+            [view renderAt:start+0.20];
+            CGRect early = panel.frame;
+            if (!reduced) {
+                if (style == IKCodeDisplayStyleRabbit)
+                    check(panel.center.x < CGRectGetMinX(view.occupiedIsland) && panel.alpha > 0.5, "rabbit peeks out on the left");
+                [view renderAt:start+0.41];
+                if (style == IKCodeDisplayStyleRabbit) check(panel.alpha < 0.01, "rabbit disappears between the two sides");
+                if (style == IKCodeDisplayStyleRibbon) {
+                    CAShapeLayer *tail = [view valueForKey:@"ribbonTail"];
+                    check(tail.path && tail.opacity > 0.8, "ribbon unspools before the bow ties");
+                }
+                if (style == IKCodeDisplayStyleBubble)
+                    check([[panel valueForKey:@"open"] doubleValue] == 0, "bubble travels intact before it pops");
+                if (style == IKCodeDisplayStylePennants) {
+                    NSArray *flags = [panel valueForKey:@"flags"];
+                    check([[[flags valueForKey:@"string"] componentsJoinedByString:@""] isEqual:code] &&
+                          [[panel valueForKey:@"open"] doubleValue] > 0.3, "one pennant per character unfurls behind the cloud");
+                }
+            }
+            [view renderAt:start+1.35];
+            check(near(CGRectGetMaxX(panel.frame), 420, 0.1) && !CGRectIntersectsRect(panel.frame, view.occupiedIsland) &&
+                  [view pointInside:panel.center withEvent:nil] && ![view pointInside:CGPointMake(215,30) withEvent:nil],
+                  "right dock and the physical cutout have disjoint touch regions");
+            NSAttributedString *text = [panel valueForKey:@"text"];
+            UIColor *ink = [text attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+            CGFloat r, g, b, a;
+            check([ink getRed:&r green:&g blue:&b alpha:&a] && MAX(r, MAX(g,b)) < 0.32 && a == 1,
+                  "the pastel characters retain dark readable ink in both themes");
+            if (panel.frame.size.height < 44) {
+                check([view pointInside:CGPointMake(panel.center.x, panel.center.y+21.5) withEvent:nil] &&
+                      ![view pointInside:CGPointMake(panel.center.x, panel.center.y+30) withEvent:nil],
+                      "scaled dock keeps a 44-point reading target and releases the surrounding screen");
+            }
+            if (reduced) check(CGRectEqualToRect(early, panel.frame), "reduced motion never travels");
+            if (code.length == 6) {
+                check(panel.center.y < view.islandBottom, "six characters dock beside the island in the status row");
+                [restingFrames addObject:UIImagePNGRepresentation(codeFrame(view, YES, NO, 1))];
+                [view renderAt:start+3.61];
+                check([[panel valueForKey:@"expression"] doubleValue] > 0.8, "idle expression wakes between reading intervals");
+            }
+            view.occupiedIsland = CGRectMake(20, 10, 390, 112);
+            view.frame = CGRectMake(0, 0, 430, 250);
+            [view renderAt:start+1.4];
+            check(CGRectGetMinY(panel.frame) > CGRectGetMaxY(view.occupiedIsland), "expanded island pushes the dock below it");
+            view.frame = CGRectMake(0, 0, 320, 230);
+            view.occupiedIsland = CGRectMake(97.5, 11, 125, 37);
+            [view renderAt:start+1.45];
+            check(CGRectContainsRect(view.bounds, panel.frame) && !CGRectIntersectsRect(view.occupiedIsland, panel.frame),
+                  "long strings fit a narrow screen and keep clear of the camera");
+            view.placement = IKCodePlacementBelowIsland;
+            [view renderAt:start+1.5];
+            check(near(panel.center.x, 160, 0.1) && CGRectGetMinY(panel.frame) > view.islandBottom, "independent below-island placement");
+            [view offerForegroundCopy:@"灵动岛未打开"];
+            UIView *hint = [view valueForKey:@"failure"];
+            check(CGRectContainsRect(view.bounds, hint.frame) && !CGRectIntersectsRect(view.occupiedIsland, hint.frame),
+                  "a retry is reachable away from the cutout");
+            [view showCopied];
+            double copied = [[view valueForKey:@"phaseStart"] doubleValue];
+            [view renderAt:copied+0.1];
+            if (!reduced) check([[panel valueForKey:@"expression"] doubleValue] > 0, "tap triggers the character reaction");
+            [view renderAt:copied+0.3];
+            UIView *receipt = [view valueForKey:@"receipt"];
+            check(CGRectContainsRect(view.bounds, receipt.frame) && !CGRectIntersectsRect(view.occupiedIsland, receipt.frame),
+                  "receipt has space to display");
+            [view retract];
+            [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.8];
+            check(!view.code && !panel.superview && ![view pointInside:receipt.center withEvent:nil], "withdrawal clears the target");
+        }
+    }
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStyleMatrix; style++) {
+        IKCodeBeadsView *view = makeCodeStyle(style, @"0a42", YES, NO);
+        view.frame = CGRectMake(0, 0, 430, 148);
+        view.placement = IKCodePlacementTopCorner;
+        view.occupiedIsland = CGRectMake(152.5, 11, 125, 37);
+        [view renderAt:[[view valueForKey:@"began"] doubleValue]+1.4];
+        UIView *item = [view valueForKey:@"panel"] ?: [[view valueForKey:@"pearls"] firstObject];
+        check(CGRectGetMinX(item.frame) >= CGRectGetMaxX(view.occupiedIsland) &&
+              [view pointInside:item.center withEvent:nil], "the original six styles can independently use the corner");
+        [view clear];
+    }
+    check(restingFrames.count == 4, "the four new designs have distinct reading frames");
+    puts("Character designs: peek, ribbon, bubble and pennants; status row, expanded island, reduced motion and copy response passed");
+}
+
+static void writeStyleComparison(IKCodeDisplayStyle first) {
+    BOOL corners = first == IKCodeDisplayStyleEnvelope, characters = first == IKCodeDisplayStyleRabbit;
+    NSString *path = NSProcessInfo.processInfo.environment[characters ? @"IK_CHARACTER_CLIP" : corners ? @"IK_CORNER_CLIP" : @"IK_STYLE_CLIP"];
     if (!path.length) return;
-    NSArray *names = corners ? @[@"信封团子", @"水滴小幽灵", @"滚滚小锁"] : @[@"显影", @"霓虹", @"星轨", @"点阵"];
+    NSArray *names = characters ? @[@"兔耳躲猫猫", @"蝴蝶结丝带", @"泡泡糖", @"云朵彩旗"] :
+        corners ? @[@"信封团子", @"水滴小幽灵", @"滚滚小锁"] : @[@"显影", @"霓虹", @"星轨", @"点阵"];
     NSMutableArray<IKCodeBeadsView *> *views = [NSMutableArray array];
-    IKCodeDisplayStyle first = corners ? IKCodeDisplayStyleEnvelope : IKCodeDisplayStyleFilm;
-    for (IKCodeDisplayStyle style = first; style < first+(NSInteger)names.count; style++)
-        [views addObject:makeCodeStyle(style, @"aB07c2", NO, NO)];
-    const int frames = 58, exitFrame = 37;
+    for (IKCodeDisplayStyle style = first; style < first+(NSInteger)names.count; style++) {
+        IKCodeBeadsView *view = makeCodeStyle(style, @"aB07c2", NO, NO);
+        if (characters) {
+            view.frame = CGRectMake(0, 0, 430, 112);
+            view.occupiedIsland = CGRectMake(152.5, 11, 125, 37);
+            view.demonstratesCopy = YES;
+        }
+        [views addObject:view];
+    }
+    const int frames = characters ? 134 : 58, exitFrame = characters ? frames : 37;
     CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],
         CFSTR("com.compuserve.gif"), frames, NULL);
     check(gif != NULL, "create four-style comparison");
@@ -1687,7 +1793,7 @@ static void writeStyleComparison(BOOL corners) {
     NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@0.05}};
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = 1; format.opaque = YES;
-    CGSize grid = corners ? CGSizeMake(320, 528) : CGSizeMake(640, 352);
+    CGSize grid = characters ? CGSizeMake(430, 560) : corners ? CGSizeMake(320, 528) : CGSizeMake(640, 352);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:grid format:format];
     NSMutableArray<UIImage *> *stills = [NSMutableArray array];
     for (int frame = 0; frame < frames; frame++) { @autoreleasepool {
@@ -1699,19 +1805,20 @@ static void writeStyleComparison(BOOL corners) {
                 if (frame == exitFrame) [view retract];
                 double origin = [[view valueForKey:frame < exitFrame ? @"began" : @"phaseStart"] doubleValue];
                 [view renderAt:origin+0.05*(frame < exitFrame ? frame : frame-exitFrame)];
-                CGPoint tile = corners ? CGPointMake(0, i*176) : CGPointMake(i%2*320, i/2*176);
+                CGPoint tile = characters ? CGPointMake(0, i*140) : corners ? CGPointMake(0, i*176) : CGPointMake(i%2*320, i/2*176);
                 [names[i] drawAtPoint:CGPointMake(tile.x+10, tile.y+4) withAttributes:@{
                     NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], NSForegroundColorAttributeName:UIColor.whiteColor}];
                 [codeFrame(view, i == 0 || i == 3, NO, 1) drawAtPoint:CGPointMake(tile.x,tile.y+28)];
             }
         }];
         CGImageDestinationAddImage(gif, image.CGImage, (__bridge CFDictionaryRef)timing);
-        if (corners && (frame == 2 || frame == 9 || frame == 25)) [stills addObject:image];
+        if ((corners && (frame == 2 || frame == 9 || frame == 25)) ||
+            (characters && (frame == 4 || frame == 8 || frame == 18 || frame == 30))) [stills addObject:image];
     }}
     check(CGImageDestinationFinalize(gif), "export four native animations");
     CFRelease(gif);
-    if (corners) {
-        UIGraphicsImageRenderer *sheet = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(grid.width*3, grid.height) format:format];
+    if (stills.count) {
+        UIGraphicsImageRenderer *sheet = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(grid.width*stills.count, grid.height) format:format];
         UIImage *contact = [sheet imageWithActions:^(UIGraphicsImageRendererContext *context) {
             for (NSUInteger i = 0; i < stills.count; i++) [stills[i] drawAtPoint:CGPointMake(i*grid.width, 0)];
         }];
@@ -1772,8 +1879,10 @@ int main(void) { @autoreleasepool {
     verifyCodeReels();
     verifyNewCodeStyles();
     verifyCornerCodeStyles();
-    writeStyleComparison(NO);
-    writeStyleComparison(YES);
+    verifyCharacterDesigns();
+    writeStyleComparison(IKCodeDisplayStyleFilm);
+    writeStyleComparison(IKCodeDisplayStyleEnvelope);
+    writeStyleComparison(IKCodeDisplayStyleRabbit);
     writeCodeClip(IKCodeDisplayStyleBeads);
     writeCodeClip(IKCodeDisplayStyleReel);
     verifyLyricFaces();

@@ -159,6 +159,9 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     NSNumber *savedCodeStyle = d[@"codeStyle"];
     self.codeStyle = [savedCodeStyle isKindOfClass:NSNumber.class] && [savedCodeStyle isEqualToNumber:@(savedCodeStyle.integerValue)]
         ? IKCodeStyleForValue(savedCodeStyle.integerValue) : IKCodeDisplayStyleBeads;
+    NSNumber *placement = d[@"codePlacement"];
+    self.codePlacement = [placement isKindOfClass:NSNumber.class] && [placement isEqualToNumber:@(placement.integerValue)]
+        ? IKCodePlacementForValue(placement.integerValue) : IKCodePlacementAutomatic;
     NSNumber *stay = d[@"beadStay"], *mode = d[@"beadColorMode"];
     self.beadStay = [@[@0, @5, @8, @12] containsObject:stay ?: @(-1)] ? stay.integerValue : 8;
     self.beadColorMode = [@[@1, @2] containsObject:mode ?: @0] ? mode.integerValue : 0;

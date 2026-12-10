@@ -306,6 +306,7 @@ struct Settings {
     var beadSources: Set<String> = ["com.apple.mobilesms", "com.apple.mobilemail"]
     var beadStay = 8
     var codeStyle = 0
+    var codePlacement = IKCodePlacement.automatic.rawValue
     var beadColorMode = 0
     var beadColor = "#30B0C7"
     var beadHaptics = true
@@ -313,6 +314,9 @@ struct Settings {
     var beadTapCopy = true
     var beadCopyInForeground = false
     var beadCopyVerifiedEnvironment = ""
+    var usesForegroundCodeCopy: Bool {
+        IKBeadUsesForeground(beadCopyInForeground, IKBeadCopyEnvironment() == beadCopyVerifiedEnvironment)
+    }
     var lyric = true
     var spin = true
     var pauseStops = true
@@ -463,6 +467,7 @@ struct Settings {
         beadsEnabled = d["beadsEnabled"] as? Bool ?? (notif && !notifApps.isEmpty && !beadSources.isEmpty)
         if let stay = d["beadStay"] as? Int, [0, 5, 8, 12].contains(stay) { beadStay = stay }
         if let style = d["codeStyle"] as? Int { codeStyle = IKCodeStyleForValue(style).rawValue }
+        if let value = d["codePlacement"] as? Int { codePlacement = IKCodePlacementForValue(value).rawValue }
         if let mode = d["beadColorMode"] as? Int, (0...2).contains(mode) { beadColorMode = mode }
         beadColor = d["beadColor"] as? String ?? beadColor
         beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics
@@ -477,6 +482,7 @@ struct Settings {
         [
             "enabled": enabled, "notif": notif, "lyric": lyric, "spin": spin,
             "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay, "codeStyle": codeStyle,
+            "codePlacement": codePlacement,
             "beadColorMode": beadColorMode, "beadColor": beadColor, "beadHaptics": beadHaptics,
             "beadHideCaptured": beadHideCaptured, "beadTapCopy": beadTapCopy,
             "beadCopyInForeground": beadCopyInForeground,
@@ -824,13 +830,40 @@ enum SettingsRoute: Hashable, Codable {
 // from HUD preferences, including an inset-relative offset for each stack level.
 @MainActor
 final class SettingsNavigation: ObservableObject {
+    enum LifecycleEvent: String, Codable { case launch, background, foreground }
+    private struct Visit: Codable {
+        let event: LifecycleEvent
+        let date: Date
+        let pid: Int32
+        let depth: Int
+    }
     private struct Bookmark: Codable { var path: [SettingsRoute]; var offsets: [CGFloat] }
     private static let key = "IKSettingsNavigation.v1"
+    private static let visitsKey = "IKSettingsLifecycle.v1"
     private let defaults: UserDefaults
     @Published private(set) var path: [SettingsRoute]
     private var offsets: [CGFloat]
     private var attachments: [Int: ScrollPosition] = [:]
     private(set) var editorID = UUID()
+
+    private var visits: [Visit] {
+        defaults.data(forKey: Self.visitsKey).flatMap { try? JSONDecoder().decode([Visit].self, from: $0) } ?? []
+    }
+
+    func recordLifecycle(_ event: LifecycleEvent) {
+        var recent = Array(visits.suffix(11))
+        recent.append(Visit(event: event, date: Date(), pid: ProcessInfo.processInfo.processIdentifier, depth: path.count))
+        if let data = try? JSONEncoder().encode(recent) { defaults.set(data, forKey: Self.visitsKey) }
+    }
+
+    var lifecycleReport: String? {
+        let recent = visits.suffix(12)
+        guard !recent.isEmpty else { return nil }
+        let clock = DateFormatter()
+        clock.dateFormat = "MM-dd HH:mm:ss"
+        let lines = recent.map { "\(clock.string(from: $0.date)) settings event=\($0.event.rawValue) pid=\($0.pid) depth=\($0.depth)" }
+        return (["设置主程序最近的切换记录"] + lines).joined(separator: "\n")
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
