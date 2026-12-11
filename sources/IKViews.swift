@@ -1792,7 +1792,6 @@ struct IKReleaseCard: View {
                 Button(target == release.downloadURL ? "下载更新" : "前往更新站下载") {
                     openURL(target) { opened in openFailed = !opened }
                 }.buttonStyle(.borderedProminent).controlSize(.large)
-                if let host = target.host { Text(verbatim: host).font(.footnote).foregroundStyle(.secondary) }
             }
             if openFailed { Text("无法打开下载地址，请重新检查更新。").foregroundStyle(.secondary) }
         }
@@ -1874,6 +1873,7 @@ struct IKAboutUpdateInfo: View {
 @available(iOS 16.0, *)
 struct AboutView: View {
     @State private var copied = false
+    @AppStorage(IKUsageDiagnostics.preference) private var shareUsage = true
     @EnvironmentObject private var updates: IKUpdateCenter
     @State private var history = false
     private let wechat = "-6-6-6666"
@@ -1913,6 +1913,9 @@ struct AboutView: View {
 
             Section {
                 if let page = IKUpdateFeed.sitePage(updates.address) { Link("版本下载页", destination: page) }
+                Toggle("分享使用诊断", isOn: $shareUsage)
+            } footer: {
+                Text("打开 App 时可向更新站发送机型、iOS 和 App 版本，以及随机安装标识。站主可在 90 天内按 IP 排查问题；安装标识的摘要用于累计去重。关闭后仍可检查更新。")
             }
 
             Section {
@@ -2013,10 +2016,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "打开 App 时自动连接官方更新站，在关于页也可以手动检查。",
-        "正在运行的灵动岛可继续使用，关于头像由管理员设置。",
+        "新版下载页提供安装说明，更新提示可直接下载。",
+        "关于页可管理使用诊断，帮助站主按机型和系统版本排查问题。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.81", "内置官方更新站，重新打开 App 检查版本，关于头像由后台设置"),
         ("0.7.80", "更新站离线时沿用已知策略，可选更新可稍后提醒"),
         ("0.7.79", "启动和关于页支持检查更新，接入自建发布站"),
         ("0.7.78", "验证码改为点按收回，七款角色横穿灵动岛"),

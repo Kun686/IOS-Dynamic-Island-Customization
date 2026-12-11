@@ -2,9 +2,11 @@
 import base64
 from contextlib import contextmanager
 import hashlib
+from io import BytesIO
 import http.cookiejar
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import secrets
@@ -20,26 +22,54 @@ import urllib.request
 from zipfile import ZipFile
 
 
+def package_fixture(build, *, xml=False, app_id="com.YiChen.LDDMH"):
+    info = dict(CFBundleIdentifier=app_id, CFBundleExecutable="TrollSpeed",
+                CFBundleVersion=str(build), CFBundleShortVersionString="0.8.0")
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("Payload/TrollSpeed.app/Info.plist",
+                         plistlib.dumps(info, fmt=plistlib.FMT_XML if xml else plistlib.FMT_BINARY))
+        archive.writestr("Payload/TrollSpeed.app/TrollSpeed", b"fixture")
+    return buffer.getvalue()
+
+
+def multipart(fields, files):
+    boundary = secrets.token_hex(24)
+    lines = []
+    for name, value in fields.items():
+        lines.extend([f"--{boundary}".encode(), f'Content-Disposition: form-data; name="{name}"'.encode(),
+                      b"", str(value).encode()])
+    for name, (filename, content) in files.items():
+        lines.extend([f"--{boundary}".encode(),
+                      f'Content-Disposition: form-data; name="{name}"; filename="{filename}"'.encode(),
+                      b"Content-Type: application/octet-stream", b"", content])
+    lines.append(f"--{boundary}--\r\n".encode())
+    return b"\r\n".join(lines), "multipart/form-data; boundary=" + boundary
+
+
 def exercise(base, password, client, database):
     jar = http.cookiejar.CookieJar()
     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     auth = "Basic " + base64.b64encode(("admin:" + password).encode()).decode()
 
-    def request(path, form=None, authenticated=False, expected=200, extra_headers=None):
+    def request(path, form=None, authenticated=False, expected=200, extra_headers=None,
+                files=None, binary=False, method=None):
         headers = {"Authorization": auth} if authenticated else {}
         headers.update(extra_headers or {})
         data = urllib.parse.urlencode(form).encode() if form is not None else None
-        req = urllib.request.Request(base + path, headers=headers, data=data)
+        if files:
+            data, headers["Content-Type"] = multipart(form, files)
+        req = urllib.request.Request(base + path, headers=headers, data=data, method=method)
         try:
             response = browser.open(req, timeout=6)
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            body = response.read().decode()
+            body = response.read()
             assert response.status == expected, (path, response.status, expected)
             if expected == 429:
                 assert 0 < int(response.headers["Retry-After"]) <= 300
-            return body
+            return body if binary else body.decode()
 
     def policy(build, required, avatar=None):
         obj = json.loads(request("/api.php"))
@@ -60,6 +90,8 @@ def exercise(base, password, client, database):
         return request("/admin.php", data, authenticated=True, expected=expected)
 
     assert "尚未发布" in request("/")
+    assert "admin.php" not in request("/") and "管理员登录" in request("/admin.php?tab=stats")
+    request("/data/releases.sqlite3", expected=404)
     if client:
         subprocess.run([client, base + "/test-redirect", "error", "302"], check=True, timeout=12)
     request("/admin.php", expected=403, extra_headers={"Host": "updates.example.test", "X-Forwarded-Proto": "https"})
@@ -102,6 +134,7 @@ def exercise(base, password, client, database):
     assert "再次输入要发布的构建号" in publish(correction, 422)
     publish(dict(correction, confirm_build="102"))
     policy(102, False)
+    test_files_and_stats(base, request, fields, draft, database, client)
     wrong = "Basic " + base64.b64encode(b"admin:incorrect").decode()
     for _ in range(8):
         request("/admin.php", expected=401, extra_headers={"Authorization": wrong})
@@ -116,6 +149,96 @@ def exercise(base, password, client, database):
     if client:
         subprocess.run([client, base + "/api.php", "error", "503"], check=True, timeout=12)
     print("HTTP publisher: TLS guard, auth throttle and expiry, CSRF, conflicts, build correction, SHA-256, optional/required edits and 503 passed")
+
+
+def test_files_and_stats(base, request, fields, draft, database, client):
+    def manifest():
+        return json.loads(request("/api.php"))
+
+    def local(url):
+        parts = urllib.parse.urlsplit(url)
+        assert parts.scheme == "https" and parts.netloc == "sq.momowa.cn"
+        return parts.path + "?" + parts.query
+
+    page = request("/")
+    assert page.count('class="action"') == 1 and "admin.php" not in page and "发布管理" not in page
+    assert page.index("本版更新") < page.index("如何安装") < page.index("SHA-256")
+    external = re.search(r'href="(download.php\?r=\d+)"', page)[1]
+
+    class StopRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    try:
+        urllib.request.build_opener(StopRedirect()).open(base + "/" + external, timeout=5)
+        raise AssertionError("missing file handoff")
+    except urllib.error.HTTPError as error:
+        with error:
+            assert error.status == 302 and error.headers["Location"] == draft["downloadURL"]
+
+    def upload(data, f, expected=200):
+        return request("/admin.php", data, authenticated=True, files=f, expected=expected)
+
+    first = dict(draft, **fields())
+    pkg = package_fixture(105)
+    upload(dict(first, csrf="bad"), {"package": ("test.tipa", pkg)}, 403)
+    upload(first, {"package": ("test.tipa", b"broken archive")}, 422)
+    upload(first, {"package": ("other.ipa", package_fixture(105, app_id="another.app"))}, 422)
+    assert "已发布" in upload(first, {"package": ("test.tipa", pkg)})
+    data = manifest()["release"]
+    assert data["build"] == 105 and data["version"] == "0.8.0" and data["sha256"] == hashlib.sha256(pkg).hexdigest()
+    path = local(data["downloadURL"])
+    assert request(path, binary=True, method="HEAD") == b""
+    assert request(path, binary=True, extra_headers={"User-Agent": "iPhone; CPU iPhone OS 16_6 like Mac OS X"}) == pkg
+    assert request(path, binary=True, expected=206, extra_headers={"Range": "bytes=10-19"}) == pkg[10:20]
+    request(path, expected=416, extra_headers={"Range": "bytes=999999-"})
+    request("/" + external, expected=410)
+    upload(first, {"package": ("stale.tipa", package_fixture(106))}, 409)
+    change = dict(fields(), mode="required", notes="核对构建")
+    assert "再次输入" in upload(change, {"package": ("high.ipa", package_fixture(305, xml=True))}, 422)
+    assert manifest()["release"] == data
+    upload(dict(change, confirm_build="305"), {"package": ("high.ipa", package_fixture(305, xml=True))})
+    request(path, expected=410)
+
+    avatar = fields() | {"action": "avatar"}
+    png = (Path(__file__).resolve().parents[1] / "Resources/Settings.bundle/AboutAvatar.png").read_bytes()
+    upload(avatar, {"portrait": ("sample.png", b"not an image")}, 422)
+    upload(avatar, {"portrait": ("sample.png", png)})
+    portrait = local(manifest()["avatarURL"])
+    assert request(portrait, binary=True).startswith(b"\x89PNG\r\n\x1a\n")
+    upload(avatar, {"portrait": ("other.png", png)}, 409)
+    request("/admin.php", fields() | {"action": "avatar", "avatar_url": ""}, authenticated=True)
+    request(portrait, expected=404)
+    restored = draft | fields() | {"confirm_build": "102"}
+    request("/admin.php", restored, authenticated=True)
+    assert manifest()["release"]["downloadURL"] == draft["downloadURL"]
+
+    headers = {"X-IK-Installation": "98d008fd-6b86-418c-ba12-b8ae2ffa3acf", "X-IK-Model": "iPhone15,3",
+               "X-IK-iOS": "16.6.1", "X-IK-Version": "0.7.82", "X-IK-Build": "104"}
+    request("/api.php", extra_headers=headers)
+    request("/api.php", extra_headers=headers)
+    request("/api.php", extra_headers=dict(headers, **{"X-IK-Installation": "invalid"}))
+    request("/api.php", extra_headers=headers, method="HEAD")
+    if client:
+        subprocess.run([client, base + "/api.php", "usage", "104"], check=True, timeout=12)
+    stats = request("/admin.php?tab=stats", authenticated=True)
+    assert all(label in stats for label in ["累计下载开始", "累计使用安装数", "近 7 天活跃安装", "近 90 天下载来源 IP", "127.0.0.1", "iPhone15,3", "16.6.1"])
+    assert "打开 App</strong>" in request("/admin.php?tab=stats&q=iPhone15%2C3", authenticated=True)
+    assert "暂无符合条件的记录" in request("/admin.php?tab=stats&q=192.0.2.1", authenticated=True)
+    assert "管理员登录" in request("/admin.php?tab=stats")
+    assert "iPhone15,3" not in request("/") and "127.0.0.1" not in request("/api.php")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT downloads FROM totals").fetchone() == (2,)
+        assert db.execute("SELECT COUNT(*) FROM installations").fetchone() == (2 if client else 1,)
+        assert db.execute("SELECT COUNT(*) FROM activity WHERE kind='open'").fetchone() == (4 if client else 2,)
+        assert db.execute("SELECT address,model,os FROM activity WHERE kind='download' ORDER BY id DESC LIMIT 1").fetchone() == ("127.0.0.1", "iPhone", "16.6")
+        db.execute("UPDATE activity SET stamp=0 WHERE model='iPhone15,3'")
+    assert "暂无符合条件的记录" in request("/admin.php?tab=stats&q=iPhone15%2C3", authenticated=True)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM activity WHERE stamp=0").fetchone() == (0,)
+        db.execute("CREATE TRIGGER stats_failure BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'test'); END")
+    assert json.loads(request("/api.php", extra_headers=headers))["release"]["build"] == 102
+    print("HTTP uploads and metrics: binary/XML packages, avatar, atomic conflict, external handoff, exact bytes/ranges, opt-out, private filters and 90-day purge passed")
 
 
 @contextmanager
@@ -149,7 +272,7 @@ def serve(site, tmp, env):
                 server.wait(timeout=2)
 
 
-def check_browser_login(base, secret):
+def check_browser_login(base, secret, rotate=False):
     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     url = base + "/admin.php"
 
@@ -165,7 +288,50 @@ def check_browser_login(base, secret):
     assert "管理员登录" in login and "配置发布密码" not in login
     admin = page(dict(user="admin", password=secret, action="login", csrf=csrf(login)))
     assert "发布版本" in admin and "关于页头像" in admin and csrf(admin) != csrf(login)
+    if rotate:
+        replacement = secrets.token_urlsafe(30)
+        admin = page(dict(action="password", current_password=secret, new_password=replacement,
+                          confirm_password=replacement, csrf=csrf(admin)))
+        assert "管理员密码已修改" in admin
+        login = page(dict(action="logout", csrf=csrf(admin)))
+        try:
+            page(dict(user="admin", password=secret, action="login", csrf=csrf(login)))
+            raise AssertionError("previous password still accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+            error.close()
+        admin = page(dict(user="admin", password=replacement, action="login", csrf=csrf(login)))
+        assert "发布版本" in admin
     assert "管理员登录" in page(dict(action="logout", csrf=csrf(admin)))
+
+
+def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
+    target = tmp / "upgrade"
+    target.mkdir()
+    site = target / "update-site"
+    secret = re.search(r"^密码 (\S+)$", Path(old_login).read_text(), re.M)[1]
+    with ZipFile(old_zip) as old:
+        old.extractall(target)
+    with serve(site, target, env) as base:
+        check_browser_login(base, secret)
+        with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+            before = json.load(response)["release"]
+            assert before["build"] == 103
+        with sqlite3.connect(site / "data/releases.sqlite3") as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (2,)
+            db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
+            db.execute("UPDATE release SET required=1")
+    with ZipFile(new_zip) as new:
+        new.extractall(target)
+    with serve(site, target, env) as base:
+        check_browser_login(base, secret)
+        with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+            after = json.load(response)
+            assert after["release"]["required"] and after["release"]["build"] == 103
+            assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/p.png")
+        old_file = site / "public" / urllib.parse.urlsplit(before["downloadURL"]).path.lstrip("/")
+        assert hashlib.sha256(old_file.read_bytes()).hexdigest() == before["sha256"]
+    print("Actual 0.7.81 deployment upgrade: administrator, build 103, mandatory policy, avatar and original file preserved")
 
 
 def main():
@@ -175,7 +341,13 @@ def main():
         database = tmp / "release.db"
         env = dict(os.environ, IK_UPDATE_DB=str(database))
         env.pop("IK_UPDATE_ADMIN_PASSWORD", None)
-        if len(sys.argv) == 4 and sys.argv[1] == "--deployment":
+        if len(sys.argv) == 5 and sys.argv[1] == "--layout":
+            with ZipFile(sys.argv[2]) as archive:
+                archive.extractall(tmp)
+            with serve(tmp / "update-site", tmp, env) as base:
+                subprocess.run([sys.argv[3], base + "/", sys.argv[4]], check=True, timeout=30)
+            return
+        if len(sys.argv) in (4, 6) and sys.argv[1] == "--deployment":
             with ZipFile(sys.argv[2]) as archive:
                 archive.extractall(tmp)
                 assert not any(name.endswith(".sqlite3") or name.endswith(".txt") for name in archive.namelist())
@@ -188,11 +360,24 @@ def main():
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     manifest = json.load(resp)
                 item = manifest["release"]
-                assert item["version"] == "0.7.81" and item["build"] == 103 and not item["required"]
+                assert item["version"] == "0.7.82" and item["build"] == 104 and not item["required"]
                 parsed = urllib.parse.urlsplit(item["downloadURL"])
                 assert parsed.scheme == "https" and parsed.netloc == "sq.momowa.cn"
-                with urllib.request.urlopen(base + parsed.path, timeout=6) as resp:
-                    assert hashlib.sha256(resp.read()).hexdigest() == item["sha256"]
+                with urllib.request.urlopen(base + parsed.path + "?" + parsed.query, timeout=6) as resp:
+                    package = resp.read()
+                    assert hashlib.sha256(package).hexdigest() == item["sha256"]
+                with sqlite3.connect(site / "data/releases.sqlite3") as db:
+                    assert db.execute("SELECT downloads FROM totals").fetchone() == (1,)
+                assert not (site / "public/downloads").exists()
+                publisher = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                auth = {"Authorization": "Basic " + base64.b64encode(("admin:" + secret).encode()).decode()}
+                url = base + "/admin.php"
+                with publisher.open(urllib.request.Request(url, headers=auth), timeout=5) as response:
+                    html = response.read().decode()
+                form = {k: re.search(f'name="{k}" value="([^"]+)"', html)[1] for k in ["csrf", "revision"]}
+                data, mime = multipart(form | {"notes": item["notes"], "mode": "optional"}, {"package": ("release.tipa", package)})
+                with publisher.open(urllib.request.Request(url, data, auth | {"Content-Type": mime}), timeout=8) as response:
+                    assert "已发布" in response.read().decode()
                 legacy = tmp / "previous.sqlite3"
                 with sqlite3.connect(legacy) as db:
                     db.executescript("""
@@ -209,10 +394,12 @@ def main():
                     check_browser_login(upgraded, secret)
                 # Upgrading the PHP files cannot reset the existing publisher credential or release.
                 (site / "deployment.php").unlink()
-                check_browser_login(base, secret)
+                check_browser_login(base, secret, rotate=True)
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     assert json.load(resp) == manifest
-            print("Delivered ZIP, zero environment: admin form login/logout, seeded build 103, download SHA-256, 0.7.80 migration and credential persistence passed")
+            print("Delivered ZIP, zero environment: seeded build 104, counted download SHA-256, legacy migration, credential persistence and password rotation passed")
+            if len(sys.argv) == 6:
+                upgrade_deployed_site(tmp, env, sys.argv[4], sys.argv[5], sys.argv[2])
             return
 
         # Raw source remains usable on a fresh host without environment credentials.

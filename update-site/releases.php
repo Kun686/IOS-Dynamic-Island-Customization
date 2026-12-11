@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 const APP_ID = 'com.YiChen.LDDMH';
+const SITE_ORIGIN = 'https://sq.momowa.cn';
 const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
 
 function database_path(): string
@@ -17,22 +18,33 @@ function deployment_defaults(): array
 
 function release_db(): PDO
 {
+    $root = empty($_SERVER['DOCUMENT_ROOT']) ? false : realpath($_SERVER['DOCUMENT_ROOT']);
+    if ($root && str_starts_with(__DIR__ . '/', rtrim($root, '/') . '/')) {
+        throw new RuntimeException('网站运行目录应指向 public');
+    }
     $path = database_path();
     $dir = dirname($path);
     if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
         throw new RuntimeException('无法建立数据目录');
     }
+    $resolved = realpath($path) ?: realpath($dir) . '/' . basename($path);
+    if ($root && str_starts_with($resolved, rtrim($root, '/') . '/')) {
+        throw new RuntimeException('数据库必须放在网站运行目录以外');
+    }
+    $newFile = !file_exists($path);
     $db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    if ($newFile && !chmod($path, 0600)) { throw new RuntimeException('无法设置数据库权限'); }
     $db->exec('PRAGMA busy_timeout = 3000');
     $db->exec('CREATE TABLE IF NOT EXISTS release (
         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
     )');
-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 2) {
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 3) {
         $db->exec('BEGIN IMMEDIATE');
         try {
             // Two first requests can reach the version check before either acquires the lock.
             $version = (int)$db->query('PRAGMA user_version')->fetchColumn();
+            $seedDigest = null;
             if ($version === 0) {
                 $db->exec("ALTER TABLE release ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''");
                 $db->exec('CREATE TABLE admin_failures (address TEXT PRIMARY KEY, failures INTEGER NOT NULL, expires INTEGER NOT NULL)');
@@ -46,8 +58,26 @@ function release_db(): PDO
                     $stmt = $db->prepare('INSERT INTO release (id,version,build,required,downloadURL,notes,sha256,revision)
                                           VALUES (1,?,?,?,?,?,?,1)');
                     $stmt->execute(published_values($initial['release']));
+                    if (!empty($initial['seedPackage'])) { $seedDigest = $initial['release']['sha256']; }
                 }
-                $db->exec('PRAGMA user_version = 2');
+            }
+            if ($version < 3) {
+                $db->exec("CREATE TABLE assets (kind TEXT PRIMARY KEY, digest TEXT NOT NULL, content BLOB NOT NULL);
+                    CREATE TABLE activity (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, kind TEXT NOT NULL,
+                        installation TEXT, address TEXT, model TEXT, os TEXT, version TEXT NOT NULL, build INTEGER NOT NULL);
+                    CREATE INDEX activity_stamp ON activity(stamp);
+                    CREATE INDEX activity_install ON activity(installation, id);
+                    CREATE TABLE installations (digest TEXT PRIMARY KEY) WITHOUT ROWID;
+                    CREATE TABLE totals (id INTEGER PRIMARY KEY CHECK (id=1), downloads INTEGER NOT NULL);
+                    INSERT INTO totals VALUES (1,0)");
+                if ($seedDigest !== null) {
+                    $bytes = file_get_contents(__DIR__ . '/data/seed.tipa');
+                    if ($bytes === false || hash('sha256', $bytes) !== $seedDigest) {
+                        throw new RuntimeException('初始安装包校验失败');
+                    }
+                    store_asset($db, 'package', $seedDigest, $bytes);
+                }
+                $db->exec('PRAGMA user_version = 3');
             }
             $db->exec('COMMIT');
         } catch (Throwable $e) {
@@ -56,6 +86,28 @@ function release_db(): PDO
         }
     }
     return $db;
+}
+
+function asset_url(string $kind, string $digest): string
+{
+    return SITE_ORIGIN . ($kind === 'package' ? '/download.php?file=' : '/avatar.php?file=') . $digest;
+}
+
+function store_asset(PDO $db, string $kind, string $digest, string $bytes): void
+{
+    $stmt = $db->prepare('INSERT OR REPLACE INTO assets (kind,digest,content) VALUES (?,?,?)');
+    $stmt->bindValue(1, $kind);
+    $stmt->bindValue(2, $digest);
+    $stmt->bindValue(3, $bytes, PDO::PARAM_LOB);
+    $stmt->execute();
+}
+
+function download_href(array $row): string
+{
+    if ($row['downloadURL'] === asset_url('package', $row['sha256'])) {
+        return 'download.php?file=' . $row['sha256'];
+    }
+    return 'download.php?r=' . $row['revision'];
 }
 
 function valid_https_url(string $url): bool
@@ -73,17 +125,28 @@ function about_profile(PDO $db): array
     return $db->query('SELECT avatar_url, avatar_revision FROM site WHERE id=1')->fetch(PDO::FETCH_ASSOC);
 }
 
-function save_avatar(PDO $db, array $input): void
+function save_avatar(PDO $db, array $input, ?string $image = null): void
 {
-    $url = is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null;
+    $digest = $image === null ? null : hash('sha256', $image);
+    $url = $digest !== null ? asset_url('avatar', $digest)
+        : (is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null);
     if ($url === null || ($url !== '' && !valid_https_url($url))) {
         throw new InvalidArgumentException('请填写 HTTPS 图片链接，或留空恢复默认头像。');
     }
     $revision = filter_var($input['avatar_revision'] ?? null, FILTER_VALIDATE_INT);
-    $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
-    $stmt->execute([$url, $revision === false ? -1 : $revision]);
-    if ($stmt->rowCount() !== 1) {
-        throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
+    $db->beginTransaction();
+    try {
+        $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
+        $stmt->execute([$url, $revision === false ? -1 : $revision]);
+        if ($stmt->rowCount() !== 1) {
+            throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
+        }
+        if ($image !== null) { store_asset($db, 'avatar', $digest, $image); }
+        else { $db->prepare("DELETE FROM assets WHERE kind='avatar' AND ? != (? || digest)")->execute([$url, SITE_ORIGIN . '/avatar.php?file=']); }
+        $db->commit();
+    } catch (Throwable $e) {
+        $db->rollBack();
+        throw $e;
     }
 }
 
@@ -126,7 +189,7 @@ function published_values(array $input): array
 
 final class ConfirmBuild extends InvalidArgumentException {}
 
-function publish(PDO $db, array $input): void
+function publish(PDO $db, array $input, ?string $package = null): void
 {
     $values = published_values($input);
     $revision = filter_var($input['revision'] ?? null, FILTER_VALIDATE_INT);
@@ -135,6 +198,16 @@ function publish(PDO $db, array $input): void
         $old = current_release($db);
         if (($old['revision'] ?? 0) !== $revision) {
             throw new DomainException('版本已在别处修改。请刷新页面后重新提交。');
+        }
+        $gateway = parse_url($values[3]);
+        if (strtolower($gateway['host']) === 'sq.momowa.cn' && rawurldecode($gateway['path'] ?? '') === '/download.php'
+            && ($values[3] !== asset_url('package', $values[5]) ||
+                ($package === null && ($old['downloadURL'] ?? '') !== $values[3]))) {
+            throw new InvalidArgumentException('请选择安装包文件，或填写实际文件的 HTTPS 地址。');
+        }
+        if ($package === null && $old && $values[3] === asset_url('package', $values[5]) &&
+            ($values[0] !== $old['version'] || $values[1] !== $old['build'])) {
+            throw new InvalidArgumentException('更改版本号或构建号时，请上传对应安装包。');
         }
         if ($old && $values[1] === $old['build'] && $values[0] !== $old['version']) {
             throw new InvalidArgumentException('同一构建号须对应同一版本名。');
@@ -146,6 +219,8 @@ function publish(PDO $db, array $input): void
         $stmt = $db->prepare('INSERT OR REPLACE INTO release (id,version,build,required,downloadURL,notes,sha256,revision)
                               VALUES (1,?,?,?,?,?,?,?)');
         $stmt->execute([...$values, $revision + 1]);
+        if ($package !== null) { store_asset($db, 'package', $values[5], $package); }
+        elseif ($values[3] !== asset_url('package', $values[5])) { $db->exec("DELETE FROM assets WHERE kind='package'"); }
         $db->exec('COMMIT');
     } catch (Throwable $e) {
         $db->exec('ROLLBACK');
@@ -163,7 +238,7 @@ function site_headers(): void
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: no-referrer');
-    header("Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    header("Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 }
 
 function page_start(string $title, bool $admin = false): void
@@ -171,7 +246,7 @@ function page_start(string $title, bool $admin = false): void
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title><?=h($title)?> · 灵动岛美化</title><link rel="stylesheet" href="style.css"></head><body>
-<header><a class="brand" href="./"><i aria-hidden="true"></i>灵动岛美化</a>
-<a href="<?=$admin ? './' : 'admin.php'?>"><?=$admin ? '查看发布页' : '发布管理'?></a></header><main>
+<?php if ($admin): ?><header><a class="brand" href="admin.php"><i aria-hidden="true"></i>版本管理</a><a href="./">查看下载页</a></header><?php endif ?>
+<main class="<?=$admin ? 'console' : 'download-page'?>">
 <?php
 }

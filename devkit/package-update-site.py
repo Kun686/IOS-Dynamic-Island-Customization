@@ -22,31 +22,32 @@ def package(app, output):
             or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,2}", version)
             or not re.fullmatch(r"[1-9][0-9]{0,9}", build) or int(build) > 2147483647):
         raise ValueError("安装包的应用标识、官方接口或版本无效")
-    filename = f"islandkit-{version}-{build}.tipa"
     secret = secrets.token_urlsafe(30)
+    digest = hashlib.sha256(payload).hexdigest()
     release = {"version": version, "build": build, "mode": "optional",
-               "downloadURL": "https://sq.momowa.cn/downloads/" + filename,
-               "notes": "官方安装包", "sha256": hashlib.sha256(payload).hexdigest()}
+               "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
+               "notes": "下载页新增 TrollStore 安装指引。\n可在 App 的「关于」管理使用诊断。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
-             echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release']], true),";\\n";"""
+             echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
     config = subprocess.run(["php", "-r", php], input=json.dumps({"password": secret, "release": release}),
                             text=True, capture_output=True, check=True, timeout=10).stdout
     output.mkdir(parents=True, exist_ok=True)
     site = Path(__file__).resolve().parents[1] / "update-site"
-    files = ["README.md", "releases.php", "admin-auth.php", "public/admin.php", "public/api.php",
-             "public/index.php", "public/style.css"]
+    files = ["README.md", "releases.php", "admin-auth.php", "uploads.php", "activity.php", "activity-report.php",
+             "data/.htaccess", "public/admin.php", "public/api.php", "public/download.php", "public/avatar.php",
+             "public/index.php", "public/style.css", "public/icon.png"]
     with tempfile.TemporaryDirectory(dir=output) as work:
         login = Path(work) / f"更新站管理员_{version}.txt"
         zipped = Path(work) / f"更新站部署包_{version}.zip"
         login.write_text(f"管理页 https://sq.momowa.cn/admin.php\n账号 admin\n密码 {secret}\n"
-                         "首次部署使用。仅站主留存此文件，上传网站时只上传 ZIP。\n", encoding="utf-8")
+                         "仅全新部署使用；升级现有站点沿用原管理员密码。仅站主留存此文件，上传网站时只上传 ZIP。\n", encoding="utf-8")
         login.chmod(0o600)
         with ZipFile(zipped, "x", compression=ZIP_DEFLATED) as archive:
             for name in files:
                 archive.write(site / name, "update-site/" + name)
             archive.writestr("update-site/deployment.php", config)
-            archive.writestr("update-site/public/downloads/" + filename, payload, compress_type=ZIP_STORED)
+            archive.writestr("update-site/data/seed.tipa", payload, compress_type=ZIP_STORED)
         # Publish the matching pair without replacing a previous owner's password.
         os.link(login, output / login.name)
         try:

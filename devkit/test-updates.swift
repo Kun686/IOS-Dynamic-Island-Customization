@@ -12,6 +12,23 @@ struct UpdateTests {
     @MainActor static func main() async throws {
         if CommandLine.arguments.count >= 4 {
             // The real URLSession transport talks to the ephemeral PHP test server.
+            if CommandLine.arguments[2] == "usage" {
+                let name = "ik.usage.fixture." + UUID().uuidString
+                let defaults = UserDefaults(suiteName: name)!
+                defer { defaults.removePersistentDomain(forName: name) }
+                let first = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
+                let second = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
+                precondition(first == second && UUID(uuidString: first["X-IK-Installation"]!) != nil)
+                let url = URL(string: CommandLine.arguments[1])!
+                _ = try await IKUpdateFeed.fetch(url, headers: first)
+                _ = try await IKUpdateFeed.fetch(url, headers: second)
+                defaults.set(false, forKey: IKUsageDiagnostics.preference)
+                let off = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
+                precondition(off.isEmpty)
+                _ = try await IKUpdateFeed.fetch(url, headers: off)
+                print("Swift usage transport: stable random installation, two opens, opt-out without blocking checks")
+                return
+            }
             if CommandLine.arguments[2] == "error" {
                 do {
                     _ = try await IKUpdateFeed.fetch(URL(string: CommandLine.arguments[1])!)
@@ -39,10 +56,12 @@ struct UpdateTests {
         let picture = URL(string: "https://cdn.example.test/custom.jpg?param=first&next=second")!
         var avatar: URL? = picture
         var failure: Error?, calls = 0
+        var observedHeaders = [[String: String]]()
         var firstResponse: CheckedContinuation<Void, Never>?
         func center(_ installed: Int = 101) -> IKUpdateCenter {
-            IKUpdateCenter(pinned: endpoint, build: installed, file: file, fetch: { url in
+            IKUpdateCenter(pinned: endpoint, build: installed, file: file, fetch: { url, headers in
                 precondition(url.absoluteString == endpoint)
+                observedHeaders.append(headers)
                 calls += 1
                 if calls == 1 { await withCheckedContinuation { firstResponse = $0 } }
                 if let failure { throw failure }
@@ -79,6 +98,7 @@ struct UpdateTests {
         await skipped.launch()
         precondition(!skipped.offer && skipped.avatarURL == picture)
         await skipped.check(manually: true)
+        precondition(observedHeaders.first?["X-IK-Installation"] != nil && observedHeaders.last?.isEmpty == true)
         precondition(!skipped.offer && skipped.newer?.build == 102)
         result = release(102, true)
         skipped.enteredBackground()
@@ -123,7 +143,7 @@ struct UpdateTests {
         result = release(105, false)
         await cached.check(manually: true)
         precondition(!center().required)
-        let readonly = IKUpdateCenter(pinned: endpoint, build: 101, file: dir, fetch: { _ in
+        let readonly = IKUpdateCenter(pinned: endpoint, build: 101, file: dir, fetch: { _, _ in
             IKUpdateFeed.Manifest(release: release(106, true))
         })
         await readonly.launch()

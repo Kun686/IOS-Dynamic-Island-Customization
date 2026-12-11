@@ -165,14 +165,14 @@ struct BeadSettingsCapture {
     @MainActor static func checkUpdateNotice(file: URL) async throws {
         let address = "https://updates.example.test/api.php"
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 101, file: file, fetch: { _ in
+            let policy = IKUpdateCenter(pinned: address, build: 101, file: file, fetch: { _, _ in
                 IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.80", build: 102, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: "动效改进"))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("下载更新"), text.contains("动效改进"), text.contains("跳过此版本") == !required,
+            guard text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("动效改进"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("需要更新才能继续") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])

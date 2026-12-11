@@ -36,6 +36,27 @@ private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+enum IKUsageDiagnostics {
+    static let preference = "IKShareUsageDiagnostics"
+    private static let installation = "IKUsageInstallation"
+
+    @MainActor static func headers(defaults: UserDefaults = .standard, version: String, build: Int) -> [String: String] {
+        guard defaults.object(forKey: preference) as? Bool != false else { return [:] }
+        let id: UUID
+        if let saved = defaults.string(forKey: installation).flatMap(UUID.init(uuidString:)) { id = saved }
+        else {
+            id = UUID()
+            defaults.set(id.uuidString, forKey: installation)
+        }
+        var system = utsname()
+        let model = uname(&system) == 0 ? withUnsafeBytes(of: &system.machine) {
+            String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+        } : "unknown"
+        return ["X-IK-Installation": id.uuidString, "X-IK-Model": model,
+                "X-IK-iOS": UIDevice.current.systemVersion, "X-IK-Version": version, "X-IK-Build": String(build)]
+    }
+}
+
 enum IKUpdateFeed {
     static let appID = "com.YiChen.LDDMH"
     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
@@ -121,7 +142,7 @@ enum IKUpdateFeed {
     }
 
     @available(iOS 15.0, *)
-    static func fetch(_ endpoint: URL) async throws -> Manifest {
+    static func fetch(_ endpoint: URL, headers: [String: String] = [:]) async throws -> Manifest {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
@@ -130,6 +151,7 @@ enum IKUpdateFeed {
         config.urlCredentialStorage = nil
         var request = URLRequest(url: endpoint)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
@@ -165,7 +187,7 @@ final class IKUpdateCenter: ObservableObject {
     @Published private(set) var checkedAt: Date?
     private let installed: Int
     private let file: URL
-    private let fetch: (URL) async throws -> IKUpdateFeed.Manifest
+    private let fetch: (URL, [String: String]) async throws -> IKUpdateFeed.Manifest
     private var skipped: Int?
     private var deferredBuild: Int?
     private var started = false
@@ -173,7 +195,7 @@ final class IKUpdateCenter: ObservableObject {
     private var manual = false
 
     init(pinned: String = IKUpdateFeed.bundledAddress, build: Int = IKUpdateFeed.installed,
-         file: URL = IKUpdateFeed.file, fetch: @escaping (URL) async throws -> IKUpdateFeed.Manifest = IKUpdateFeed.fetch) {
+         file: URL = IKUpdateFeed.file, fetch: @escaping (URL, [String: String]) async throws -> IKUpdateFeed.Manifest = IKUpdateFeed.fetch) {
         let state = IKUpdateFeed.policy(pinned: pinned, file: file)
         address = pinned
         release = state.release
@@ -232,7 +254,9 @@ final class IKUpdateCenter: ObservableObject {
         message = nil
         defer { checking = false; manual = false }
         do {
-            let manifest = try await fetch(url)
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            let headers = manually ? [:] : IKUsageDiagnostics.headers(version: version, build: installed)
+            let manifest = try await fetch(url, headers)
             release = manifest.release
             avatarURL = manifest.avatarURL ?? IKUpdateFeed.defaultAvatarURL
             checkedAt = IKUpdateFeed.observation(after: checkedAt)

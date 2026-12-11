@@ -60,6 +60,10 @@ function require_publisher(PDO $db, bool $secure): void
     session_set_cookie_params(['httponly' => true, 'samesite' => 'Strict', 'secure' => $secure]);
     session_start();
     $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+    if ($method === 'POST' && !$_POST && !$_FILES && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        http_response_code(413);
+        exit('上传超过主机的请求大小限制。请检查 post_max_size 和反向代理请求大小设置。');
+    }
     if ($method === 'POST' && (!is_string($_POST['csrf'] ?? null) || !hash_equals($_SESSION['csrf'], $_POST['csrf']))) {
         http_response_code(403);
         exit('页面验证已失效，请刷新后重试。');
@@ -119,4 +123,28 @@ function require_publisher(PDO $db, bool $secure): void
 </form></main></body></html>
 <?php
     exit;
+}
+
+function change_password(PDO $db, array $input): void
+{
+    $external = getenv('IK_UPDATE_ADMIN_PASSWORD');
+    if (is_string($external) && $external !== '') {
+        throw new InvalidArgumentException('当前站点使用主机环境密码，请在主机上修改。');
+    }
+    $old = installed_admin_hash($db);
+    $new = $input['new_password'] ?? null;
+    if (!is_string($input['current_password'] ?? null) || !password_verify($input['current_password'], $old)) {
+        throw new InvalidArgumentException('当前密码有误。');
+    }
+    if (!is_string($new) || strlen($new) < 12 || strlen($new) > 72 || str_contains($new, "\0") ||
+        $new !== ($input['confirm_password'] ?? null)) {
+        throw new InvalidArgumentException('新密码需为 12–72 字节，且两次输入一致。');
+    }
+    $hash = password_hash($new, PASSWORD_DEFAULT);
+    $stmt = $db->prepare('UPDATE site SET admin_hash=? WHERE id=1 AND admin_hash=?');
+    $stmt->execute([$hash, $old]);
+    if ($stmt->rowCount() !== 1) { throw new DomainException('密码已在另一会话修改，请重新登录。'); }
+    session_regenerate_id(true);
+    $_SESSION['publisher'] = hash('sha256', 'db:' . $hash);
+    $_SESSION['csrf'] = bin2hex(random_bytes(32));
 }

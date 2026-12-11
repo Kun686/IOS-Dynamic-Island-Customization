@@ -1,14 +1,21 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/releases.php';
+require dirname(__DIR__) . '/activity.php';
 site_headers();
 header('Content-Type: application/json; charset=utf-8');
 try {
     $db = release_db();
     $row = current_release($db);
     if ($row !== null) {
+        // External origins still go through the app's existing trusted-site fallback.
+        if (strtolower(parse_url($row['downloadURL'], PHP_URL_HOST)) === 'sq.momowa.cn' &&
+            (parse_url($row['downloadURL'], PHP_URL_PORT) ?? 443) === 443) {
+            $row['downloadURL'] = SITE_ORIGIN . '/' . download_href($row);
+        }
         unset($row['revision']);
     }
+    record_app_open($db);
     echo json_encode(['schema' => 1, 'appId' => APP_ID, 'release' => $row,
         'avatarURL' => about_profile($db)['avatar_url'] ?: DEFAULT_AVATAR_URL],
         JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
