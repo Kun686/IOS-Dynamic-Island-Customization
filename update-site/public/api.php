@@ -13,7 +13,7 @@ try {
             (parse_url($row['downloadURL'], PHP_URL_PORT) ?? 443) === 443) {
             $row['downloadURL'] = SITE_ORIGIN . '/' . download_href($row);
         }
-        unset($row['revision']);
+        unset($row['revision'], $row['published_at'], $row['device_support'], $row['system_support']);
     }
     record_app_open($db);
     echo json_encode(['schema' => 1, 'appId' => APP_ID, 'release' => $row,

@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=.build/bead-settings
 mkdir -p "$out/modules"
+cp Resources/icon.png "$out/icon.png"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 frameworks="$sdk/System/iOSSupport/System/Library/Frameworks"
 target="$(uname -m)-apple-ios16.0-macabi"

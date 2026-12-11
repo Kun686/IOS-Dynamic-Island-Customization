@@ -164,26 +164,72 @@ struct BeadSettingsCapture {
 
     @MainActor static func checkUpdateNotice(file: URL) async throws {
         let address = "https://updates.example.test/api.php"
+        precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 101, file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.80", build: 102, required: required,
-                          downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: "动效改进"))
+            let policy = IKUpdateCenter(pinned: address, build: 104, version: "0.7.82", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.83", build: 105, required: required,
+                          downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("动效改进"), text.contains("跳过此版本") == !required,
+            guard text.contains("0.7.82→0.7.83"), text.contains("TrollStore"), text.contains("保留设置"),
+                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("扫码转到iPhone"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
-                  text.contains("需要更新才能继续") == required, text.contains("重新检查") == required else {
+                  text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
             }
+            if let folder = ProcessInfo.processInfo.environment["IK_UPDATE_PREVIEW_DIR"] {
+                let preview = IKUpdateNotice(updates: policy).frame(width: 390)
+                    .fixedSize(horizontal: false, vertical: true).background(Color(uiColor: .systemBackground))
+                let renderer = ImageRenderer(content: preview)
+                renderer.scale = 2
+                guard let bytes = renderer.uiImage?.pngData() else { throw CocoaError(.fileWriteUnknown) }
+                try bytes.write(to: URL(fileURLWithPath: folder).appendingPathComponent(required ? "强制更新.png" : "可选更新.png"))
+            }
+            let offer = policy.newer!
+            policy.downloadOpened(true, for: offer, target: offer.downloadURL)
+            let reopened = try renderedText(IKUpdateNotice(updates: policy).frame(width: 320)
+                .environment(\.dynamicTypeSize, .accessibility1).fixedSize(horizontal: false, vertical: true))
+            precondition(reopened.contains("已打开下载链接") && reopened.contains("TrollStore"))
             if !required {
                 await policy.check(manually: true)
                 let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.79 (101)") }.frame(width: 390))
-                precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") && about.contains("下载更新") && about.contains("动效改进"))
+                precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") && about.contains("下载更新") && about.contains("扫码转到iPhone"))
             }
         }
-        print("Rendered update UI: later and skip, mandatory retry, pinned site without a site editor and inline About download passed")
+        let notice = try renderedText(IKUsageNotice().frame(width: 320).fixedSize(horizontal: false, vertical: true))
+        guard notice.contains("关闭诊断"), notice.contains("知道了") else {
+            throw NSError(domain: "Usage notice", code: 1, userInfo: [NSLocalizedDescriptionKey: notice])
+        }
+        let longNotes = (1...30).map { "第 \($0) 条更新说明" }.joined(separator: "\n")
+        let item = IKRelease(version: "0.8.0", build: 110, required: false, downloadURL: URL(string: address)!, notes: longNotes)
+        let long = IKUpdateCenter(pinned: address, build: 104, file: file, fetch: { _, _ in IKUpdateFeed.Manifest(release: item) })
+        await long.launch()
+        let actions = try renderedText(IKUpdateNotice(updates: long).frame(width: 390).fixedSize(horizontal: false, vertical: true))
+        precondition(["TrollStore", "下载更新", "以后再说", "跳过此版本"].allSatisfy(actions.contains))
+        func notesSize(_ text: String) -> CGSize {
+            let width: CGFloat = 314 // 390 pt sheet minus its horizontal insets and card padding
+            let host = UIHostingController(rootView: IKUpdateNotes(text: text).frame(width: width)
+                .fixedSize(horizontal: false, vertical: true))
+            return host.sizeThatFits(in: CGSize(width: width, height: 720))
+        }
+        let viewport = notesSize(longNotes)
+        let short = notesSize("一条更新")
+        precondition(short.height > 0 && short.height < viewport.height && viewport.height <= 150,
+                     "Short notes must fit to content and long notes must stay within the card: \(short), \(viewport)")
+        let scroll = IKUpdateNotes.Overflow(text: longNotes).makeTextView()
+        scroll.frame = CGRect(origin: .zero, size: viewport)
+        scroll.layoutIfNeeded()
+        let lastLine = scroll.caretRect(for: scroll.endOfDocument)
+        precondition(scroll.isScrollEnabled && !scroll.isEditable && scroll.text == longNotes)
+        precondition(lastLine.height > 0 && lastLine.midY > scroll.bounds.maxY)
+        scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height - viewport.height), animated: false)
+        scroll.layoutIfNeeded()
+        precondition(scroll.bounds.contains(CGPoint(x: lastLine.midX, y: lastLine.midY)) &&
+                     scroll.caretRect(for: scroll.beginningOfDocument).maxY < scroll.bounds.minY)
+        print("Long release notes: \(Int(viewport.height)) pt viewport, \(Int(scroll.contentSize.height)) pt content, line 30 visible at end")
+        print("Rendered update UI: version transition, installation, handoff feedback, optional/mandatory actions and first-run notice passed")
     }
 
     @MainActor static func main() async throws {

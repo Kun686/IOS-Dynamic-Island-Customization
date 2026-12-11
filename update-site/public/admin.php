@@ -84,8 +84,8 @@ page_start('发布管理', true);
 <label>上传安装包<input type="file" name="package" accept=".tipa,.ipa" <?=$needsFile ? 'required' : ''?>></label>
 <small>支持 TIPA、IPA，最大 16 MiB。选择文件后自动读取包内版本、构建号并计算 SHA-256。</small>
 <details<?=$needsFile ? '' : ($keepDraft ? ' open' : '')?>><summary>使用已有文件或 HTTPS 下载地址</summary>
-<div class="pair"><label>版本号<input name="version" value="<?=$field('version')?>" placeholder="0.7.82"></label>
-<label>构建号<input type="number" name="build" min="1" max="2147483647" value="<?=$field('build')?>" placeholder="104"></label></div>
+<div class="pair"><label>版本号<input name="version" value="<?=$field('version')?>" placeholder="0.7.83"></label>
+<label>构建号<input type="number" name="build" min="1" max="2147483647" value="<?=$field('build')?>" placeholder="105"></label></div>
 <label>安装包下载地址<input type="url" name="downloadURL" placeholder="https://…" value="<?=$field('downloadURL')?>"></label>
 <label>安装包 SHA-256（选填）<input name="sha256" value="<?=$field('sha256')?>" pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
 </details>
@@ -93,6 +93,8 @@ page_start('发布管理', true);
 <label>再次输入要发布的构建号<input type="number" name="confirm_build" min="1" max="2147483647" required></label>
 <?php endif ?>
 <label>更新说明<textarea name="notes" rows="4" maxlength="8000"><?=$field('notes')?></textarea></label>
+<label>适用设备<input name="device_support" maxlength="200" value="<?=isset($values['device_support']) ? $field('device_support') : h($current['device_support'] ?? DEFAULT_DEVICE_SUPPORT)?>" required></label>
+<label>支持的系统<input name="system_support" maxlength="200" value="<?=isset($values['system_support']) ? $field('system_support') : h($current['system_support'] ?? DEFAULT_SYSTEM_SUPPORT)?>" required></label>
 <fieldset><legend>旧版本的使用方式</legend>
 <label><input type="radio" name="mode" value="optional" <?=$required ? '' : 'checked'?>> 可选更新，允许跳过</label>
 <label><input type="radio" name="mode" value="required" <?=$required ? 'checked' : ''?>> 必须更新，安装新版后才能使用</label></fieldset>

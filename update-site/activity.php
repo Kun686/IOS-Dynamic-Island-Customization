@@ -2,6 +2,11 @@
 declare(strict_types=1);
 
 const DETAIL_LIFETIME = 90 * 86400;
+const DEVICE_NAMES = [
+    'iPhone15,2' => 'iPhone 14 Pro', 'iPhone15,3' => 'iPhone 14 Pro Max',
+    'iPhone15,4' => 'iPhone 15', 'iPhone15,5' => 'iPhone 15 Plus',
+    'iPhone16,1' => 'iPhone 15 Pro', 'iPhone16,2' => 'iPhone 15 Pro Max'
+];
 
 function prune_activity(PDO $db): void
 {
@@ -60,14 +65,29 @@ function activity_report(PDO $db, string $filter, int $before): array
         GROUP BY a.version,a.build ORDER BY n DESC,a.build DESC')->fetchAll(PDO::FETCH_ASSOC);
     $where = [];
     $args = [];
-    if ($filter !== '') {
+    $ambiguous = false;
+    if (preg_match('/^[0-9a-f]{8}$/iD', $filter)) {
+        $prefix = strtolower($filter) . '*';
+        $where[] = 'installation GLOB ?';
+        $args[] = $prefix;
+        $matches = $db->prepare('SELECT DISTINCT installation FROM activity WHERE installation GLOB ? LIMIT 2');
+        $matches->execute([$prefix]);
+        $ambiguous = count($matches->fetchAll(PDO::FETCH_COLUMN)) > 1;
+    } elseif ($filter !== '') {
         $where[] = '(address=? OR model=? COLLATE NOCASE)';
         $args[] = filter_var($filter, FILTER_VALIDATE_IP) ? inet_ntop(inet_pton($filter)) : $filter;
-        $args[] = $filter;
+        $args[] = array_search($filter, DEVICE_NAMES, true) ?: $filter;
     }
     if ($before > 0) { $where[] = 'id < ?'; $args[] = $before; }
-    $sql = 'SELECT id,stamp,kind,model,os,address,version,build FROM activity';
+    $sql = 'SELECT id,stamp,kind,model,os,address,version,build,upper(substr(installation,1,8)) AS code FROM activity';
     $q = $db->prepare($sql . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . ' ORDER BY id DESC LIMIT 51');
     $q->execute($args);
-    return [$summary, $versions, $q->fetchAll(PDO::FETCH_ASSOC)];
+    $firstDay = intdiv(time() + 28800, 86400) * 86400 - 28800 - 13 * 86400;
+    $daily = [];
+    for ($i = 0; $i < 14; $i++) { $daily[gmdate('Y-m-d', $firstDay + $i * 86400 + 28800)] = 0; }
+    $days = $db->prepare("SELECT date(stamp,'unixepoch','+8 hours') AS day,COUNT(*) AS n FROM activity
+                          WHERE kind='open' AND stamp>=? AND stamp<? GROUP BY day");
+    $days->execute([$firstDay, $firstDay + 14 * 86400]);
+    foreach ($days as $day) { $daily[$day['day']] = (int)$day['n']; }
+    return [$summary, $versions, $q->fetchAll(PDO::FETCH_ASSOC), $daily, $ambiguous];
 }

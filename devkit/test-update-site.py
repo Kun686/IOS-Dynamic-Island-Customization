@@ -112,13 +112,23 @@ def exercise(base, password, client, database):
     publish(dict(draft, downloadURL="http://downloads.example.test/app.tipa"), 422)
     publish(dict(draft, build="0"), 422)
     publish(dict(draft, sha256="invalid"), 422)
+    publish(dict(draft, device_support=" "), 422)
+    publish(dict(draft, system_support="x" * 201), 422)
     assert "已发布" in publish(draft)
     policy(102, False)
     page = request("/")
     assert "&lt;新版&gt;" in page and draft["sha256"] in page
+    assert "<time datetime=" in page and "data-bytes=" not in page
+    assert "构建 102" not in page and "可选更新" not in page and "重要更新" not in page
+    assert "覆盖，设置会保留" in page and "隐私说明" in page
     publish(draft, 409)
-    publish(dict(draft, **fields()) | {"mode": "required"})
+    with sqlite3.connect(database) as db:
+        assert abs(db.execute("SELECT published_at FROM release").fetchone()[0] - time.time()) < 60
+        db.execute("UPDATE release SET published_at=1704067200")
+    publish(dict(draft, **fields()) | {"mode": "required", "device_support": "iPhone & TrollStore", "system_support": "适配的系统版本"})
     policy(102, True)
+    edited = request("/")
+    assert all(s in edited for s in ["重要更新", "iPhone &amp; TrollStore", "适配的系统版本", "2024 年 1 月 1 日"])
     publish(dict(fields(), action="avatar", avatar_url=avatar))
     policy(102, True, avatar)
     publish(dict(fields(), action="avatar", avatar_url=""))
@@ -187,6 +197,8 @@ def test_files_and_stats(base, request, fields, draft, database, client):
     assert "已发布" in upload(first, {"package": ("test.tipa", pkg)})
     data = manifest()["release"]
     assert data["build"] == 105 and data["version"] == "0.8.0" and data["sha256"] == hashlib.sha256(pkg).hexdigest()
+    assert f'data-bytes="{len(pkg)}"' in request("/") and "<time datetime=" in request("/")
+    assert set(data) == {"version","build","required","sha256","downloadURL","notes"}
     path = local(data["downloadURL"])
     assert request(path, binary=True, method="HEAD") == b""
     assert request(path, binary=True, extra_headers={"User-Agent": "iPhone; CPU iPhone OS 16_6 like Mac OS X"}) == pkg
@@ -223,7 +235,16 @@ def test_files_and_stats(base, request, fields, draft, database, client):
         subprocess.run([client, base + "/api.php", "usage", "104"], check=True, timeout=12)
     stats = request("/admin.php?tab=stats", authenticated=True)
     assert all(label in stats for label in ["累计下载开始", "累计使用安装数", "近 7 天活跃安装", "近 90 天下载来源 IP", "127.0.0.1", "iPhone15,3", "16.6.1"])
-    assert "打开 App</strong>" in request("/admin.php?tab=stats&q=iPhone15%2C3", authenticated=True)
+    model_links = request("/admin.php?tab=stats&q=iPhone15%2C3", authenticated=True)
+    assert "<td>打开 App" in model_links and "iPhone 14 Pro Max" in model_links and "q=127.0.0.1#recent" in model_links
+    code = hashlib.sha256(headers["X-IK-Installation"].encode()).hexdigest()[:8].upper()
+    assert code == "1DAC654C"
+    for q in [code, code.lower(), "iPhone+14+Pro+Max"]:
+        selected = request("/admin.php?tab=stats&q=" + q, authenticated=True)
+        assert selected.count("<td>打开 App") == 2 and "<td>开始下载" not in selected
+    assert stats.count('<time datetime=') >= 14 and stats.count(' 次"><span>') == 14
+    assert f"共 {4 if client else 2} 次" in stats and "卸载重装" in stats
+    assert code not in request("/") and code not in request("/api.php") and headers["X-IK-Installation"] not in stats
     assert "暂无符合条件的记录" in request("/admin.php?tab=stats&q=192.0.2.1", authenticated=True)
     assert "管理员登录" in request("/admin.php?tab=stats")
     assert "iPhone15,3" not in request("/") and "127.0.0.1" not in request("/api.php")
@@ -232,13 +253,22 @@ def test_files_and_stats(base, request, fields, draft, database, client):
         assert db.execute("SELECT COUNT(*) FROM installations").fetchone() == (2 if client else 1,)
         assert db.execute("SELECT COUNT(*) FROM activity WHERE kind='open'").fetchone() == (4 if client else 2,)
         assert db.execute("SELECT address,model,os FROM activity WHERE kind='download' ORDER BY id DESC LIMIT 1").fetchone() == ("127.0.0.1", "iPhone", "16.6")
+        first_day = (int(time.time()) + 28800) // 86400 * 86400 - 28800 - 13 * 86400
+        colliding = code.lower() + "0" * 56
+        for stamp in [first_day - 1, first_day]:
+            db.execute("INSERT INTO activity (stamp,kind,installation,model,version,build) VALUES (?,'open',?,'other','0.7.82',104)", (stamp, colliding))
+    collision = request("/admin.php?tab=stats&q=" + code, authenticated=True)
+    first_label = time.strftime("%Y-%m-%d", time.gmtime(first_day + 28800))
+    assert "该短编号对应多个安装" in collision and f'aria-label="{first_label}，1 次"' in collision
+    assert f"共 {5 if client else 3} 次" in collision
+    with sqlite3.connect(database) as db:
         db.execute("UPDATE activity SET stamp=0 WHERE model='iPhone15,3'")
     assert "暂无符合条件的记录" in request("/admin.php?tab=stats&q=iPhone15%2C3", authenticated=True)
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT COUNT(*) FROM activity WHERE stamp=0").fetchone() == (0,)
         db.execute("CREATE TRIGGER stats_failure BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'test'); END")
     assert json.loads(request("/api.php", extra_headers=headers))["release"]["build"] == 102
-    print("HTTP uploads and metrics: binary/XML packages, avatar, atomic conflict, external handoff, exact bytes/ranges, opt-out, private filters and 90-day purge passed")
+    print("HTTP: release date preserved, actual byte size, editable compatibility, diagnostic code/model/IP filters, 14-day chart, ranges and 90-day purge passed")
 
 
 @contextmanager
@@ -316,22 +346,38 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         check_browser_login(base, secret)
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
-            assert before["build"] == 103
+            old_build = before["build"]
+            assert old_build in (103,104)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == (2,)
+            assert db.execute("PRAGMA user_version").fetchone() == ((2 if old_build == 103 else 3),)
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
+        if old_build == 104:
+            usage = {"X-IK-Installation": "98d008fd-6b86-418c-ba12-b8ae2ffa3acf","X-IK-Model":"iPhone15,3",
+                     "X-IK-Version":"0.7.82","X-IK-Build":"104","X-IK-iOS":"16.6"}
+            with urllib.request.urlopen(urllib.request.Request(base+"/api.php", headers=usage), timeout=6) as resp:
+                assert json.load(resp)["release"]["required"]
     with ZipFile(new_zip) as new:
         new.extractall(target)
     with serve(site, target, env) as base:
         check_browser_login(base, secret)
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
-            assert after["release"]["required"] and after["release"]["build"] == 103
+            assert after["release"]["required"] and after["release"]["build"] == old_build
             assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/p.png")
-        old_file = site / "public" / urllib.parse.urlsplit(before["downloadURL"]).path.lstrip("/")
-        assert hashlib.sha256(old_file.read_bytes()).hexdigest() == before["sha256"]
-    print("Actual 0.7.81 deployment upgrade: administrator, build 103, mandatory policy, avatar and original file preserved")
+        with sqlite3.connect(site / "data/releases.sqlite3") as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (4,)
+            assert db.execute("SELECT published_at FROM release").fetchone() == (None,)
+            if old_build == 104:
+                assert db.execute("SELECT COUNT(*) FROM installations").fetchone() == (1,)
+                stored = db.execute("SELECT content FROM assets WHERE kind='package'").fetchone()[0]
+            else:
+                stored = (site / "public" / urllib.parse.urlsplit(before["downloadURL"]).path.lstrip("/")).read_bytes()
+        assert hashlib.sha256(stored).hexdigest() == before["sha256"]
+        with urllib.request.urlopen(base + "/", timeout=6) as resp:
+            page = resp.read().decode()
+            assert f'data-bytes="{len(stored)}"' in page and '<time datetime=' not in page
+    print(f"Actual upgrade from build {old_build}: credentials, mandatory policy, avatar, package, history and unknown historical date preserved")
 
 
 def main():
@@ -344,8 +390,14 @@ def main():
         if len(sys.argv) == 5 and sys.argv[1] == "--layout":
             with ZipFile(sys.argv[2]) as archive:
                 archive.extractall(tmp)
-            with serve(tmp / "update-site", tmp, env) as base:
-                subprocess.run([sys.argv[3], base + "/", sys.argv[4]], check=True, timeout=30)
+            password = secrets.token_urlsafe(24)
+            with serve(tmp / "update-site", tmp, dict(env, IK_UPDATE_ADMIN_PASSWORD=password)) as base:
+                headers = {"X-IK-Installation": "98d008fd-6b86-418c-ba12-b8ae2ffa3acf", "X-IK-Model": "iPhone15,3",
+                           "X-IK-Version": "0.7.83", "X-IK-Build": "105", "X-IK-iOS": "16.6"}
+                with urllib.request.urlopen(urllib.request.Request(base+"/api.php", headers=headers), timeout=6) as resp:
+                    assert json.load(resp)["release"]["build"] == 105
+                subprocess.run([sys.argv[3], base + "/", sys.argv[4]], env=dict(os.environ, IK_LAYOUT_PASSWORD=password),
+                               check=True, timeout=50)
             return
         if len(sys.argv) in (4, 6) and sys.argv[1] == "--deployment":
             with ZipFile(sys.argv[2]) as archive:
@@ -360,7 +412,7 @@ def main():
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     manifest = json.load(resp)
                 item = manifest["release"]
-                assert item["version"] == "0.7.82" and item["build"] == 104 and not item["required"]
+                assert item["version"] == "0.7.83" and item["build"] == 105 and not item["required"]
                 parsed = urllib.parse.urlsplit(item["downloadURL"])
                 assert parsed.scheme == "https" and parsed.netloc == "sq.momowa.cn"
                 with urllib.request.urlopen(base + parsed.path + "?" + parsed.query, timeout=6) as resp:
@@ -397,7 +449,7 @@ def main():
                 check_browser_login(base, secret, rotate=True)
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     assert json.load(resp) == manifest
-            print("Delivered ZIP, zero environment: seeded build 104, counted download SHA-256, legacy migration, credential persistence and password rotation passed")
+            print("Delivered ZIP, zero environment: seeded build 105, counted download SHA-256, legacy migration, credential persistence and password rotation passed")
             if len(sys.argv) == 6:
                 upgrade_deployed_site(tmp, env, sys.argv[4], sys.argv[5], sys.argv[2])
             return

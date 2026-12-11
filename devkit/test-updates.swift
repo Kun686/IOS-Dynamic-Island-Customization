@@ -16,17 +16,21 @@ struct UpdateTests {
                 let name = "ik.usage.fixture." + UUID().uuidString
                 let defaults = UserDefaults(suiteName: name)!
                 defer { defaults.removePersistentDomain(forName: name) }
+                let url = URL(string: CommandLine.arguments[1])!
+                let beforeNotice = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
+                precondition(beforeNotice.isEmpty && defaults.string(forKey: IKUsageDiagnostics.installation) == nil)
+                _ = try await IKUpdateFeed.fetch(url, headers: beforeNotice)
+                IKUsageDiagnostics.acknowledge(sharing: true, defaults: defaults)
                 let first = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
                 let second = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
                 precondition(first == second && UUID(uuidString: first["X-IK-Installation"]!) != nil)
-                let url = URL(string: CommandLine.arguments[1])!
                 _ = try await IKUpdateFeed.fetch(url, headers: first)
                 _ = try await IKUpdateFeed.fetch(url, headers: second)
-                defaults.set(false, forKey: IKUsageDiagnostics.preference)
+                IKUsageDiagnostics.acknowledge(sharing: false, defaults: defaults)
                 let off = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
                 precondition(off.isEmpty)
                 _ = try await IKUpdateFeed.fetch(url, headers: off)
-                print("Swift usage transport: stable random installation, two opens, opt-out without blocking checks")
+                print("Swift usage transport: check before notice without identifiers, two acknowledged opens, opt-out passed")
                 return
             }
             if CommandLine.arguments[2] == "error" {
@@ -58,8 +62,16 @@ struct UpdateTests {
         var failure: Error?, calls = 0
         var observedHeaders = [[String: String]]()
         var firstResponse: CheckedContinuation<Void, Never>?
+        let suite = "IKUpdateNoticeTest." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        precondition(IKUsageDiagnostics.diagnosticCode(for: "98D008FD-6B86-418C-BA12-B8AE2FFA3ACF") == "1DAC654C")
+        precondition(IKUsageDiagnostics.diagnosticCode(for: "") == nil)
+        IKUsageDiagnostics.acknowledge(sharing: false, defaults: defaults)
+        precondition(defaults.bool(forKey: IKUsageDiagnostics.notice) && defaults.string(forKey: IKUsageDiagnostics.installation) == nil)
+        IKUsageDiagnostics.acknowledge(sharing: true, defaults: defaults)
         func center(_ installed: Int = 101) -> IKUpdateCenter {
-            IKUpdateCenter(pinned: endpoint, build: installed, file: file, fetch: { url, headers in
+            IKUpdateCenter(pinned: endpoint, build: installed, version: "0.7.82", defaults: defaults, file: file, fetch: { url, headers in
                 precondition(url.absoluteString == endpoint)
                 observedHeaders.append(headers)
                 calls += 1
@@ -87,6 +99,15 @@ struct UpdateTests {
         await first.reopened()
         await first.reopened()
         precondition(calls == 2 && first.offer)
+        let optional = first.newer!
+        precondition(first.versionTransition(to: optional) == "0.7.82 → 0.8.0")
+        let site = first.downloadTarget(for: optional)!
+        first.downloadOpened(false, for: optional, target: site)
+        precondition(first.downloadMessage?.contains("无法打开") == true)
+        first.downloadOpened(true, for: optional, target: site)
+        precondition(first.downloadMessage?.contains("已打开下载页") == true)
+        await first.check()
+        precondition(first.downloadMessage?.contains("已打开下载页") == true)
         first.later()
         await first.check()
         precondition(!first.offer)
@@ -116,6 +137,8 @@ struct UpdateTests {
         avatar = nil
         await cached.check()
         precondition(!cached.required && cached.avatarURL == IKUpdateFeed.defaultAvatarURL && cached.statusText.contains("尚未发布"))
+        await first.check()
+        precondition(first.downloadMessage == nil)
         avatar = picture
         await cached.check(manually: true)
         precondition(cached.avatarURL == picture && center().avatarURL == picture && cached.release == nil)

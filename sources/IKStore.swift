@@ -1,5 +1,6 @@
 import SwiftUI
 import notify
+import CryptoKit
 
 // MARK: - 发布服务
 
@@ -38,16 +39,31 @@ private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
 
 enum IKUsageDiagnostics {
     static let preference = "IKShareUsageDiagnostics"
-    private static let installation = "IKUsageInstallation"
+    static let notice = "IKUsageNoticeAcknowledged"
+    static let installation = "IKUsageInstallation"
+
+    @MainActor private static func installationID(_ defaults: UserDefaults) -> UUID {
+        if let saved = defaults.string(forKey: installation).flatMap(UUID.init(uuidString:)) { return saved }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: installation)
+        return id
+    }
+
+    @MainActor static func acknowledge(sharing: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(sharing, forKey: preference)
+        if sharing { _ = installationID(defaults) }
+        defaults.set(true, forKey: notice)
+    }
+
+    static func diagnosticCode(for identifier: String) -> String? {
+        guard let id = UUID(uuidString: identifier) else { return nil }
+        let digest = SHA256.hash(data: Data(id.uuidString.lowercased().utf8))
+        return digest.prefix(4).map { String(format: "%02X", $0) }.joined()
+    }
 
     @MainActor static func headers(defaults: UserDefaults = .standard, version: String, build: Int) -> [String: String] {
-        guard defaults.object(forKey: preference) as? Bool != false else { return [:] }
-        let id: UUID
-        if let saved = defaults.string(forKey: installation).flatMap(UUID.init(uuidString:)) { id = saved }
-        else {
-            id = UUID()
-            defaults.set(id.uuidString, forKey: installation)
-        }
+        guard defaults.bool(forKey: notice), defaults.object(forKey: preference) as? Bool != false else { return [:] }
+        let id = installationID(defaults)
         var system = utsname()
         let model = uname(&system) == 0 ? withUnsafeBytes(of: &system.machine) {
             String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
@@ -179,13 +195,16 @@ final class IKUpdateAccess: NSObject {
 @MainActor
 final class IKUpdateCenter: ObservableObject {
     let address: String
+    let installedVersion: String
     @Published private(set) var release: IKRelease?
     @Published private(set) var avatarURL: URL
     @Published private(set) var checking = false
     @Published private(set) var offer = false
     @Published private(set) var message: String?
+    @Published private(set) var downloadMessage: String?
     @Published private(set) var checkedAt: Date?
     private let installed: Int
+    private let defaults: UserDefaults
     private let file: URL
     private let fetch: (URL, [String: String]) async throws -> IKUpdateFeed.Manifest
     private var skipped: Int?
@@ -195,6 +214,8 @@ final class IKUpdateCenter: ObservableObject {
     private var manual = false
 
     init(pinned: String = IKUpdateFeed.bundledAddress, build: Int = IKUpdateFeed.installed,
+         version: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+         defaults: UserDefaults = .standard,
          file: URL = IKUpdateFeed.file, fetch: @escaping (URL, [String: String]) async throws -> IKUpdateFeed.Manifest = IKUpdateFeed.fetch) {
         let state = IKUpdateFeed.policy(pinned: pinned, file: file)
         address = pinned
@@ -203,6 +224,8 @@ final class IKUpdateCenter: ObservableObject {
         skipped = state.skipped
         checkedAt = state.observedAt
         self.installed = build
+        self.installedVersion = version
+        self.defaults = defaults
         self.file = file
         self.fetch = fetch
     }
@@ -212,6 +235,19 @@ final class IKUpdateCenter: ObservableObject {
     func downloadTarget(for release: IKRelease) -> URL? {
         IKUpdateFeed.downloadTarget(release.downloadURL, address: address,
             extraHosts: Bundle.main.object(forInfoDictionaryKey: "IKUpdateDownloadHosts") as? [String] ?? [])
+    }
+    func versionTransition(to release: IKRelease) -> String {
+        if installedVersion.isEmpty { return "构建 \(installed) → \(release.label)" }
+        if installedVersion == release.version { return "\(installedVersion)（\(installed)） → \(release.label)" }
+        return "\(installedVersion) → \(release.version)"
+    }
+
+    func downloadOpened(_ opened: Bool, for release: IKRelease, target: URL) {
+        guard newer == release else { return }
+        if !opened { downloadMessage = "无法打开下载链接，请重试。"; return }
+        downloadMessage = target == release.downloadURL
+            ? "已打开下载链接。请在浏览器中确认下载，完成后按上方步骤安装。"
+            : "已打开下载页。请点「下载安装包」，完成后按上方步骤安装。"
     }
     private var shouldOffer: Bool {
         guard let update = newer else { return false }
@@ -254,9 +290,9 @@ final class IKUpdateCenter: ObservableObject {
         message = nil
         defer { checking = false; manual = false }
         do {
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-            let headers = manually ? [:] : IKUsageDiagnostics.headers(version: version, build: installed)
+            let headers = manually ? [:] : IKUsageDiagnostics.headers(defaults: defaults, version: installedVersion, build: installed)
             let manifest = try await fetch(url, headers)
+            if release != manifest.release { downloadMessage = nil }
             release = manifest.release
             avatarURL = manifest.avatarURL ?? IKUpdateFeed.defaultAvatarURL
             checkedAt = IKUpdateFeed.observation(after: checkedAt)

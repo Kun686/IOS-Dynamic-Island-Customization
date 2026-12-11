@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 const APP_ID = 'com.YiChen.LDDMH';
 const SITE_ORIGIN = 'https://sq.momowa.cn';
+const DEFAULT_DEVICE_SUPPORT = '需要带灵动岛的 iPhone（如 iPhone 14 Pro），并已安装 TrollStore。';
+const DEFAULT_SYSTEM_SUPPORT = '支持 iOS 16.0 至 16.6.1，以及 iOS 17.0。';
 const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
 
 function database_path(): string
@@ -39,12 +41,13 @@ function release_db(): PDO
         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
     )');
-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 3) {
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 4) {
         $db->exec('BEGIN IMMEDIATE');
         try {
             // Two first requests can reach the version check before either acquires the lock.
             $version = (int)$db->query('PRAGMA user_version')->fetchColumn();
             $seedDigest = null;
+            $seedDate = null;
             if ($version === 0) {
                 $db->exec("ALTER TABLE release ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''");
                 $db->exec('CREATE TABLE admin_failures (address TEXT PRIMARY KEY, failures INTEGER NOT NULL, expires INTEGER NOT NULL)');
@@ -54,11 +57,12 @@ function release_db(): PDO
                            avatar_url TEXT NOT NULL DEFAULT '', avatar_revision INTEGER NOT NULL DEFAULT 0)");
                 $db->exec('INSERT INTO site (id) VALUES (1)');
                 $initial = deployment_defaults();
-                if (isset($initial['release']) && current_release($db) === null) {
+                if (isset($initial['release']) && !$db->query('SELECT 1 FROM release WHERE id=1')->fetchColumn()) {
                     $stmt = $db->prepare('INSERT INTO release (id,version,build,required,downloadURL,notes,sha256,revision)
                                           VALUES (1,?,?,?,?,?,?,1)');
                     $stmt->execute(published_values($initial['release']));
                     if (!empty($initial['seedPackage'])) { $seedDigest = $initial['release']['sha256']; }
+                    $seedDate = $initial['release']['published_at'] ?? null;
                 }
             }
             if ($version < 3) {
@@ -77,7 +81,15 @@ function release_db(): PDO
                     }
                     store_asset($db, 'package', $seedDigest, $bytes);
                 }
-                $db->exec('PRAGMA user_version = 3');
+            }
+            if ($version < 4) {
+                $db->exec('ALTER TABLE release ADD COLUMN published_at INTEGER');
+                $db->exec('ALTER TABLE release ADD COLUMN device_support TEXT NOT NULL DEFAULT ' . $db->quote(DEFAULT_DEVICE_SUPPORT));
+                $db->exec('ALTER TABLE release ADD COLUMN system_support TEXT NOT NULL DEFAULT ' . $db->quote(DEFAULT_SYSTEM_SUPPORT));
+                if (is_int($seedDate) && $seedDate > 0) {
+                    $db->prepare('UPDATE release SET published_at=? WHERE id=1')->execute([$seedDate]);
+                }
+                $db->exec('PRAGMA user_version = 4');
             }
             $db->exec('COMMIT');
         } catch (Throwable $e) {
@@ -108,6 +120,21 @@ function download_href(array $row): string
         return 'download.php?file=' . $row['sha256'];
     }
     return 'download.php?r=' . $row['revision'];
+}
+
+function package_size(PDO $db, array $row): ?int
+{
+    if ($row['downloadURL'] === asset_url('package', $row['sha256'])) {
+        $size = $db->prepare("SELECT length(content) FROM assets WHERE kind='package' AND digest=?");
+        $size->execute([$row['sha256']]);
+        return (int)$size->fetchColumn() ?: null;
+    }
+    // Packages shipped with older deployments lived under public/downloads.
+    $parts = parse_url($row['downloadURL']);
+    if (strtolower($parts['host'] ?? '') !== 'sq.momowa.cn' || ($parts['port'] ?? 443) !== 443 ||
+        !preg_match('~^/downloads/([\w.-]+\.(?:tipa|ipa))$~iD', $parts['path'] ?? '', $match)) { return null; }
+    $path = __DIR__ . '/public/downloads/' . $match[1];
+    return is_file($path) ? (filesize($path) ?: null) : null;
 }
 
 function valid_https_url(string $url): bool
@@ -152,7 +179,8 @@ function save_avatar(PDO $db, array $input, ?string $image = null): void
 
 function current_release(PDO $db): ?array
 {
-    $row = $db->query('SELECT revision, version, build, required, downloadURL, notes, sha256 FROM release WHERE id = 1')
+    $row = $db->query('SELECT revision, version, build, required, downloadURL, notes, sha256, published_at,
+                              device_support, system_support FROM release WHERE id = 1')
               ->fetch(PDO::FETCH_ASSOC);
     if ($row === false) {
         return null;
@@ -216,9 +244,19 @@ function publish(PDO $db, array $input, ?string $package = null): void
             && ($input['confirm_build'] ?? '') !== (string)$values[1]) {
             throw new ConfirmBuild("线上构建是 {$old['build']}，本次将发布 {$values[1]}。请核对安装包并再次输入目标构建号。");
         }
-        $stmt = $db->prepare('INSERT OR REPLACE INTO release (id,version,build,required,downloadURL,notes,sha256,revision)
-                              VALUES (1,?,?,?,?,?,?,?)');
-        $stmt->execute([...$values, $revision + 1]);
+        $support = [];
+        foreach (['device_support' => DEFAULT_DEVICE_SUPPORT, 'system_support' => DEFAULT_SYSTEM_SUPPORT] as $key => $default) {
+            $text = $input[$key] ?? $old[$key] ?? $default;
+            if (!is_string($text) || strlen($text) > 800 || !preg_match('/\A.{1,200}\z/us', trim($text))) {
+                throw new InvalidArgumentException('请填写适用设备和支持的系统，每项最多 200 字。');
+            }
+            $support[] = trim($text);
+        }
+        $publishedAt = $old && $old['build'] === $values[1] ? $old['published_at'] : time();
+        $stmt = $db->prepare('INSERT OR REPLACE INTO release
+            (id,version,build,required,downloadURL,notes,sha256,revision,published_at,device_support,system_support)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?)');
+        $stmt->execute([...$values, $revision + 1, $publishedAt, ...$support]);
         if ($package !== null) { store_asset($db, 'package', $values[5], $package); }
         elseif ($values[3] !== asset_url('package', $values[5])) { $db->exec("DELETE FROM assets WHERE kind='package'"); }
         $db->exec('COMMIT');
