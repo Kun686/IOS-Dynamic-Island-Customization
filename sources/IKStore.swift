@@ -1,4 +1,5 @@
 import SwiftUI
+import notify
 
 // MARK: - 发布服务
 
@@ -10,6 +11,7 @@ struct IKRelease: Codable, Equatable {
     let notes: String
 
     var label: String { "\(version)（\(build)）" }
+    func blocks(_ installed: Int) -> Bool { required && installed > 0 && build > installed }
     var valid: Bool {
         (1...2_147_483_647).contains(build) && notes.utf8.count <= 8000 &&
         version.range(of: #"^[0-9]{1,5}(\.[0-9]{1,5}){0,2}$"#, options: .regularExpression) != nil &&
@@ -40,6 +42,7 @@ enum IKUpdateFeed {
     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
     static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? ""
     static let file = URL(fileURLWithPath: "/var/mobile/Library/Preferences/com.islandkit.updates.plist")
+    static let changed = "com.islandkit.updates/verified"
 
     static func httpsURL(_ text: String) -> URL? {
         guard text.utf8.count <= 2048, !text.contains("\\"), text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
@@ -49,16 +52,70 @@ enum IKUpdateFeed {
         return c.url
     }
 
+    static func sitePage(_ address: String) -> URL? {
+        guard let url = httpsURL(address), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.query = nil
+        return parts.url?.deletingLastPathComponent().appendingPathComponent("", isDirectory: true)
+    }
+
+    static func downloadTarget(_ download: URL, address: String, extraHosts: [String]) -> URL? {
+        guard let page = sitePage(address), let url = httpsURL(download.absoluteString),
+              let host = url.host?.lowercased() else { return nil }
+        if host == page.host?.lowercased(), (url.port ?? 443) == (page.port ?? 443) { return url }
+        if (url.port ?? 443) == 443, extraHosts.contains(where: { $0.lowercased() == host }) { return url }
+        return page
+    }
+
     struct State: Codable {
         var endpoint: String
         var release: IKRelease?
         var skipped: Int?
+        var observedAt: Date? = nil
+    }
+
+    static func observation(after previous: Date?) -> Date {
+        // New requests may also arrive after the device clock has moved back.
+        max(Date(), previous?.addingTimeInterval(0.000001) ?? .distantPast)
     }
 
     static func saved(at file: URL) -> State? {
         guard let data = try? Data(contentsOf: file), let state = try? PropertyListDecoder().decode(State.self, from: data),
               state.release?.valid != false else { return nil }
         return state
+    }
+
+    static func policy(pinned: String, file: URL) -> State {
+        let settings = saved(at: file)
+        let endpoint = pinned.isEmpty ? settings?.endpoint ?? "" : pinned
+        var result = settings.flatMap { $0.endpoint == endpoint ? $0 : nil }
+            ?? State(endpoint: endpoint)
+        // The two processes own separate files. The HUD can publish a decision
+        // without replacing mobile's test address or per-build skip preference.
+        if !endpoint.isEmpty, let hud = saved(at: file.appendingPathExtension("hud")), hud.endpoint == endpoint,
+           let date = hud.observedAt, date > (result.observedAt ?? .distantPast) {
+            result.release = hud.release
+            result.observedAt = date
+        }
+        return result
+    }
+
+    static func signalChange() {
+        notify_post(changed)
+    }
+
+    static func saveHUDPolicy(_ state: State, file: URL) throws {
+        // The HUD may run as root. Publish a readable record by rename and set
+        // permissions on our exclusive descriptor, never on a mutable path.
+        let data = try PropertyListEncoder().encode(state)
+        let staging = file.deletingLastPathComponent().appendingPathComponent(".ik-update-" + UUID().uuidString)
+        let fd = open(staging.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw IKUpdateError.storage }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close(); unlink(staging.path) }
+        try handle.write(contentsOf: data)
+        guard fchmod(fd, 0o644) == 0, rename(staging.path, file.appendingPathExtension("hud").path) == 0 else {
+            throw IKUpdateError.storage
+        }
     }
 
     static func decode(_ data: Data) throws -> IKRelease? {
@@ -97,38 +154,62 @@ enum IKUpdateFeed {
     }
 }
 
-// The settings process is the sole writer. The HUD also checks the public feed
-// before starting independently via a shortcut, an intent or the launch daemon.
 @objc(IKUpdateAccess)
+@MainActor
 final class IKUpdateAccess: NSObject {
-    private static var hudCheckStarted = Date.distantFuture
-    @objc static func requiredSinceHUDCheck() -> Bool {
-        guard let date = try? IKUpdateFeed.file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-              date >= hudCheckStarted else { return false }
-        guard let state = IKUpdateFeed.saved(at: IKUpdateFeed.file),
-              IKUpdateFeed.bundledAddress.isEmpty || state.endpoint == IKUpdateFeed.bundledAddress,
-              let release = state.release else { return false }
-        return release.required && release.build > IKUpdateFeed.installed
+    @objc static let shared = IKUpdateAccess()
+    @objc static var changeNotification: String { IKUpdateFeed.changed }
+    private let pinned: String
+    private let file: URL
+    private let installed: Int
+    private var received: IKUpdateFeed.State?
+
+    init(pinned: String = IKUpdateFeed.bundledAddress, file: URL = IKUpdateFeed.file,
+         installed: Int = IKUpdateFeed.installed) {
+        self.pinned = pinned
+        self.file = file
+        self.installed = installed
     }
 
+    private var policy: IKUpdateFeed.State {
+        let disk = IKUpdateFeed.policy(pinned: pinned, file: file)
+        if let received, received.endpoint == disk.endpoint, let date = received.observedAt,
+           date > (disk.observedAt ?? .distantPast) { return received }
+        return disk
+    }
+
+    @objc var cachedRequirement: Bool { policy.release?.blocks(installed) == true }
+
     @available(iOS 15.0, *)
-    @objc static func checkHUDLaunch(_ reply: @escaping (Bool) -> Void) {
-        hudCheckStarted = Date()
-        let pinned = IKUpdateFeed.bundledAddress
-        let address = pinned.isEmpty ? IKUpdateFeed.saved(at: IKUpdateFeed.file)?.endpoint ?? "" : pinned
-        Task.detached {
-            reply(await permitsHUD(address: address, installed: IKUpdateFeed.installed, fetch: IKUpdateFeed.fetch))
+    func refreshHUD(fetch: (URL) async throws -> IKRelease?) async -> (allowed: Bool, verified: Bool) {
+        let cached = policy
+        guard let endpoint = IKUpdateFeed.httpsURL(cached.endpoint), installed > 0 else {
+            return (!cachedRequirement, false)
+        }
+        let started = IKUpdateFeed.observation(after: cached.observedAt)
+        do {
+            let release = try await fetch(endpoint)
+            let now = policy
+            if now.endpoint != cached.endpoint || (now.observedAt ?? .distantPast) > started {
+                return (now.release?.blocks(installed) != true, false)
+            }
+            let state = IKUpdateFeed.State(endpoint: cached.endpoint, release: release, observedAt: started)
+            received = state
+            if (try? IKUpdateFeed.saveHUDPolicy(state, file: file)) != nil, file == IKUpdateFeed.file {
+                IKUpdateFeed.signalChange()
+            }
+            return (release?.blocks(installed) != true, true)
+        } catch {
+            return (!cachedRequirement, false)
         }
     }
 
     @available(iOS 15.0, *)
-    static func permitsHUD(address: String, installed: Int, fetch: (URL) async throws -> IKRelease?) async -> Bool {
-        guard !address.isEmpty else { return true } // unbound deployment test build
-        guard let endpoint = IKUpdateFeed.httpsURL(address), installed > 0 else { return false }
-        do {
-            guard let release = try await fetch(endpoint) else { return true }
-            return !release.required || release.build <= installed
-        } catch { return false }
+    @objc func checkHUDLaunch(_ reply: @escaping (Bool, Bool) -> Void) {
+        Task {
+            let result = await refreshHUD(fetch: IKUpdateFeed.fetch)
+            reply(result.allowed, result.verified)
+        }
     }
 }
 
@@ -138,34 +219,70 @@ final class IKUpdateCenter: ObservableObject {
     @Published private(set) var address: String
     @Published private(set) var release: IKRelease?
     @Published private(set) var checking = false
-    @Published private(set) var admitted = false
     @Published private(set) var offer = false
     @Published private(set) var message: String?
     @Published private(set) var checkedAt: Date?
     private let installed: Int
+    private let pinned: String
     private let file: URL
     private let fetch: (URL) async throws -> IKRelease?
     private let stopHUD: () -> Void
     private var skipped: Int?
+    private var deferredBuild: Int?
     private var started = false
     private var manual = false
+    private var targetInFlight: String?
+    private var generation = 0
+    private var observedAt: Date?
+    private var changeToken: Int32?
 
     init(pinned: String = IKUpdateFeed.bundledAddress, build: Int = IKUpdateFeed.installed,
          file: URL = IKUpdateFeed.file, fetch: @escaping (URL) async throws -> IKRelease? = IKUpdateFeed.fetch,
          stopHUD: @escaping () -> Void) {
-        let state = IKUpdateFeed.saved(at: file)
-        let address = pinned.isEmpty ? state?.endpoint ?? "" : pinned
-        self.address = address
-        if let state, state.endpoint == address { release = state.release; skipped = state.skipped }
+        let state = IKUpdateFeed.policy(pinned: pinned, file: file)
+        address = state.endpoint
+        release = state.release
+        skipped = state.skipped
+        observedAt = state.observedAt
+        checkedAt = state.observedAt
+        self.pinned = pinned
         self.installed = build
         self.file = file
         self.fetch = fetch
         self.stopHUD = stopHUD
+        if file == IKUpdateFeed.file {
+            var token: Int32 = 0
+            if notify_register_dispatch(IKUpdateFeed.changed, &token, .main, { [weak self] _ in self?.reloadPolicy() }) == NOTIFY_STATUS_OK {
+                changeToken = token
+            }
+        }
+    }
+
+    deinit {
+        if let changeToken { notify_cancel(changeToken) }
+    }
+
+    func reloadPolicy() {
+        let latest = IKUpdateFeed.policy(pinned: pinned, file: file)
+        guard latest.endpoint == address, let date = latest.observedAt, date > (observedAt ?? .distantPast) else { return }
+        observedAt = date
+        checkedAt = date
+        release = latest.release
+        message = nil
+        if !shouldOffer { offer = false }
     }
 
     var newer: IKRelease? { release.flatMap { $0.build > installed ? $0 : nil } }
-    var required: Bool { newer?.required == true }
-    var blocked: Bool { !address.isEmpty && (!admitted || required) }
+    var required: Bool { release?.blocks(installed) == true }
+    var canChangeSite: Bool { pinned.isEmpty }
+    func downloadTarget(for release: IKRelease) -> URL? {
+        IKUpdateFeed.downloadTarget(release.downloadURL, address: address,
+            extraHosts: Bundle.main.object(forInfoDictionaryKey: "IKUpdateDownloadHosts") as? [String] ?? [])
+    }
+    private var shouldOffer: Bool {
+        guard let update = newer else { return false }
+        return !update.required && skipped != update.build && deferredBuild != update.build
+    }
     var statusText: String {
         if checking { return "正在检查…" }
         if let message { return message }
@@ -180,42 +297,58 @@ final class IKUpdateCenter: ObservableObject {
     func launch() async {
         guard !started else { return }
         started = true
-        if required { stopHUD() }
         if !address.isEmpty { await check() }
     }
 
     func check(manually: Bool = false, binding: String? = nil) async {
-        manual = manual || manually
-        guard !checking else { return }
-        let target = address.isEmpty ? (binding ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : address
+        let candidate = canChangeSite ? binding?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let target = candidate ?? address
+        if checking && target == targetInFlight { manual = manual || manually; return }
+        if checking && candidate == nil { return }
         guard let url = IKUpdateFeed.httpsURL(target) else {
             message = IKUpdateError.address.localizedDescription
-            manual = false
             return
         }
+        generation += 1
+        let request = generation
+        let began = IKUpdateFeed.observation(after: IKUpdateFeed.policy(pinned: pinned, file: file).observedAt)
+        targetInFlight = target
+        manual = manually
         checking = true
         message = nil
-        defer { checking = false; manual = false }
+        defer { if generation == request { checking = false; targetInFlight = nil; manual = false } }
         do {
             guard installed > 0 else { throw IKUpdateError.response }
             let result = try await fetch(url)
-            let state = IKUpdateFeed.State(endpoint: target, release: result, skipped: skipped)
+            guard generation == request else { return }
+            let changing = target != address
+            let latest = IKUpdateFeed.policy(pinned: pinned, file: file)
+            if !changing, latest.endpoint == target, (latest.observedAt ?? .distantPast) > began {
+                reloadPolicy()
+                offer = !manual && shouldOffer
+                return
+            }
+            let state = IKUpdateFeed.State(endpoint: target, release: result, skipped: changing ? nil : skipped, observedAt: began)
             do { try save(state) }
             catch {
                 // A test site must be durably bound once. At an already known
                 // site the verified response governs this run even on a full disk.
-                if address.isEmpty { throw error }
+                if changing { throw error }
                 message = "已检查，但本次结果未能保存。"
             }
             address = target
+            if changing { deferredBuild = nil }
+            skipped = state.skipped
             release = result
+            observedAt = began
             checkedAt = Date()
-            admitted = !required
-            offer = newer.map { !$0.required && (manual || skipped != $0.build) } ?? false
+            offer = !manual && shouldOffer
             if required { stopHUD() }
+            if file == IKUpdateFeed.file { IKUpdateFeed.signalChange() }
         } catch {
+            guard generation == request else { return }
+            reloadPolicy()
             message = (error as? IKUpdateError)?.localizedDescription ?? "无法取得版本信息，请检查网络后重试。"
-            if blocked { stopHUD() }
         }
     }
 
@@ -225,15 +358,19 @@ final class IKUpdateCenter: ObservableObject {
     }
 
     func skip() {
-        guard let update = newer, !update.required, admitted else { return }
+        guard let update = newer, !update.required else { return }
         do {
-            try save(.init(endpoint: address, release: update, skipped: update.build))
+            try save(.init(endpoint: address, release: update, skipped: update.build, observedAt: observedAt))
             skipped = update.build
             offer = false
         } catch {
-            offer = false // still allow skipping for this session
+            later()
             message = "本次已跳过，下次启动时可能再次提示。"
         }
+    }
+    func later() {
+        if offer { deferredBuild = newer?.build }
+        offer = false
     }
 }
 
@@ -266,17 +403,6 @@ final class HUDRunStatus: ObservableObject {
         let action = setEnabled
         await Task.detached(priority: .userInitiated) { action(on) }.value
         try? await Task.sleep(nanoseconds: 1_000_000_000)
-        // Network admission precedes the HUD's PID. Keep the switch pending
-        // while the independent launch can still complete.
-        if on {
-            let deadline = ProcessInfo.processInfo.systemUptime + 9
-            let readState = read
-            while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
-                let result = await Task.detached(priority: .userInitiated, operation: readState).value
-                if result != .stopped { break }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-            }
-        }
         switching = false
         await refresh()
     }

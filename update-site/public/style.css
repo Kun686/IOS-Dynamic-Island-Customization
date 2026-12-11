@@ -15,6 +15,7 @@ h2 { font-size: 1.2rem; }
 .action:hover { filter: brightness(.88); }
 section, form { margin-top: 2.4rem; padding-top: 1.35rem; border-top: 1px solid var(--line); }
 .notes { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.digest { overflow-wrap: anywhere; user-select: all; }
 form { display: grid; gap: 1.2rem; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 label, legend { font-weight: 600; }

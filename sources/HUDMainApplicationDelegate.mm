@@ -52,7 +52,7 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
 {
     log_debug(OS_LOG_DEFAULT, "- [HUDMainApplicationDelegate application:%{public}@ didFinishLaunchingWithOptions:%{public}@]", application, launchOptions);
     // Cover a mandatory response received by settings between HUD preflight and registration.
-    if ([IKUpdateAccess requiredSinceHUDCheck]) {
+    if (IKUpdateAccess.shared.cachedRequirement) {
         notify_post(NOTIFY_DISMISSAL_HUD);
         return YES;
     }

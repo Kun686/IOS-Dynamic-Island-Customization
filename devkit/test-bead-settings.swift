@@ -163,20 +163,27 @@ struct BeadSettingsCapture {
     }
 
     @MainActor static func checkUpdateNotice(file: URL) async throws {
-        for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: "https://updates.example.test/api.php", build: 101, file: file, fetch: { _ in
+        let address = "https://updates.example.test/api.php"
+        for (required, testSite) in [(false, false), (true, false), (true, true)] {
+            let policy = IKUpdateCenter(pinned: testSite ? "" : address, build: 101, file: file, fetch: { _ in
                 IKRelease(version: "0.7.80", build: 102, required: required,
-                          downloadURL: URL(string: "https://downloads.example.test/island.tipa")!, notes: "动效改进")
+                          downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: "动效改进")
             }, stopHUD: {})
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
             guard text.contains("下载更新"), text.contains("动效改进"), text.contains("跳过此版本") == !required,
+                  text.contains("以后再说") == !required, text.contains("更换站点") == testSite,
                   text.contains("需要更新才能继续") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
             }
+            if !required {
+                await policy.check(manually: true)
+                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.79 (101)") }.frame(width: 390))
+                precondition(!policy.offer && about.contains("检查更新") && about.contains("下载更新") && about.contains("动效改进"))
+            }
         }
-        print("Rendered update screens: download on both, skip only on optional, required explanation and retry passed")
+        print("Rendered update UI: later and skip, mandatory retry, test-only site recovery and inline About download passed")
     }
 
     @MainActor static func main() async throws {

@@ -77,11 +77,17 @@ struct IKSettingsLifecycle: ViewModifier {
 
     func body(content: Content) -> some View {
         Group {
-            if updates.blocked || updates.offer {
+            if updates.required {
                 ScrollView { IKUpdateNotice(updates: updates) }
                     .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             } else {
                 content
+                    .sheet(isPresented: Binding(get: { updates.offer && !updates.required }, set: {
+                        if !$0 { updates.later() }
+                    })) {
+                        ScrollView { IKUpdateNotice(updates: updates) }
+                            .presentationDragIndicator(.visible)
+                    }
             }
         }
             .environmentObject(updates)
@@ -111,7 +117,8 @@ struct IKSettingsLifecycle: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 navigation.recordLifecycle(.foreground)
-                if updates.blocked { Task { await updates.check() } }
+                updates.reloadPolicy()
+                if updates.required { Task { await updates.check() } }
             }
             .onChange(of: scenePhase) { phase in
                 // 在岛上切换过播放样式的话，回到设置时把“默认播放样式”读回来
@@ -1773,30 +1780,92 @@ struct AppearanceView: View {
 // MARK: - 关于
 
 @available(iOS 16.0, *)
-struct IKUpdateNotice: View {
+struct IKReleaseCard: View {
     @ObservedObject var updates: IKUpdateCenter
+    let release: IKRelease
     @Environment(\.openURL) private var openURL
     @State private var openFailed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if let release = updates.newer, updates.required || updates.offer {
-                Text(updates.required ? "需要更新才能继续" : "发现新版本").font(.title.bold())
-                Text("灵动岛美化 \(release.label)").font(.headline)
-                if !release.notes.isEmpty { Text(verbatim: release.notes).textSelection(.enabled) }
-                Button("下载更新") {
-                    openURL(release.downloadURL) { opened in openFailed = !opened }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("灵动岛美化 \(release.label)").font(.headline)
+            if !release.notes.isEmpty { Text(verbatim: release.notes).textSelection(.enabled) }
+            if let target = updates.downloadTarget(for: release) {
+                Button(target == release.downloadURL ? "下载更新" : "前往更新站下载") {
+                    openURL(target) { opened in openFailed = !opened }
                 }.buttonStyle(.borderedProminent).controlSize(.large)
-                if openFailed { Text("无法打开下载地址，请重新检查更新。").foregroundStyle(.secondary) }
-                if updates.offer && !updates.required {
-                    Button("跳过此版本") { updates.skip() }.buttonStyle(.bordered)
+                if let host = target.host { Text(verbatim: host).font(.footnote).foregroundStyle(.secondary) }
+            }
+            if openFailed { Text("无法打开下载地址，请重新检查更新。").foregroundStyle(.secondary) }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct IKUpdateSiteEditor: View {
+    @ObservedObject var updates: IKUpdateCenter
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var connecting = false
+
+    var body: some View {
+        if updates.canChangeSite {
+            VStack(alignment: .leading, spacing: 10) {
+                if !updates.address.isEmpty {
+                    HStack {
+                        Text(verbatim: URL(string: updates.address)?.host ?? updates.address)
+                            .font(.subheadline).lineLimit(2)
+                        Spacer()
+                        Button(editing ? "取消更换" : "更换站点") {
+                            draft = updates.address
+                            editing.toggle()
+                        }.disabled(connecting)
+                    }
                 }
-            } else {
-                Text(updates.message == nil ? "正在检查更新" : "暂时无法检查更新").font(.title.bold())
+                if editing || updates.address.isEmpty {
+                    TextField("更新接口的 HTTPS 地址", text: $draft)
+                        .textContentType(.URL).keyboardType(.URL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("更新接口地址")
+                    Button(connecting ? "正在连接…" : "连接并检查更新") {
+                        let candidate = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        connecting = true
+                        Task {
+                            await updates.check(manually: true, binding: candidate)
+                            if updates.address == candidate && updates.message == nil { editing = false }
+                            connecting = false
+                        }
+                    }.disabled(connecting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct IKUpdateNotice: View {
+    @ObservedObject var updates: IKUpdateCenter
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let release = updates.newer {
+                Text(updates.required ? "需要更新才能继续" : "发现新版本").font(.title.bold())
+                IKReleaseCard(updates: updates, release: release)
+                if updates.required {
+                    if updates.checking { ProgressView("正在检查…") }
+                    else { Button("重新检查") { Task { await updates.check(manually: true) } } }
+                    if updates.canChangeSite {
+                        Divider()
+                        Text("测试更新站").font(.headline)
+                        IKUpdateSiteEditor(updates: updates)
+                    }
+                } else {
+                    Button("以后再说") { updates.later() }.buttonStyle(.bordered)
+                    Button("跳过此版本") { updates.skip() }
+                }
             }
             if let message = updates.message { Text(message).foregroundStyle(.secondary) }
-            if updates.checking { ProgressView("正在检查…") }
-            else if updates.blocked { Button("重新检查") { Task { await updates.check(manually: true) } } }
         }
         .frame(maxWidth: 440, alignment: .leading)
         .padding(28).frame(maxWidth: .infinity)
@@ -1804,10 +1873,40 @@ struct IKUpdateNotice: View {
 }
 
 @available(iOS 16.0, *)
+struct IKAboutUpdateInfo: View {
+    @ObservedObject var updates: IKUpdateCenter
+    let version: String
+    var body: some View {
+        HStack(spacing: 12) {
+            Image("icon").resizable().frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 11)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("灵动岛美化").font(.headline)
+                Text(verbatim: version).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        if !updates.address.isEmpty {
+            Button {
+                Task { await updates.check(manually: true) }
+            } label: {
+                HStack {
+                    Text(updates.checking ? "正在检查…" : updates.message == nil ? "检查更新" : "重新检查")
+                    Spacer()
+                    if updates.checking { ProgressView() }
+                    else { Image(systemName: "arrow.clockwise").accessibilityHidden(true) }
+                }
+            }
+            .disabled(updates.checking)
+            .accessibilityValue(updates.statusText)
+        }
+        if let release = updates.newer { IKReleaseCard(updates: updates, release: release) }
+    }
+}
+
+@available(iOS 16.0, *)
 struct AboutView: View {
     @State private var copied = false
     @EnvironmentObject private var updates: IKUpdateCenter
-    @State private var endpoint = ""
     @State private var history = false
     private let wechat = "-6-6-6666"
     private var version: String {
@@ -1819,31 +1918,14 @@ struct AboutView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("灵动岛美化", value: version)
+                IKAboutUpdateInfo(updates: updates, version: version)
                     .background(SettingsScrollMarker(route: .about))
-                if updates.address.isEmpty {
-                    TextField("更新接口的 HTTPS 地址", text: $endpoint)
-                        .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
-                        .accessibilityLabel("更新接口地址")
-                }
-                Button {
-                    Task { await updates.check(manually: true, binding: endpoint) }
-                } label: {
-                    HStack {
-                        Text(updates.checking ? "检查中…" : updates.address.isEmpty ? "连接并检查更新" :
-                             updates.message == nil ? "检查更新" : "重新检查")
-                        Spacer()
-                        if updates.checking { ProgressView().accessibilityLabel("正在检查") }
-                        else { Image(systemName: "arrow.clockwise").accessibilityHidden(true) }
-                    }
-                }
-                .disabled(updates.checking || (updates.address.isEmpty && endpoint.isEmpty))
-                .accessibilityValue(updates.statusText)
+                if updates.canChangeSite { IKUpdateSiteEditor(updates: updates) }
             } footer: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(updates.statusText)
                     if let date = updates.checkedAt {
-                        Text("上次成功检查 \(date.formatted(date: .abbreviated, time: .shortened))")
+                        Text("上次成功检查 \(date.formatted(.relative(presentation: .named)))")
                     }
                 }
             }
@@ -1860,6 +1942,11 @@ struct AboutView: View {
                 }
             } header: {
                 Text("作者与微信")
+            }
+
+            Section {
+                if let page = IKUpdateFeed.sitePage(updates.address) { Link("版本下载页", destination: page) }
+                Link("致谢 · TrollSpeed（MIT 许可）", destination: URL(string: "https://github.com/Lessica/TrollSpeed")!)
             }
 
             Section {
@@ -1960,10 +2047,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "启动时自动检查版本，也可以在关于页手动检查。",
-        "可选更新支持跳过，必须更新时提供新版下载入口。",
+        "修复离线打开设置或启动悬浮窗时被更新检查拦住的问题。",
+        "可选更新可稍后提醒，关于页可以查看新版说明及下载入口。",
+        "部署测试包支持更换已经绑定的更新站。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.79", "启动和关于页支持检查更新，接入自建发布站"),
         ("0.7.78", "验证码改为点按收回，七款角色横穿灵动岛"),
         ("0.7.77", "设置主程序切出时释放文件锁，改善切回体验"),
         ("0.7.66", "放大胶囊时本句居中，QQ 音乐暂时停报时接续歌词进度"),
