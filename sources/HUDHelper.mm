@@ -68,10 +68,14 @@ BOOL IsHUDEnabled(void)
 
 #define LAUNCH_DAEMON_PATH JBROOT_PATH_CSTRING("/Library/LaunchDaemons/ch.xxtou.hudservices.plist")
 
-void SetHUDEnabled(BOOL isEnabled)
+void IKRequestHUDDismissal(void)
 {
     notify_post(NOTIFY_DISMISSAL_HUD);
+}
 
+void SetHUDEnabled(BOOL isEnabled)
+{
+    IKRequestHUDDismissal();
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
 

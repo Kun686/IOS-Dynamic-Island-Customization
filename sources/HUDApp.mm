@@ -13,6 +13,7 @@
 #import "IOKit+SPI.h"
 #import "HUDHelper.h"
 #import "IKHUDRunState.h"
+#import "TrollSpeed-Swift.h"
 #import "TSEventFetcher.h"
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"
@@ -126,6 +127,30 @@ int main(int argc, char *argv[])
 
         if (strcmp(argv[1], "-hud") == 0)
         {
+            // This helper has no UI yet. Check before publishing a running PID.
+            if (@available(iOS 15.0, *)) {
+                int stopToken = 0, superseded = 0;
+                BOOL observing = notify_register_check(NOTIFY_DISMISSAL_HUD, &stopToken) == NOTIFY_STATUS_OK;
+                if (observing) notify_check(stopToken, &superseded); // consume the initial generation
+                dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+                __block BOOL admitted = NO;
+                [IKUpdateAccess checkHUDLaunch:^(BOOL allowed) {
+                    admitted = allowed;
+                    dispatch_semaphore_signal(finished);
+                }];
+                BOOL timedOut = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0;
+                if (observing) {
+                    notify_check(stopToken, &superseded);
+                    notify_cancel(stopToken);
+                    if (superseded) return EXIT_SUCCESS;
+                }
+                if (timedOut || !admitted) {
+                    // A KeepAlive launch daemon would otherwise relaunch this refused job.
+                    if (access(JBROOT_PATH_CSTRING("/Library/LaunchDaemons/ch.xxtou.hudservices.plist"), F_OK) == 0)
+                        SetHUDEnabled(NO);
+                    return EXIT_SUCCESS;
+                }
+            }
             pid_t pid = getpid();
             pid_t pgid = getgid();
             (void)pgid;

@@ -121,9 +121,9 @@ struct BeadSettingsCapture {
     }
 
     // Inspect the actual SwiftUI labels, including rows conditional on HUD state.
-    @MainActor static func pageText(store: Store, hud: HUDRunStatus) throws -> String {
+    @MainActor static func renderedText(_ view: some View) throws -> String {
         let data = NSMutableData()
-        let renderer = ImageRenderer(content: page(store: store, hud: hud))
+        let renderer = ImageRenderer(content: view)
         renderer.render { size, draw in
             var box = CGRect(origin: .zero, size: size)
             guard let consumer = CGDataConsumer(data: data),
@@ -151,7 +151,7 @@ struct BeadSettingsCapture {
             precondition((raw as NSDictionary).write(to: fixture, atomically: true))
             let reopened = Store(preferencesPath: fixture.path)
             for status in [running, stopped] {
-                let text = try pageText(store: reopened, hud: status)
+                let text = try renderedText(page(store: reopened, hud: status))
                 precondition(text.contains("预览一次") && text.contains("提前收回") && text.contains("触感反馈"))
                 precondition(!text.contains("复制") && !text.contains("粘贴") && !text.contains("剪贴板"))
             }
@@ -162,11 +162,31 @@ struct BeadSettingsCapture {
         print("Display-only settings: no copy or paste controls on fresh/upgrade with HUD on/off; legacy keys retired on save")
     }
 
+    @MainActor static func checkUpdateNotice(file: URL) async throws {
+        for required in [false, true] {
+            let policy = IKUpdateCenter(pinned: "https://updates.example.test/api.php", build: 101, file: file, fetch: { _ in
+                IKRelease(version: "0.7.80", build: 102, required: required,
+                          downloadURL: URL(string: "https://downloads.example.test/island.tipa")!, notes: "动效改进")
+            }, stopHUD: {})
+            await policy.launch()
+            let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
+            let text = try renderedText(view)
+            guard text.contains("下载更新"), text.contains("动效改进"), text.contains("跳过此版本") == !required,
+                  text.contains("需要更新才能继续") == required, text.contains("重新检查") == required else {
+                throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
+            }
+        }
+        print("Rendered update screens: download on both, skip only on optional, required explanation and retry passed")
+    }
+
     @MainActor static func main() async throws {
         await checkNavigation()
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
+        let policyFile = fixture.appendingPathExtension("updates")
+        defer { try? FileManager.default.removeItem(at: policyFile) }
+        try await checkUpdateNotice(file: policyFile)
         let store = Store(preferencesPath: fixture.path)
         store.s.beadsEnabled = true
         let hud = HUDRunStatus(read: { .running }, setEnabled: { _ in })

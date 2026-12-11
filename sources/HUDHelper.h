@@ -17,6 +17,7 @@ typedef NS_ENUM(NSInteger, IKHUDRunState) {
 };
 OBJC_EXTERN IKHUDRunState IKReadHUDRunState(void);
 OBJC_EXTERN void SetHUDEnabled(BOOL isEnabled);
+OBJC_EXTERN void IKRequestHUDDismissal(void);
 
 #if DEBUG
 OBJC_EXTERN void SimulateMemoryPressure(void);

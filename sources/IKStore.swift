@@ -1,5 +1,242 @@
 import SwiftUI
 
+// MARK: - 发布服务
+
+struct IKRelease: Codable, Equatable {
+    let version: String
+    let build: Int
+    let required: Bool
+    let downloadURL: URL
+    let notes: String
+
+    var label: String { "\(version)（\(build)）" }
+    var valid: Bool {
+        (1...2_147_483_647).contains(build) && notes.utf8.count <= 8000 &&
+        version.range(of: #"^[0-9]{1,5}(\.[0-9]{1,5}){0,2}$"#, options: .regularExpression) != nil &&
+        IKUpdateFeed.httpsURL(downloadURL.absoluteString) != nil
+    }
+}
+
+enum IKUpdateError: LocalizedError {
+    case address, response, storage
+    var errorDescription: String? {
+        switch self {
+        case .address: return "请输入更新站提供的 HTTPS 接口地址。"
+        case .response: return "更新站返回的版本信息无效。请稍后重试。"
+        case .storage: return "更新设置未能保存。请重试。"
+        }
+    }
+}
+
+private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum IKUpdateFeed {
+    static let appID = "com.YiChen.LDDMH"
+    static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+    static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? ""
+    static let file = URL(fileURLWithPath: "/var/mobile/Library/Preferences/com.islandkit.updates.plist")
+
+    static func httpsURL(_ text: String) -> URL? {
+        guard text.utf8.count <= 2048, !text.contains("\\"), text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              text.rangeOfCharacter(from: .controlCharacters) == nil,
+              let c = URLComponents(string: text), c.scheme?.lowercased() == "https", c.host?.isEmpty == false,
+              c.user == nil, c.password == nil, c.fragment == nil else { return nil }
+        return c.url
+    }
+
+    struct State: Codable {
+        var endpoint: String
+        var release: IKRelease?
+        var skipped: Int?
+    }
+
+    static func saved(at file: URL) -> State? {
+        guard let data = try? Data(contentsOf: file), let state = try? PropertyListDecoder().decode(State.self, from: data),
+              state.release?.valid != false else { return nil }
+        return state
+    }
+
+    static func decode(_ data: Data) throws -> IKRelease? {
+        struct Feed: Decodable {
+            let schema: Int
+            let appId: String
+            let release: IKRelease?
+        }
+        guard data.count <= 32_768, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              fields["release"] != nil, let feed = try? JSONDecoder().decode(Feed.self, from: data),
+              feed.schema == 1, feed.appId == appID, feed.release?.valid != false else { throw IKUpdateError.response }
+        return feed.release
+    }
+
+    @available(iOS 15.0, *)
+    static func fetch(_ endpoint: URL) async throws -> IKRelease? {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 8
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        var request = URLRequest(url: endpoint)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              response.expectedContentLength <= 32_768 else { throw IKUpdateError.response }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 32_768 else { throw IKUpdateError.response }
+            data.append(byte)
+        }
+        return try decode(data)
+    }
+}
+
+// The settings process is the sole writer. The HUD also checks the public feed
+// before starting independently via a shortcut, an intent or the launch daemon.
+@objc(IKUpdateAccess)
+final class IKUpdateAccess: NSObject {
+    private static var hudCheckStarted = Date.distantFuture
+    @objc static func requiredSinceHUDCheck() -> Bool {
+        guard let date = try? IKUpdateFeed.file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              date >= hudCheckStarted else { return false }
+        guard let state = IKUpdateFeed.saved(at: IKUpdateFeed.file),
+              IKUpdateFeed.bundledAddress.isEmpty || state.endpoint == IKUpdateFeed.bundledAddress,
+              let release = state.release else { return false }
+        return release.required && release.build > IKUpdateFeed.installed
+    }
+
+    @available(iOS 15.0, *)
+    @objc static func checkHUDLaunch(_ reply: @escaping (Bool) -> Void) {
+        hudCheckStarted = Date()
+        let pinned = IKUpdateFeed.bundledAddress
+        let address = pinned.isEmpty ? IKUpdateFeed.saved(at: IKUpdateFeed.file)?.endpoint ?? "" : pinned
+        Task.detached {
+            reply(await permitsHUD(address: address, installed: IKUpdateFeed.installed, fetch: IKUpdateFeed.fetch))
+        }
+    }
+
+    @available(iOS 15.0, *)
+    static func permitsHUD(address: String, installed: Int, fetch: (URL) async throws -> IKRelease?) async -> Bool {
+        guard !address.isEmpty else { return true } // unbound deployment test build
+        guard let endpoint = IKUpdateFeed.httpsURL(address), installed > 0 else { return false }
+        do {
+            guard let release = try await fetch(endpoint) else { return true }
+            return !release.required || release.build <= installed
+        } catch { return false }
+    }
+}
+
+@available(iOS 15.0, *)
+@MainActor
+final class IKUpdateCenter: ObservableObject {
+    @Published private(set) var address: String
+    @Published private(set) var release: IKRelease?
+    @Published private(set) var checking = false
+    @Published private(set) var admitted = false
+    @Published private(set) var offer = false
+    @Published private(set) var message: String?
+    @Published private(set) var checkedAt: Date?
+    private let installed: Int
+    private let file: URL
+    private let fetch: (URL) async throws -> IKRelease?
+    private let stopHUD: () -> Void
+    private var skipped: Int?
+    private var started = false
+    private var manual = false
+
+    init(pinned: String = IKUpdateFeed.bundledAddress, build: Int = IKUpdateFeed.installed,
+         file: URL = IKUpdateFeed.file, fetch: @escaping (URL) async throws -> IKRelease? = IKUpdateFeed.fetch,
+         stopHUD: @escaping () -> Void) {
+        let state = IKUpdateFeed.saved(at: file)
+        let address = pinned.isEmpty ? state?.endpoint ?? "" : pinned
+        self.address = address
+        if let state, state.endpoint == address { release = state.release; skipped = state.skipped }
+        self.installed = build
+        self.file = file
+        self.fetch = fetch
+        self.stopHUD = stopHUD
+    }
+
+    var newer: IKRelease? { release.flatMap { $0.build > installed ? $0 : nil } }
+    var required: Bool { newer?.required == true }
+    var blocked: Bool { !address.isEmpty && (!admitted || required) }
+    var statusText: String {
+        if checking { return "正在检查…" }
+        if let message { return message }
+        if let newer { return "可更新至 \(newer.label)" }
+        if checkedAt != nil {
+            guard let release else { return "更新站尚未发布版本" }
+            return release.build == installed ? "已是最新版本" : "当前构建高于站点版本"
+        }
+        return address.isEmpty ? "部署测试包首次连接成功后会记住此站点。" : "尚未检查"
+    }
+
+    func launch() async {
+        guard !started else { return }
+        started = true
+        if required { stopHUD() }
+        if !address.isEmpty { await check() }
+    }
+
+    func check(manually: Bool = false, binding: String? = nil) async {
+        manual = manual || manually
+        guard !checking else { return }
+        let target = address.isEmpty ? (binding ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : address
+        guard let url = IKUpdateFeed.httpsURL(target) else {
+            message = IKUpdateError.address.localizedDescription
+            manual = false
+            return
+        }
+        checking = true
+        message = nil
+        defer { checking = false; manual = false }
+        do {
+            guard installed > 0 else { throw IKUpdateError.response }
+            let result = try await fetch(url)
+            let state = IKUpdateFeed.State(endpoint: target, release: result, skipped: skipped)
+            do { try save(state) }
+            catch {
+                // A test site must be durably bound once. At an already known
+                // site the verified response governs this run even on a full disk.
+                if address.isEmpty { throw error }
+                message = "已检查，但本次结果未能保存。"
+            }
+            address = target
+            release = result
+            checkedAt = Date()
+            admitted = !required
+            offer = newer.map { !$0.required && (manual || skipped != $0.build) } ?? false
+            if required { stopHUD() }
+        } catch {
+            message = (error as? IKUpdateError)?.localizedDescription ?? "无法取得版本信息，请检查网络后重试。"
+            if blocked { stopHUD() }
+        }
+    }
+
+    private func save(_ state: IKUpdateFeed.State) throws {
+        do { try PropertyListEncoder().encode(state).write(to: file, options: .atomic) }
+        catch { throw IKUpdateError.storage }
+    }
+
+    func skip() {
+        guard let update = newer, !update.required, admitted else { return }
+        do {
+            try save(.init(endpoint: address, release: update, skipped: update.build))
+            skipped = update.build
+            offer = false
+        } catch {
+            offer = false // still allow skipping for this session
+            message = "本次已跳过，下次启动时可能再次提示。"
+        }
+    }
+}
+
 @MainActor
 final class HUDRunStatus: ObservableObject {
     @Published private(set) var state: IKHUDRunState?
@@ -29,6 +266,17 @@ final class HUDRunStatus: ObservableObject {
         let action = setEnabled
         await Task.detached(priority: .userInitiated) { action(on) }.value
         try? await Task.sleep(nanoseconds: 1_000_000_000)
+        // Network admission precedes the HUD's PID. Keep the switch pending
+        // while the independent launch can still complete.
+        if on {
+            let deadline = ProcessInfo.processInfo.systemUptime + 9
+            let readState = read
+            while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
+                let result = await Task.detached(priority: .userInitiated, operation: readState).value
+                if result != .stopped { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
         switching = false
         await refresh()
     }

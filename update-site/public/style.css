@@ -1,0 +1,29 @@
+:root { color-scheme: light dark; font-family: Inter, -apple-system, "PingFang SC", sans-serif; color: #252c2c; background: #f6f7f3; --line: #cbd1c8; --accent: #196447; --paper: #fff; --muted: #52635b; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header, main { width: min(100% - 2.5rem, 44rem); margin: auto; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 1.5rem 0; border-bottom: 1px solid var(--line); }
+a { color: var(--accent); text-underline-offset: .18em; }
+.brand { display: inline-flex; align-items: center; gap: .65rem; color: inherit; font-weight: 700; text-decoration: none; }
+.brand i { display: inline-block; width: 1.9rem; height: .85rem; border-radius: 1rem; background: currentColor; }
+main { padding: clamp(2rem, 6vw, 4.5rem) 0 4rem; }
+h1 { font-size: clamp(2.3rem, 7vw, 4rem); line-height: 1.1; margin: .35rem 0 1rem; letter-spacing: -.045em; overflow-wrap: anywhere; }
+h2 { font-size: 1.2rem; }
+.eyebrow, .meta { color: var(--muted); }
+.meta span { margin: 0 .25rem; }
+.action { display: inline-flex; align-items: center; gap: 1rem; background: var(--accent); color: var(--paper); border: 0; border-radius: .7rem; padding: .8rem 1.15rem; font: inherit; font-weight: 650; text-decoration: none; cursor: pointer; }
+.action:hover { filter: brightness(.88); }
+section, form { margin-top: 2.4rem; padding-top: 1.35rem; border-top: 1px solid var(--line); }
+.notes { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+form { display: grid; gap: 1.2rem; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+label, legend { font-weight: 600; }
+input:not([type=radio]), textarea { width: 100%; margin-top: .4rem; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); color: inherit; font: inherit; }
+fieldset { border: 0; padding: 0; margin: 0; }
+fieldset label { display: block; margin-top: .55rem; font-weight: 400; }
+input[type=radio] { accent-color: var(--accent); }
+form .action { justify-self: start; }
+[role=alert] { color: #a33c29; }
+[role=status] { color: var(--accent); }
+@media (prefers-color-scheme: dark) { :root { background: #17211c; color: #e7ece5; --paper: #202d25; --line: #536158; --accent: #99dfb6; --muted: #bbc8bc; } [role=alert] { color: #ffb39c; } }
+@media (max-width: 26rem) { .pair { grid-template-columns: 1fr; } }

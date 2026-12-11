@@ -82,6 +82,7 @@ BOOL IsHUDEnabled(void) {
 }
 #ifndef IK_OLD
 IKHUDRunState IKReadHUDRunState(void) { return IsHUDEnabled() ? IKHUDRunStateRunning : IKHUDRunStateStopped; }
+void IKRequestHUDDismissal(void) { SetHUDEnabled(NO); }
 #endif
 void SetHUDEnabled(BOOL isEnabled) {
     prepareHUDState();

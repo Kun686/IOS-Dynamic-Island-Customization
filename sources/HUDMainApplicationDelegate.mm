@@ -6,12 +6,14 @@
 //
 
 #import <objc/runtime.h>
+#import <notify.h>
 
 #import "HUDMainApplicationDelegate.h"
 #import "HUDHelper.h"
 #import "HUDMainWindow.h"
 #import "HUDRootViewController.h"
 #import "IKPrefs.h"
+#import "TrollSpeed-Swift.h"
 
 #import "SBSAccessibilityWindowHostingController.h"
 #import "UIWindow+Private.h"
@@ -49,6 +51,11 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary <UIApplicationLaunchOptionsKey, id> *)launchOptions
 {
     log_debug(OS_LOG_DEFAULT, "- [HUDMainApplicationDelegate application:%{public}@ didFinishLaunchingWithOptions:%{public}@]", application, launchOptions);
+    // Cover a mandatory response received by settings between HUD preflight and registration.
+    if ([IKUpdateAccess requiredSinceHUDCheck]) {
+        notify_post(NOTIFY_DISMISSAL_HUD);
+        return YES;
+    }
 
     // 悬浮进程是 root，之前建的数据目录归 root，设置 App 写不进去。启动时改回 mobile，
     // 这样设置 App 保存备用头像、歌词时间轴和诊断报告时不必再提权
