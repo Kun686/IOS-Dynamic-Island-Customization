@@ -14,6 +14,7 @@
 #import <mach-o/dyld.h>
 
 #import "HUDHelper.h"
+#import "TrollSpeed-Swift.h"
 #import "IKPrefs.h"
 #import "NSUserDefaults+Private.h"
 
@@ -75,6 +76,7 @@ void IKRequestHUDDismissal(void)
 
 void SetHUDEnabled(BOOL isEnabled)
 {
+    if (isEnabled && IKUpdateAccess.cachedRequirement) return;
     IKRequestHUDDismissal();
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);

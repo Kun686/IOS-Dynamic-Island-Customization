@@ -2,18 +2,11 @@
 #import <Foundation/Foundation.h>
 #import <notify.h>
 
-typedef void (^IKHUDUpdateReply)(BOOL allowed, BOOL verified);
-
-// Called on the main thread before creating the PID marker or the HUD window.
-// The refresh completes on the same thread. Only a known mandate needs a wait.
-static inline BOOL IKMayStartHUD(BOOL supervised, const char *changed, const char *dismiss,
-                                 BOOL (^required)(void), void (^refresh)(IKHUDUpdateReply)) {
-    if (!required()) {
-        refresh(^(BOOL allowed, BOOL verified) {
-            if (verified && !allowed) notify_post(dismiss);
-        });
-        return YES;
-    }
+// Consult the last settings check only when starting a new HUD. A running HUD
+// never observes update notifications or contacts the release site.
+static inline BOOL IKMayStartHUD(BOOL supervised, const char *changed, const char *dismiss, BOOL (^required)(void)) {
+    if (!required()) return YES;
+    if (!supervised) return NO;
 
     __block BOOL decided = NO, permitted = NO;
     CFRunLoopRef loop = CFRunLoopGetCurrent();
@@ -30,10 +23,11 @@ static inline BOOL IKMayStartHUD(BOOL supervised, const char *changed, const cha
     BOOL cancellable = notify_register_dispatch(dismiss, &stopToken, dispatch_get_main_queue(), ^(int token) {
         finish(NO);
     }) == NOTIFY_STATUS_OK;
-    BOOL waitForPolicy = supervised && listening && cancellable;
-    refresh(^(BOOL allowed, BOOL verified) {
-        if (allowed || !waitForPolicy) finish(allowed);
-    });
+    if (!listening || !cancellable) {
+        if (listening) notify_cancel(changedToken);
+        if (cancellable) notify_cancel(stopToken);
+        return !required();
+    }
     // A launchd KeepAlive job stays idle while blocked. Its policy and dismissal
     // notifications can wake this run loop without repeatedly relaunching the job.
     NSPort *port = [NSPort port];
@@ -41,7 +35,7 @@ static inline BOOL IKMayStartHUD(BOOL supervised, const char *changed, const cha
     if (!required() && !decided) { decided = YES; permitted = YES; }
     while (!decided) CFRunLoopRun();
     [port invalidate];
-    if (listening) notify_cancel(changedToken);
-    if (cancellable) notify_cancel(stopToken);
+    notify_cancel(changedToken);
+    notify_cancel(stopToken);
     return permitted;
 }

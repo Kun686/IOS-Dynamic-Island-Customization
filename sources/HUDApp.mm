@@ -129,12 +129,10 @@ int main(int argc, char *argv[])
         if (strcmp(argv[1], "-hud") == 0)
         {
             if (@available(iOS 15.0, *)) {
-                IKUpdateAccess *updates = IKUpdateAccess.shared;
                 BOOL supervised = getppid() == 1 &&
                     access(JBROOT_PATH_CSTRING("/Library/LaunchDaemons/ch.xxtou.hudservices.plist"), F_OK) == 0;
                 if (!IKMayStartHUD(supervised, IKUpdateAccess.changeNotification.UTF8String, NOTIFY_DISMISSAL_HUD,
-                                   ^BOOL { return updates.cachedRequirement; },
-                                   ^(IKHUDUpdateReply reply) { [updates checkHUDLaunch:reply]; })) return EXIT_SUCCESS;
+                                   ^BOOL { return IKUpdateAccess.cachedRequirement; })) return EXIT_SUCCESS;
             }
             pid_t pid = getpid();
             pid_t pgid = getgid();

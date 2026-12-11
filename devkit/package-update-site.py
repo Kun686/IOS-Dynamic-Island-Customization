@@ -1,0 +1,65 @@
+"""Build a ready-to-upload site and a separate owner-only login file."""
+import argparse
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import secrets
+import subprocess
+import tempfile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+
+def package(app, output):
+    payload = app.read_bytes()
+    with ZipFile(BytesIO(payload)) as archive:
+        info = plistlib.loads(archive.read("Payload/TrollSpeed.app/Info.plist"))
+    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    if (info["CFBundleIdentifier"] != "com.YiChen.LDDMH" or info["IKUpdateManifestURL"] != "https://sq.momowa.cn/api.php"
+            or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,2}", version)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", build) or int(build) > 2147483647):
+        raise ValueError("安装包的应用标识、官方接口或版本无效")
+    filename = f"islandkit-{version}-{build}.tipa"
+    secret = secrets.token_urlsafe(30)
+    release = {"version": version, "build": build, "mode": "optional",
+               "downloadURL": "https://sq.momowa.cn/downloads/" + filename,
+               "notes": "官方安装包", "sha256": hashlib.sha256(payload).hexdigest()}
+    php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
+             $hash=password_hash($data['password'], PASSWORD_DEFAULT);
+             echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release']], true),";\\n";"""
+    config = subprocess.run(["php", "-r", php], input=json.dumps({"password": secret, "release": release}),
+                            text=True, capture_output=True, check=True, timeout=10).stdout
+    output.mkdir(parents=True, exist_ok=True)
+    site = Path(__file__).resolve().parents[1] / "update-site"
+    files = ["README.md", "releases.php", "admin-auth.php", "public/admin.php", "public/api.php",
+             "public/index.php", "public/style.css"]
+    with tempfile.TemporaryDirectory(dir=output) as work:
+        login = Path(work) / f"更新站管理员_{version}.txt"
+        zipped = Path(work) / f"更新站部署包_{version}.zip"
+        login.write_text(f"管理页 https://sq.momowa.cn/admin.php\n账号 admin\n密码 {secret}\n"
+                         "首次部署使用。仅站主留存此文件，上传网站时只上传 ZIP。\n", encoding="utf-8")
+        login.chmod(0o600)
+        with ZipFile(zipped, "x", compression=ZIP_DEFLATED) as archive:
+            for name in files:
+                archive.write(site / name, "update-site/" + name)
+            archive.writestr("update-site/deployment.php", config)
+            archive.writestr("update-site/public/downloads/" + filename, payload, compress_type=ZIP_STORED)
+        # Publish the matching pair without replacing a previous owner's password.
+        os.link(login, output / login.name)
+        try:
+            os.link(zipped, output / zipped.name)
+        except OSError:
+            (output / login.name).unlink()
+            raise
+        print(f"已生成 {zipped.name} 和 {login.name}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    package(args.app, args.output)

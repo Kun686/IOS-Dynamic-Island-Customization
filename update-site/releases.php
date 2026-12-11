@@ -2,10 +2,22 @@
 declare(strict_types=1);
 
 const APP_ID = 'com.YiChen.LDDMH';
+const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
+
+function database_path(): string
+{
+    return getenv('IK_UPDATE_DB') ?: __DIR__ . '/data/releases.sqlite3';
+}
+
+function deployment_defaults(): array
+{
+    $file = __DIR__ . '/deployment.php';
+    return is_file($file) ? require $file : [];
+}
 
 function release_db(): PDO
 {
-    $path = getenv('IK_UPDATE_DB') ?: __DIR__ . '/data/releases.sqlite3';
+    $path = database_path();
     $dir = dirname($path);
     if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
         throw new RuntimeException('无法建立数据目录');
@@ -16,14 +28,26 @@ function release_db(): PDO
         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
     )');
-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() === 0) {
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 2) {
         $db->exec('BEGIN IMMEDIATE');
         try {
             // Two first requests can reach the version check before either acquires the lock.
-            if ((int)$db->query('PRAGMA user_version')->fetchColumn() === 0) {
+            $version = (int)$db->query('PRAGMA user_version')->fetchColumn();
+            if ($version === 0) {
                 $db->exec("ALTER TABLE release ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''");
                 $db->exec('CREATE TABLE admin_failures (address TEXT PRIMARY KEY, failures INTEGER NOT NULL, expires INTEGER NOT NULL)');
-                $db->exec('PRAGMA user_version = 1');
+            }
+            if ($version < 2) {
+                $db->exec("CREATE TABLE site (id INTEGER PRIMARY KEY CHECK (id = 1), admin_hash TEXT,
+                           avatar_url TEXT NOT NULL DEFAULT '', avatar_revision INTEGER NOT NULL DEFAULT 0)");
+                $db->exec('INSERT INTO site (id) VALUES (1)');
+                $initial = deployment_defaults();
+                if (isset($initial['release']) && current_release($db) === null) {
+                    $stmt = $db->prepare('INSERT INTO release (id,version,build,required,downloadURL,notes,sha256,revision)
+                                          VALUES (1,?,?,?,?,?,?,1)');
+                    $stmt->execute(published_values($initial['release']));
+                }
+                $db->exec('PRAGMA user_version = 2');
             }
             $db->exec('COMMIT');
         } catch (Throwable $e) {
@@ -32,6 +56,35 @@ function release_db(): PDO
         }
     }
     return $db;
+}
+
+function valid_https_url(string $url): bool
+{
+    if (strlen($url) > 2048 || !filter_var($url, FILTER_VALIDATE_URL) || preg_match('/[\x00-\x20\x7f\\\\]/', $url)) {
+        return false;
+    }
+    $parts = parse_url($url);
+    return strtolower($parts['scheme'] ?? '') === 'https' && !empty($parts['host'])
+        && !isset($parts['user']) && !isset($parts['pass']) && !isset($parts['fragment']);
+}
+
+function about_profile(PDO $db): array
+{
+    return $db->query('SELECT avatar_url, avatar_revision FROM site WHERE id=1')->fetch(PDO::FETCH_ASSOC);
+}
+
+function save_avatar(PDO $db, array $input): void
+{
+    $url = is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null;
+    if ($url === null || ($url !== '' && !valid_https_url($url))) {
+        throw new InvalidArgumentException('请填写 HTTPS 图片链接，或留空恢复默认头像。');
+    }
+    $revision = filter_var($input['avatar_revision'] ?? null, FILTER_VALIDATE_INT);
+    $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
+    $stmt->execute([$url, $revision === false ? -1 : $revision]);
+    if ($stmt->rowCount() !== 1) {
+        throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
+    }
 }
 
 function current_release(PDO $db): ?array
@@ -53,15 +106,12 @@ function published_values(array $input): array
     $version = $text('version');
     $build = filter_var($text('build'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
     $url = $text('downloadURL');
-    $parts = parse_url($url);
     $notes = $text('notes');
     $mode = $text('mode');
     if (!preg_match('/^\d{1,5}(?:\.\d{1,5}){0,2}$/D', $version) || $build === false) {
         throw new InvalidArgumentException('请填写数字版本号和正整数构建号。');
     }
-    if (strlen($url) > 2048 || !filter_var($url, FILTER_VALIDATE_URL) || strtolower($parts['scheme'] ?? '') !== 'https'
-        || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])
-        || preg_match('/[\x00-\x20\x7f\\\\]/', $url)) {
+    if (!valid_https_url($url)) {
         throw new InvalidArgumentException('请填写可公开下载的 HTTPS 地址。');
     }
     if (strlen($notes) > 8000 || !preg_match('//u', $notes) || !in_array($mode, ['optional', 'required'], true)) {

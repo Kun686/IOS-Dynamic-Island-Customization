@@ -37,43 +37,29 @@ int main(void) {
         alarm(8);
         __block BOOL blocked = NO;
         BOOL (^required)(void) = ^{ return blocked; };
-        __block IKHUDUpdateReply pending;
-        assert(IKMayStartHUD(NO, changed, dismiss, required, ^(IKHUDUpdateReply reply) { pending = reply; }));
-        assert(pending);
-        pending(YES, NO);
-        assert(dismissals == 0);
-        assert(IKMayStartHUD(NO, changed, dismiss, required, ^(IKHUDUpdateReply reply) { pending = reply; }));
-        pending(NO, YES);
-        assert(dismissals == 1);
-
+        assert(IKMayStartHUD(NO, changed, dismiss, required));
+        assert(IKMayStartHUD(YES, changed, dismiss, required));
+        assert(!subscriptions[0] && !subscriptions[1] && dismissals == 0);
         blocked = YES;
-        assert(!IKMayStartHUD(NO, changed, dismiss, required, ^(IKHUDUpdateReply reply) {
-            dispatch_async(dispatch_get_main_queue(), ^{ reply(NO, NO); });
-        }));
-        assert(IKMayStartHUD(NO, changed, dismiss, required, ^(IKHUDUpdateReply reply) {
-            dispatch_async(dispatch_get_main_queue(), ^{ blocked = NO; reply(YES, YES); });
-        }));
+        assert(!IKMayStartHUD(NO, changed, dismiss, required));
+        assert(!subscriptions[0] && !subscriptions[1] && dismissals == 0);
 
-        // After the offline refresh a supervised job must stay asleep until an actual notification.
+        // A blocked supervised job waits for a local policy change or user cancellation.
         for (NSNumber *action in @[@NO, @YES]) {
             BOOL withdraw = action.boolValue;
             blocked = YES;
             __block BOOL delivered = NO;
-            BOOL allowed = IKMayStartHUD(YES, changed, dismiss, required, ^(IKHUDUpdateReply reply) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    reply(NO, NO);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                        delivered = YES;
-                        if (withdraw) blocked = NO;
-                        notify_post(withdraw ? changed : dismiss);
-                    });
-                });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                delivered = YES;
+                if (withdraw) blocked = NO;
+                notify_post(withdraw ? changed : dismiss);
             });
+            BOOL allowed = IKMayStartHUD(YES, changed, dismiss, required);
             assert(delivered && allowed == withdraw);
             assert(!subscriptions[0] && !subscriptions[1]);
         }
         alarm(0);
-        puts("Native HUD gate: immediate startup, verified dismissal, cached mandate, supervised cancellation and wake passed");
+        puts("Native HUD gate: cache-only startup, zero active subscriptions or dismissals, supervised cancellation and wake passed");
     }
     return 0;
 }

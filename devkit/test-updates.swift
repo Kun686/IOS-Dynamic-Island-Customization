@@ -10,7 +10,7 @@ struct UpdateTests {
     }
 
     @MainActor static func main() async throws {
-        if CommandLine.arguments.count == 4 {
+        if CommandLine.arguments.count >= 4 {
             // The real URLSession transport talks to the ephemeral PHP test server.
             if CommandLine.arguments[2] == "error" {
                 do {
@@ -21,7 +21,11 @@ struct UpdateTests {
                 }
                 return
             }
-            let item = try await IKUpdateFeed.fetch(URL(string: CommandLine.arguments[1])!)
+            let manifest = try await IKUpdateFeed.fetch(URL(string: CommandLine.arguments[1])!)
+            let item = manifest.release
+            if CommandLine.arguments.count == 5 {
+                precondition(manifest.avatarURL?.absoluteString == CommandLine.arguments[4])
+            }
             precondition((item?.build ?? 0) == Int(CommandLine.arguments[2]))
             precondition((item?.required ?? false) == (CommandLine.arguments[3] == "required"))
             print("Swift client decoded live website response: build=\(item?.build ?? 0) required=\(item?.required ?? false)")
@@ -32,140 +36,108 @@ struct UpdateTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("policy.plist")
         var result: IKRelease? = release(102, false)
-        var failure: Error?, calls = 0, stops = 0
+        let picture = URL(string: "https://cdn.example.test/custom.jpg?param=first&next=second")!
+        var avatar: URL? = picture
+        var failure: Error?, calls = 0
         var firstResponse: CheckedContinuation<Void, Never>?
-        func center(_ build: Int = 101, pinned: String = endpoint) -> IKUpdateCenter {
-            IKUpdateCenter(pinned: pinned, build: build, file: file, fetch: { _ in
+        func center(_ installed: Int = 101) -> IKUpdateCenter {
+            IKUpdateCenter(pinned: endpoint, build: installed, file: file, fetch: { url in
+                precondition(url.absoluteString == endpoint)
                 calls += 1
                 if calls == 1 { await withCheckedContinuation { firstResponse = $0 } }
                 if let failure { throw failure }
-                return result
-            }, stopHUD: { stops += 1 })
+                return IKUpdateFeed.Manifest(release: result, avatarURL: avatar)
+            })
         }
+        let plist = NSDictionary(contentsOfFile: "Resources/Info.plist")!
+        precondition(plist["IKUpdateManifestURL"] as? String == "https://sq.momowa.cn/api.php")
+        let other = IKUpdateFeed.State(endpoint: "https://old.example.test/api.php", release: release(999, true))
+        try PropertyListEncoder().encode(other).write(to: file)
         let first = center()
-        precondition(!first.required && !first.offer, "a configured cold launch must display settings before the first response")
-        let launch = Task { await first.launch() }
+        precondition(!first.required && first.address == endpoint && first.avatarURL == IKUpdateFeed.defaultAvatarURL)
+        let launching = Task { await first.launch() }
         for _ in 0..<100 where firstResponse == nil { try await Task.sleep(nanoseconds: 1_000_000) }
-        precondition(first.checking && firstResponse != nil && !first.required && !first.offer && stops == 0)
+        precondition(first.checking && firstResponse != nil && !first.required)
         await first.check(manually: true)
         firstResponse?.resume()
-        await launch.value
+        await launching.value
         await first.launch()
-        precondition(calls == 1 && !first.offer && !first.required && first.newer?.build == 102)
-        await first.check()
-        precondition(first.offer)
+        await first.reopened()
+        precondition(calls == 1 && !first.offer && first.newer?.build == 102 && first.avatarURL == picture)
+        first.enteredBackground()
+        await first.reopened()
+        await first.reopened()
+        precondition(calls == 2 && first.offer)
         first.later()
         await first.check()
         precondition(!first.offer)
         let again = center()
         await again.launch()
-        precondition(again.offer && !again.required)
+        precondition(again.offer)
         again.skip()
         let skipped = center()
         await skipped.launch()
-        precondition(!skipped.offer && !skipped.required)
-        await again.check(manually: true)
-        precondition(!again.offer && again.newer?.build == 102)
+        precondition(!skipped.offer && skipped.avatarURL == picture)
+        await skipped.check(manually: true)
+        precondition(!skipped.offer && skipped.newer?.build == 102)
         result = release(102, true)
-        await again.check()
-        precondition(again.required && !again.offer && stops == 1)
-        again.skip()
-        precondition(again.required && again.newer?.downloadURL.scheme == "https")
+        skipped.enteredBackground()
+        await skipped.reopened()
+        precondition(skipped.required && !skipped.offer)
+        skipped.skip()
+        precondition(skipped.required)
         failure = URLError(.notConnectedToInternet)
         let cached = center()
-        precondition(cached.required)
         await cached.launch()
-        precondition(cached.required && !cached.checking && cached.message != nil && stops == 1)
+        precondition(cached.required && cached.avatarURL == picture && cached.message != nil)
+        precondition(!center(102).required)
         failure = nil
-        result = release(102, false)
-        await cached.check()
-        precondition(!cached.required && !cached.offer)
-        result = release(103, false)
-        await cached.check()
-        precondition(cached.offer)
-        result = release(103, true)
-        let upgraded = center(103)
-        await upgraded.launch()
-        precondition(!upgraded.required && !upgraded.offer && upgraded.statusText == "已是最新版本")
-        let ahead = center(104)
-        await ahead.launch()
-        precondition(!ahead.required && ahead.statusText.contains("高于"))
         result = nil
-        await upgraded.check(manually: true)
-        precondition(!upgraded.required && upgraded.statusText.contains("尚未发布"))
-        print("Startup available during fetch; manual coalescing, later, persistent skip, mandatory override and withdrawal passed")
+        avatar = nil
+        await cached.check()
+        precondition(!cached.required && cached.avatarURL == IKUpdateFeed.defaultAvatarURL && cached.statusText.contains("尚未发布"))
+        avatar = picture
+        await cached.check(manually: true)
+        precondition(cached.avatarURL == picture && center().avatarURL == picture && cached.release == nil)
+        print("Pinned site, one cold check, real reopen only, manual coalescing, skip, offline mandate and independent avatar passed")
 
-        // A 0.7.79 cache has no observedAt. Exercise both processes with the same old records.
         let errors: [Error] = [URLError(.notConnectedToInternet), URLError(.timedOut),
                                URLError(.serverCertificateHasBadDate), IKUpdateError.response]
         for (item, installed, blocked) in [(nil as IKRelease?, 101, false), (release(102, false), 101, false),
                                             (release(102, true), 101, true), (release(102, true), 102, false)] {
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-            if let item {
-                let legacy = IKUpdateFeed.State(endpoint: endpoint, release: item)
-                try PropertyListEncoder().encode(legacy).write(to: file)
-            }
+            let state = IKUpdateFeed.State(endpoint: endpoint, release: item)
+            try PropertyListEncoder().encode(state).write(to: file)
             for error in errors {
                 failure = error
-                let before = stops
                 let app = center(installed)
-                precondition(app.required == blocked && !app.offer)
                 await app.launch()
-                precondition(app.required == blocked && !app.offer && app.message != nil && stops == before)
-                let hud = IKUpdateAccess(pinned: endpoint, file: file, installed: installed)
-                precondition(hud.cachedRequirement == blocked)
-                let answer = await hud.refreshHUD { _ in throw error }
-                precondition(answer.allowed == !blocked && !answer.verified && hud.cachedRequirement == blocked)
+                precondition(app.required == blocked && !app.offer && app.message != nil)
+                let gate = IKUpdateFeed.policy(pinned: endpoint, file: file)
+                precondition((gate.release?.blocks(installed) == true) == blocked)
             }
         }
-        print("Offline/timeout/TLS/invalid response × no cache/optional/required/upgraded: 16 settings and HUD cases, error-triggered stops=0")
-
-        try FileManager.default.removeItem(at: file)
-        let test = center(pinned: "")
-        await test.launch()
-        precondition(!test.required && test.address.isEmpty && test.canChangeSite)
-        await test.check(manually: true, binding: "http://updates.example.test")
-        precondition(test.address.isEmpty && !FileManager.default.fileExists(atPath: file.path))
-        failure = URLError(.cannotConnectToHost)
-        await test.check(manually: true, binding: endpoint)
-        precondition(test.address.isEmpty)
-        let firstOffline = center()
-        await firstOffline.launch()
-        precondition(!firstOffline.required && !firstOffline.offer && firstOffline.message != nil)
+        let legacyHUD = IKUpdateFeed.State(endpoint: endpoint, release: release(105, true), observedAt: Date())
+        try PropertyListEncoder().encode(legacyHUD).write(to: file.appendingPathExtension("hud"))
+        precondition(center().required)
         failure = nil
-        result = release(104, true)
-        await test.check(manually: true, binding: endpoint)
-        precondition(test.address == endpoint && center(pinned: "").required)
-        let replacement = "https://replacement.example.test/api.php"
-        failure = URLError(.cannotFindHost)
-        await test.check(manually: true, binding: replacement)
-        precondition(test.address == endpoint && test.required && center(pinned: "").address == endpoint)
-        failure = nil
-        result = release(104, false)
-        await test.check(manually: true, binding: replacement)
-        precondition(test.address == replacement && !test.required && center(pinned: "").address == replacement)
-        let fixed = center(pinned: "https://production.example.test/api.php")
-        await fixed.check(manually: true, binding: endpoint)
-        precondition(!fixed.canChangeSite && fixed.address == "https://production.example.test/api.php")
-        let unwritable = IKUpdateCenter(pinned: endpoint, build: 101, file: dir, fetch: { _ in release(999, true) },
-                                       stopHUD: { stops += 1 })
-        await unwritable.launch()
-        precondition(unwritable.required && unwritable.message != nil)
-        let currentReadOnly = IKUpdateCenter(pinned: endpoint, build: 101, file: dir, fetch: { _ in release(101, true) },
-                                            stopHUD: { fatalError("current build rejected") })
-        await currentReadOnly.launch()
-        precondition(!currentReadOnly.required && currentReadOnly.message != nil)
-        let cannotBind = IKUpdateCenter(pinned: "", build: 101, file: dir, fetch: { _ in release(999, true) },
-                                        stopHUD: { fatalError("unbound site changed policy") })
-        await cannotBind.check(binding: replacement)
-        precondition(cannotBind.address.isEmpty && !cannotBind.required && cannotBind.message != nil)
-        try await checkLateRequests(file: dir.appendingPathComponent("race.plist"), replacement: replacement)
-        print("Test site recovery while blocked, failed switch, fixed site, stale replies and failed saves passed")
-
-        try await checkSharedPolicy(file: dir.appendingPathComponent("shared.plist"))
+        result = release(105, false)
+        await cached.check(manually: true)
+        precondition(!center().required)
+        let readonly = IKUpdateCenter(pinned: endpoint, build: 101, file: dir, fetch: { _ in
+            IKUpdateFeed.Manifest(release: release(106, true))
+        })
+        await readonly.launch()
+        precondition(readonly.required && readonly.message != nil)
+        print("16 cache/failure combinations, legacy HUD cache withdrawal and failed save passed")
         let body = #"{"schema":1,"appId":"com.YiChen.LDDMH","release":null}"#
         let empty = try IKUpdateFeed.decode(Data(body.utf8))
-        precondition(empty == nil)
+        precondition(empty.release == nil && empty.avatarURL == nil)
+        for value in ["http://insecure.test/a", "file:///tmp/a", "https://user@host.test/a"] {
+            let bytes = try JSONSerialization.data(withJSONObject: ["schema": 1, "appId": IKUpdateFeed.appID,
+                                                                      "release": NSNull(), "avatarURL": value])
+            let invalidAvatar = try IKUpdateFeed.decode(bytes)
+            precondition(invalidAvatar.avatarURL == nil && invalidAvatar.release == nil)
+        }
         for invalid in ["{}", "not JSON", body.replacingOccurrences(of: "com.YiChen.LDDMH", with: "other"),
                         body.replacingOccurrences(of: "null", with: "{}"),
                         body.replacingOccurrences(of: "\"release\":null", with: "\"unknown\":null")] {
@@ -187,65 +159,4 @@ struct UpdateTests {
         print("Malformed manifests, HTTPS validation, exact download origins and trusted site fallback passed")
     }
 
-    @MainActor static func checkLateRequests(file: URL, replacement: String) async throws {
-        var pending: CheckedContinuation<Void, Never>?
-        var delay = false
-        let app = IKUpdateCenter(pinned: "", build: 101, file: file, fetch: { url in
-            if url.absoluteString == endpoint, delay {
-                await withCheckedContinuation { pending = $0 }
-                return release(999, true)
-            }
-            return nil
-        }, stopHUD: { fatalError("superseded request stopped HUD") })
-        await app.check(binding: endpoint)
-        delay = true
-        let stale = Task { await app.check() }
-        for _ in 0..<100 where pending == nil { try await Task.sleep(nanoseconds: 1_000_000) }
-        precondition(pending != nil)
-        await app.check(binding: replacement)
-        pending?.resume()
-        await stale.value
-        precondition(!app.required && !app.checking && app.address == replacement && IKUpdateFeed.saved(at: file)?.endpoint == replacement)
-    }
-
-    @MainActor static func checkSharedPolicy(file: URL) async throws {
-        var response: IKRelease? = release(102, false)
-        let settings = IKUpdateCenter(pinned: endpoint, build: 101, file: file, fetch: { _ in response }, stopHUD: {})
-        await settings.launch()
-        settings.skip()
-        let hud = IKUpdateAccess(pinned: endpoint, file: file, installed: 101)
-        let force = await hud.refreshHUD { _ in release(102, true) }
-        precondition(force.verified && !force.allowed && hud.cachedRequirement)
-        settings.reloadPolicy()
-        precondition(settings.required && !settings.offer && IKUpdateFeed.saved(at: file)?.skipped == 102)
-        let reopened = IKUpdateAccess(pinned: endpoint, file: file, installed: 101)
-        precondition(reopened.cachedRequirement)
-        var pending: CheckedContinuation<Void, Never>?
-        let stale = Task {
-            await reopened.refreshHUD { _ in
-                await withCheckedContinuation { pending = $0 }
-                return release(102, true)
-            }
-        }
-        for _ in 0..<100 where pending == nil { try await Task.sleep(nanoseconds: 1_000_000) }
-        precondition(pending != nil)
-        response = nil
-        await settings.check()
-        pending?.resume()
-        let late = await stale.value
-        precondition(late.allowed && !late.verified)
-        precondition(!reopened.cachedRequirement && !hud.cachedRequirement)
-        let off = await reopened.refreshHUD { _ in throw URLError(.notConnectedToInternet) }
-        precondition(off.allowed && !off.verified)
-        response = release(103, true)
-        await settings.check()
-        let hudFile = file.appendingPathExtension("hud")
-        try FileManager.default.removeItem(at: hudFile)
-        try FileManager.default.createDirectory(at: hudFile, withIntermediateDirectories: false)
-        precondition(reopened.cachedRequirement)
-        let withdrawn = await reopened.refreshHUD { _ in nil }
-        precondition(withdrawn.verified && withdrawn.allowed && !reopened.cachedRequirement,
-                     "a stale disk policy must not override a verified withdrawal before window registration")
-        print("HUD-only mandate visible to settings, settings withdrawal visible to HUD, skip retained and write failure covered")
-    }
 }
