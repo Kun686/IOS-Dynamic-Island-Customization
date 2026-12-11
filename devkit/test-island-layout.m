@@ -1350,6 +1350,7 @@ static void verifyLyricChanges(void) {
 
 static UIImage *codeFrame(IKCodeBeadsView *stage, BOOL light, BOOL landscape, CGFloat scale) {
     [[[stage valueForKey:@"panel"] layer] displayIfNeeded];
+    [[[stage valueForKey:@"ribbonTail"] layer] displayIfNeeded];
     CGSize size = stage.bounds.size;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = scale;
@@ -1420,17 +1421,9 @@ static void verifyCodeLayout(void) {
     check(line.frame.size.width < width/2 && fabs(line.center.x-CGRectGetMidX(v.bounds))<0.01 &&
           pearls.firstObject.transform.a < 1, "both ends count down and the final two seconds shrink the pearls");
     writeBeadFrame(v, @"04-countdown", NO, NO);
-    [v showCopied];
+    check([v accessibilityActivate] && ![v accessibilityActivate], "tap dismisses the code once");
     double tap = [[v valueForKey:@"phaseStart"] doubleValue];
-    [v renderAt:tap+0.35];
-    check([[v valueForKey:@"receipt"] alpha] == 1 && pearls.firstObject.alpha == 0, "copy receipt replaces the digits");
-    writeBeadFrame(v, @"05-copied", NO, NO);
-    UIView *copied = [v valueForKey:@"receipt"];
-    CGFloat receiptY = copied.center.y;
-    [v renderAt:tap+1.02+0.21];
-    check(copied.center.y < receiptY && copied.alpha > 0 && copied.alpha < 1 &&
-          pearls.lastObject.alpha == 0, "the receipt returns as one piece without reviving copied digits");
-    [v renderAt:tap+1.02+0.32];
+    [v renderAt:tap+0.52];
     writeBeadFrame(v, @"06-return", NO, NO);
     check([[v valueForKey:@"ripple"] alpha] > 0 && ![v pointInside:pearls.firstObject.center withEvent:nil],
           "return ripples without intercepting a touch");
@@ -1448,18 +1441,6 @@ static void verifyCodeLayout(void) {
     [interrupted renderAt:returning+0.1];
     check([[[interrupted valueForKey:@"pearls"] lastObject] alpha] == 0, "undelivered beads stay invisible on replacement");
     [interrupted clear];
-    IKCodeBeadsView *partial = make(@"012345", NO, NO, NO);
-    [partial renderAt:[[partial valueForKey:@"began"] doubleValue]+1.8];
-    [partial showCopied];
-    [partial renderAt:[[partial valueForKey:@"phaseStart"] doubleValue]+0.13];
-    UIView *receipt = [partial valueForKey:@"receipt"];
-    CGRect receiptFrame = receipt.frame;
-    alpha = receipt.alpha;
-    [partial retract];
-    [partial renderAt:[[partial valueForKey:@"phaseStart"] doubleValue]];
-    check(alpha > 0 && alpha < 1 && CGRectEqualToRect(receiptFrame, receipt.frame) && alpha == receipt.alpha,
-          "interrupting the merge preserves receipt width and opacity");
-    [partial clear];
     for (NSString *code in @[@"0482", @"048210", @"04821039", @"aB07c2"]) {
         IKCodeBeadsView *stage = make(code, NO, NO, NO);
         [stage renderAt:[[stage valueForKey:@"began"] doubleValue]+1.2];
@@ -1491,14 +1472,12 @@ static void verifyCodeLayout(void) {
         [stage clear];
     }
     IKCodeBeadsView *demo = make(@"048210", NO, NO, NO);
-    demo.demonstratesCopy = YES;
     double began = [[demo valueForKey:@"began"] doubleValue];
     [demo renderAt:began+5.65];
-    [demo renderAt:began+5.95];
-    check([[demo valueForKey:@"receipt"] alpha] == 1, "preview demonstrates the merge without touching the pasteboard");
+    check(demo.isAccessibilityElement && [demo.code isEqual:@"048210"], "the number stays readable for the selected duration");
     [demo renderAt:began+7.5];
     check(!demo.code, "preview completes the return");
-    printf("Bead motion: six phases, four formats on two backgrounds, reduced motion, landscape, classic and inline preview passed\n");
+    printf("Bead motion: entry, countdown and return, four formats on two backgrounds, reduced motion, landscape, classic and inline preview passed\n");
 }
 
 static void verifyCodeReels(void) {
@@ -1528,21 +1507,15 @@ static void verifyCodeReels(void) {
               [stage pointInside:reel.center withEvent:nil] && ![stage pointInside:CGPointMake(1, 140) withEvent:nil],
               "reading order, zeroes, case, fit and touch passthrough on the locked reel");
         if ([code isEqual:@"aB07c2"]) writeBeadFrame(stage, @"reel-locked", YES, landscape);
-        [stage showCopyFailure];
-        UIView *failure = [stage valueForKey:@"failure"];
-        check(!failure.hidden && [stage pointInside:failure.center withEvent:nil], "copy failure is visible and the retry hint is tappable");
-        [stage showCopied];
-        [stage renderAt:[[stage valueForKey:@"phaseStart"] doubleValue]+0.4];
-        check(reel.alpha == 0 && [[stage valueForKey:@"receipt"] alpha] == 1, "the reel hands off to the success receipt");
-        [stage retract];
+        check([stage accessibilityActivate] && ![stage pointInside:reel.center withEvent:nil], "tap releases the displayed reel");
         [stage renderAt:[[stage valueForKey:@"phaseStart"] doubleValue]+1];
         check(!stage.code && !stage.accessibilityValue && !reel.superview, "retraction clears the reel");
     }
-    puts("Code reel: staggered drums, four formats, reduced motion, landscape, hit tests, retry and receipt passed");
+    puts("Code reel: staggered drums, four formats, reduced motion, landscape, hit tests and dismissal passed");
 }
 
 static IKCodeBeadsView *makeCodeStyle(IKCodeDisplayStyle style, NSString *code, BOOL reduced, BOOL landscape) {
-    NSTimeInterval stay = style >= IKCodeDisplayStyleRabbit ? 4.3 : 0;
+    NSTimeInterval stay = style >= IKCodeDisplayStyleEnvelope ? 4.3 : 0;
     IKCodeBeadsView *view = [[IKCodeBeadsView alloc] initWithCode:code tint:UIColor.systemMintColor
         classic:reduced || (style >= IKCodeDisplayStyleRabbit && code.length == 6)
         duration:stay reduceMotion:reduced style:style];
@@ -1550,6 +1523,49 @@ static IKCodeBeadsView *makeCodeStyle(IKCodeDisplayStyle style, NSString *code, 
     view.islandBottom = landscape ? 0 : 48;
     [view start];
     return view;
+}
+
+static void verifyCornerTransit(void) {
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleEnvelope; style <= IKCodeDisplayStylePennants; style++) {
+        for (NSNumber *width in @[@430, @320]) {
+            CGFloat w = width.doubleValue;
+            IKCodeBeadsView *view = makeCodeStyle(style, w > 400 ? @"0aB7C2" : @"00AbCd78", NO, NO);
+            view.frame = CGRectMake(0, 0, w, 148);
+            CGRect island = CGRectMake((w-125)/2, 11, 125, 37);
+            view.occupiedIsland = island;
+            UIView *actor = [view valueForKey:@"panel"];
+            double start = [[view valueForKey:@"began"] doubleValue];
+            CGFloat lastX = -100;
+            BOOL left = NO, inside = NO, right = NO;
+            for (NSInteger frame = 1; frame <= 49; frame++) {
+                [view renderAt:start+frame/60.0];
+                CGPoint head = [actor convertPoint:CGPointMake(CGRectGetMaxX(actor.bounds)-25,
+                                                                CGRectGetMidY(actor.bounds)) toView:view];
+                check(near(head.y, CGRectGetMidY(island), 0.2), "the travelling character stays in the island row through the crossing");
+                check(head.x >= lastX && head.x-lastX < (frame == 1 ? 120 : 16), "travel is continuous from left to right");
+                lastX = head.x;
+                if (frame == 10 || frame == 25 || frame == 44) {
+                    [actor.layer displayIfNeeded];
+                    [[[view valueForKey:@"ribbonTail"] layer] displayIfNeeded];
+                    // Exclude the antialiased boundary of a scaled 1× host backing store.
+                    CGRect core = CGRectInset(island, island.size.height/2+1, 2);
+                    double ink = lyricInkInRect(view.layer, core);
+                    if (ink) fprintf(stderr, "island interior style=%ld width=%.0f frame=%ld alphaSum=%.0f\n",
+                                     (long)style, w, (long)frame, ink);
+                    check(ink == 0, "the island occludes the character and its trail in the rendered frame");
+                    if (frame != 25) check(lyricInkInRect(view.layer, actor.frame) > 0, "character ink is visible on each side of the island");
+                }
+                left |= head.x < CGRectGetMinX(island);
+                inside |= CGRectContainsPoint(island, head);
+                right |= head.x > CGRectGetMaxX(island);
+            }
+            [view renderAt:start+1.4];
+            check(left && inside && right && CGRectContainsRect(view.bounds, actor.frame) &&
+                  !CGRectIntersectsRect(island, actor.frame), "the complete number docks visibly after crossing the cutout");
+            [view clear];
+        }
+    }
+    puts("Island transit: seven characters, 430/320 pt, continuous horizontal travel and rendered occlusion passed");
 }
 
 static void verifyNewCodeStyles(void) {
@@ -1589,9 +1605,9 @@ static void verifyNewCodeStyles(void) {
         [interrupted renderAt:[[interrupted valueForKey:@"began"] doubleValue]+0.27];
         UIView *current = [interrupted valueForKey:@"panel"] ?: [[interrupted valueForKey:@"pearls"] firstObject];
         CGRect frame = current.frame;
-        [interrupted showCopyReceipt:@"请粘贴确认"];
+        [interrupted accessibilityActivate];
         [interrupted renderAt:[[interrupted valueForKey:@"phaseStart"] doubleValue]];
-        check(CGRectEqualToRect(frame, current.frame), "interrupted entry merges from the current position");
+        check(CGRectEqualToRect(frame, current.frame), "interrupted entry retracts from the current position");
         [interrupted clear];
     }
     check(restingArtwork.count == 4, "all four styles have distinct resting artwork");
@@ -1641,15 +1657,7 @@ static void verifyCornerCodeStyles(void) {
                   ![view pointInside:CGPointMake(first.x, CGRectGetMinY(panel.frame)+1) withEvent:nil],
                   "the number accepts taps and adjacent transparent space passes through");
             if (code.length == 6) [artwork addObject:UIImagePNGRepresentation(codeFrame(view, NO, NO, 1))];
-            [view offerForegroundCopy:@"请粘贴确认"];
-            [view renderAt:began+1.32];
-            UIView *hint = [view valueForKey:@"failure"];
-            check(CGRectContainsRect(view.bounds, hint.frame) && [view pointInside:hint.center withEvent:nil], "copy retry fits next to the number");
-            [view showCopied];
-            [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.30];
-            UIView *receipt = [view valueForKey:@"receipt"];
-            check(CGRectContainsRect(view.bounds, receipt.frame) && [view pointInside:receipt.center withEvent:nil], "tap receipt remains visible in the corner");
-            [view retract];
+            check([view accessibilityActivate], "the corner character can be dismissed by tapping");
             [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.8];
             check(!view.code && !view.accessibilityValue && !panel.superview, "withdrawal releases the number and the artwork");
         }
@@ -1674,7 +1682,7 @@ static void verifyCornerCodeStyles(void) {
         [view clear];
     }
     check(artwork.count == 3 && IKCodeStyleForValue(13) == IKCodeDisplayStyleBeads, "three distinct corner illustrations and a safe unknown-style fallback");
-    puts("Corner styles: 3 characters, 4-8 digits and mixed case, rotation, reduced motion, copy and touch routing passed");
+    puts("Corner styles: 3 characters, 4-8 digits and mixed case, rotation, reduced motion, dismissal and touch routing passed");
 }
 
 static void verifyCharacterDesigns(void) {
@@ -1691,40 +1699,24 @@ static void verifyCharacterDesigns(void) {
             [view renderAt:start+0.20];
             CGRect early = panel.frame;
             if (!reduced) {
-                if (style == IKCodeDisplayStyleRabbit)
-                    check(panel.center.x < CGRectGetMinX(view.occupiedIsland) && panel.alpha > 0.5, "rabbit peeks out on the left");
-                if (style == IKCodeDisplayStyleRabbit && code.length == 6) {
-                    CAShapeLayer *mask = (CAShapeLayer *)panel.layer.mask;
-                    CGRect overlap = CGRectIntersection(view.occupiedIsland, panel.frame);
-                    CGPoint hidden = CGPointMake(CGRectGetMidX(overlap), CGRectGetMidY(view.occupiedIsland));
-                    CGPoint visible = [panel convertPoint:panel.center fromView:view];
-                    check(!CGRectIsEmpty(overlap) && [mask.fillRule isEqual:kCAFillRuleEvenOdd] &&
-                          !CGPathContainsPoint(mask.path, NULL, [panel convertPoint:hidden fromView:view], true) &&
-                          CGPathContainsPoint(mask.path, NULL, visible, true),
-                          "the island occludes only the overlapping part of the peeking rabbit");
-                }
                 [view renderAt:start+0.41];
-                if (style == IKCodeDisplayStyleRabbit) check(panel.alpha < 0.01, "rabbit disappears between the two sides");
                 if (style == IKCodeDisplayStyleRibbon) {
-                    CAShapeLayer *tail = [view valueForKey:@"ribbonTail"];
-                    check(tail.path && tail.opacity > 0.8, "ribbon unspools before the bow ties");
+                    UIView *tail = [view valueForKey:@"ribbonTail"];
+                    check([tail valueForKey:@"curve"] && tail.alpha > 0.8, "ribbon unspools before the bow ties");
                     [view renderAt:start+0.90];
                     __block NSUInteger curves = 0;
-                    CGPathApplyWithBlock(tail.path, ^(const CGPathElement *element) {
-                        if (element->type == kCGPathElementAddQuadCurveToPoint) curves++;
+                    UIBezierPath *curve = [tail valueForKey:@"curve"];
+                    CGPathApplyWithBlock(curve.CGPath, ^(const CGPathElement *element) {
+                        if (element->type == kCGPathElementAddCurveToPoint) curves++;
                     });
                     CGFloat open = [[panel valueForKey:@"open"] doubleValue];
                     CGPoint knot = [panel convertPoint:CGPointMake(panel.bounds.size.width-25, 15+5*(1-open)) toView:view];
-                    CGPoint end = CGPathGetCurrentPoint(tail.path);
-                    check(curves > 1 && [tail.lineJoin isEqual:kCALineJoinRound] && [tail.lineCap isEqual:kCALineCapRound] &&
-                          hypot(end.x-knot.x, end.y-knot.y) < 0.1, "rounded ribbon follows a curved detour all the way to the bow");
-                    if (code.length == 6) {
-                        CGPathRef stroke = CGPathCreateCopyByStrokingPath(tail.path, NULL, tail.lineWidth, kCGLineCapRound, kCGLineJoinRound, 1);
-                        check(CGRectGetMaxY(CGPathGetBoundingBox(stroke)) > CGRectGetMaxY(view.occupiedIsland) &&
-                              !CGPathContainsPoint(stroke, NULL, CGPointMake(215, 47), false),
-                              "ribbon clears the lower edge of the physical cutout");
-                        CGPathRelease(stroke);
-                    }
+                    CGPoint end = CGPathGetCurrentPoint(curve.CGPath);
+                    check(curves == 1 && curve.lineCapStyle == kCGLineCapRound &&
+                          hypot(end.x-knot.x, end.y-knot.y) < 0.1, "ribbon stays attached to the bow");
+                    if (code.length == 6)
+                        check(CGRectGetMaxY(CGPathGetBoundingBox(curve.CGPath)) < CGRectGetMaxY(view.occupiedIsland),
+                              "the ribbon itself follows the island row without diving beneath it");
                 }
                 if (style == IKCodeDisplayStyleBubble)
                     check([[panel valueForKey:@"open"] doubleValue] == 0, "bubble travels intact before it pops");
@@ -1735,7 +1727,7 @@ static void verifyCharacterDesigns(void) {
                 }
             }
             [view renderAt:start+1.35];
-            if (style == IKCodeDisplayStyleRabbit) check(!panel.layer.mask, "the parked rabbit releases its silhouette mask");
+            check(CGRectIsEmpty([[panel valueForKey:@"occludedRect"] CGRectValue]), "the parked character is drawn unclipped");
             if (panel.transform.d < 0.99) {
                 UIView *countdown = [view valueForKey:@"countdown"];
                 check(countdown.alpha > 0 && near(CGRectGetMinY(countdown.frame)-CGRectGetMaxY(panel.frame), 7, 0.1),
@@ -1774,21 +1766,13 @@ static void verifyCharacterDesigns(void) {
             view.placement = IKCodePlacementBelowIsland;
             [view renderAt:start+1.5];
             check(near(panel.center.x, 160, 0.1) && CGRectGetMinY(panel.frame) > view.islandBottom, "independent below-island placement");
-            [view offerForegroundCopy:@"灵动岛未打开"];
-            UIView *hint = [view valueForKey:@"failure"];
-            check(CGRectContainsRect(view.bounds, hint.frame) && !CGRectIntersectsRect(view.occupiedIsland, hint.frame),
-                  "a retry is reachable away from the cutout");
-            [view showCopied];
-            double copied = [[view valueForKey:@"phaseStart"] doubleValue];
-            [view renderAt:copied+0.1];
-            if (!reduced) check([[panel valueForKey:@"expression"] doubleValue] > 0, "tap triggers the character reaction");
-            [view renderAt:copied+0.3];
-            UIView *receipt = [view valueForKey:@"receipt"];
-            check(CGRectContainsRect(view.bounds, receipt.frame) && !CGRectIntersectsRect(view.occupiedIsland, receipt.frame),
-                  "receipt has space to display");
-            [view retract];
-            [view renderAt:[[view valueForKey:@"phaseStart"] doubleValue]+0.8];
-            check(!view.code && !panel.superview && ![view pointInside:receipt.center withEvent:nil], "withdrawal clears the target");
+            CGPoint lastPosition = panel.center;
+            check([view accessibilityActivate], "the parked number accepts dismissal");
+            double departure = [[view valueForKey:@"phaseStart"] doubleValue];
+            [view renderAt:departure+0.1];
+            if (!reduced) check([[panel valueForKey:@"expression"] doubleValue] > 0, "tap triggers the exit expression");
+            [view renderAt:departure+0.8];
+            check(!view.code && !panel.superview && ![view pointInside:lastPosition withEvent:nil], "withdrawal clears the target");
         }
     }
     for (IKCodeDisplayStyle style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStyleMatrix; style++) {
@@ -1804,35 +1788,36 @@ static void verifyCharacterDesigns(void) {
     }
     check(restingFrames.count == 4, "the four new designs have distinct reading frames");
     check(sawScaledCountdown, "a narrow corner exercised the scaled countdown");
-    puts("Corner artwork: rabbit silhouette, rounded ribbon to bow and 7 pt scaled countdown passed");
-    puts("Character designs: peek, ribbon, bubble and pennants; status row, expanded island, reduced motion and copy response passed");
+    puts("Corner artwork: shared island silhouette, ribbon to bow and 7 pt scaled countdown passed");
+    puts("Character designs: peek, ribbon, bubble and pennants; status row, expanded island, reduced motion and dismissal passed");
 }
 
 static void writeStyleComparison(IKCodeDisplayStyle first) {
     BOOL corners = first == IKCodeDisplayStyleEnvelope, characters = first == IKCodeDisplayStyleRabbit;
     NSString *path = NSProcessInfo.processInfo.environment[characters ? @"IK_CHARACTER_CLIP" : corners ? @"IK_CORNER_CLIP" : @"IK_STYLE_CLIP"];
     if (!path.length) return;
-    NSArray *names = characters ? @[@"兔耳躲猫猫", @"蝴蝶结丝带", @"泡泡糖", @"云朵彩旗"] :
+    NSArray *names = characters ? @[@"信封团子", @"水滴小幽灵", @"滚滚小锁", @"兔耳躲猫猫", @"蝴蝶结丝带", @"泡泡糖", @"云朵彩旗"] :
         corners ? @[@"信封团子", @"水滴小幽灵", @"滚滚小锁"] : @[@"显影", @"霓虹", @"星轨", @"点阵"];
     NSMutableArray<IKCodeBeadsView *> *views = [NSMutableArray array];
-    for (IKCodeDisplayStyle style = first; style < first+(NSInteger)names.count; style++) {
+    IKCodeDisplayStyle initial = characters ? IKCodeDisplayStyleEnvelope : first;
+    for (IKCodeDisplayStyle style = initial; style < initial+(NSInteger)names.count; style++) {
         IKCodeBeadsView *view = makeCodeStyle(style, @"aB07c2", NO, NO);
         if (characters) {
             view.frame = CGRectMake(0, 0, 430, 112);
             view.occupiedIsland = CGRectMake(152.5, 11, 125, 37);
-            view.demonstratesCopy = YES;
         }
         [views addObject:view];
     }
-    const int frames = characters ? 134 : 58, exitFrame = characters ? frames : 37;
+    const int frames = characters ? 68 : 58, exitFrame = characters ? 51 : 37;
+    const double step = characters ? 0.04 : 0.05;
     CGImageDestinationRef gif = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],
         CFSTR("com.compuserve.gif"), frames, NULL);
     check(gif != NULL, "create four-style comparison");
     CGImageDestinationSetProperties(gif, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFLoopCount:@0}});
-    NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@0.05}};
+    NSDictionary *timing = @{(id)kCGImagePropertyGIFDictionary:@{(id)kCGImagePropertyGIFDelayTime:@(step)}};
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.scale = 1; format.opaque = YES;
-    CGSize grid = characters ? CGSizeMake(430, 560) : corners ? CGSizeMake(320, 528) : CGSizeMake(640, 352);
+    CGSize grid = characters ? CGSizeMake(430, 140*names.count) : corners ? CGSizeMake(320, 528) : CGSizeMake(640, 352);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:grid format:format];
     NSMutableArray<UIImage *> *stills = [NSMutableArray array];
     for (int frame = 0; frame < frames; frame++) { @autoreleasepool {
@@ -1841,9 +1826,9 @@ static void writeStyleComparison(IKCodeDisplayStyle first) {
             UIRectFill((CGRect){CGPointZero, grid});
             for (NSUInteger i = 0; i < views.count; i++) {
                 IKCodeBeadsView *view = views[i];
-                if (frame == exitFrame) [view retract];
+                if (frame == exitFrame) [view accessibilityActivate];
                 double origin = [[view valueForKey:frame < exitFrame ? @"began" : @"phaseStart"] doubleValue];
-                [view renderAt:origin+0.05*(frame < exitFrame ? frame : frame-exitFrame)];
+                [view renderAt:origin+step*(frame < exitFrame ? frame : frame-exitFrame)];
                 CGPoint tile = characters ? CGPointMake(0, i*140) : corners ? CGPointMake(0, i*176) : CGPointMake(i%2*320, i/2*176);
                 [names[i] drawAtPoint:CGPointMake(tile.x+10, tile.y+4) withAttributes:@{
                     NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], NSForegroundColorAttributeName:UIColor.whiteColor}];
@@ -1852,9 +1837,9 @@ static void writeStyleComparison(IKCodeDisplayStyle first) {
         }];
         CGImageDestinationAddImage(gif, image.CGImage, (__bridge CFDictionaryRef)timing);
         if ((corners && (frame == 2 || frame == 9 || frame == 25)) ||
-            (characters && (frame == 4 || frame == 8 || frame == 18 || frame == 30))) [stills addObject:image];
+            (characters && (frame == 5 || frame == 9 || frame == 11 || frame == 14 || frame == 35))) [stills addObject:image];
     }}
-    check(CGImageDestinationFinalize(gif), "export four native animations");
+    check(CGImageDestinationFinalize(gif), "export the native animations");
     CFRelease(gif);
     if (stills.count) {
         UIGraphicsImageRenderer *sheet = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(grid.width*stills.count, grid.height) format:format];
@@ -1900,7 +1885,7 @@ static void writeCodeClip(IKCodeDisplayStyle style) {
             waiting = NO;
         }
         if (i == (beads ? 46 : 27)) {
-            [stage showCopied];
+            [stage accessibilityActivate];
             origin = [[stage valueForKey:@"phaseStart"] doubleValue] - t;
         }
         [stage renderAt:origin+t];
@@ -1912,6 +1897,7 @@ static void writeCodeClip(IKCodeDisplayStyle style) {
 }
 
 int main(void) { @autoreleasepool {
+    verifyCornerTransit();
     verifyAdaptiveLyrics();
     verifyLyricChanges();
     verifyCodeLayout();

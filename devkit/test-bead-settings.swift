@@ -138,48 +138,28 @@ struct BeadSettingsCapture {
         return text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
     }
 
-    @MainActor static func checkCopyControls(store: Store, fixture: URL, running: HUDRunStatus, stopped: HUDRunStatus) throws {
-        guard let environment = IKBeadCopyEnvironment(),
-              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
-            fatalError("Missing harness build or system version")
-        }
-        precondition(store.s.beadTapCopy && store.s.beadCopyVerifiedEnvironment.isEmpty, "Fresh install defaults")
-        for saved in ["", "previous-build/" + UIDevice.current.systemVersion, build + "/previous-system", environment] {
-            store.s.beadCopyVerifiedEnvironment = saved
-            for enabled in [true, false] {
-                store.s.beadTapCopy = enabled
-                let reopened = Store(preferencesPath: fixture.path)
-                precondition(reopened.s.beadTapCopy == enabled && reopened.s.beadCopyVerifiedEnvironment == saved,
-                             "Copy choice and validation result must persist independently")
-                for status in [running, stopped] {
-                    let text = try pageText(store: reopened, hud: status)
-                    precondition(text.contains("触感反馈"), "Rendered form did not include the privacy controls")
-                    guard text.contains("点按复制") else {
-                        fputs("FAIL missing 点按复制 row (running=\(status.state == .running), enabled=\(enabled))\n", stderr)
-                        exit(1)
-                    }
-                    precondition(text.contains("始终在灵动岛前台复制") == enabled)
-                    precondition(reopened.s.usesForegroundCodeCopy == (saved != environment))
-                    precondition(text.contains("测试复制示例号码") == (status.state == .running),
-                                 "Only a running HUD can present the sample")
-                    precondition(text.contains("单独测试悬浮窗复制") == (status.state == .running),
-                                 "The background-only test is accessible before starting a sample")
-                    precondition(text.contains("已验证跨应用复制") == (enabled && saved == environment),
-                                 "The footer must reflect the current build and system")
-                    precondition(text.contains("只会收回") == !enabled, "Describe the saved opt-out on reopening")
-                }
+    @MainActor static func checkDisplayControls(store: Store, fixture: URL, running: HUDRunStatus, stopped: HUDRunStatus) throws {
+        let oldKeys = ["beadTapCopy", "beadCopyInForeground", "beadCopyVerifiedEnvironment"]
+        for legacy in [false, true] {
+            var raw = store.s.dict
+            if legacy {
+                raw[oldKeys[0]] = true
+                raw[oldKeys[1]] = true
+                raw[oldKeys[2]] = "99/16.6"
             }
+            raw["unrelated"] = "keep"
+            precondition((raw as NSDictionary).write(to: fixture, atomically: true))
+            let reopened = Store(preferencesPath: fixture.path)
+            for status in [running, stopped] {
+                let text = try pageText(store: reopened, hud: status)
+                precondition(text.contains("预览一次") && text.contains("提前收回") && text.contains("触感反馈"))
+                precondition(!text.contains("复制") && !text.contains("粘贴") && !text.contains("剪贴板"))
+            }
+            reopened.s.beadHaptics.toggle()
+            let saved = NSDictionary(contentsOf: fixture)
+            precondition(saved?["unrelated"] as? String == "keep" && oldKeys.allSatisfy { saved?[$0] == nil })
         }
-        store.s.beadCopyVerifiedEnvironment = ""
-        store.s.beadTapCopy = true
-        store.s.beadCopyInForeground = true
-        let foreground = Store(preferencesPath: fixture.path)
-        precondition(foreground.s.beadCopyInForeground && foreground.s.beadCopyVerifiedEnvironment.isEmpty)
-        let foregroundPage = try pageText(store: foreground, hud: running)
-        precondition(foregroundPage.contains("尝试返回刚才的应用") && foregroundPage.contains("手动切回粘贴"))
-        precondition(!foregroundPage.contains("单独测试悬浮窗复制"))
-        store.s.beadCopyInForeground = false
-        print("Copy settings: row visible in 16/16 states; opt-out persists on reopen; sample button and footer passed")
+        print("Display-only settings: no copy or paste controls on fresh/upgrade with HUD on/off; legacy keys retired on save")
     }
 
     @MainActor static func main() async throws {
@@ -193,11 +173,11 @@ struct BeadSettingsCapture {
         await hud.refresh(for: .active)
         let stopped = HUDRunStatus(read: { .stopped }, setEnabled: { _ in })
         await stopped.refresh(for: .active)
-        try checkCopyControls(store: store, fixture: fixture, running: hud, stopped: stopped)
+        try checkDisplayControls(store: store, fixture: fixture, running: hud, stopped: stopped)
         let stage = BeadSample.Stage(frame: CGRect(x: 0, y: 0, width: 361, height: 110))
         var sample = BeadSample(revision: 1, settings: store.s)
         sample.play(in: stage)
-        guard let first = stage.beads, first.code == "048210", first.demonstratesCopy else {
+        guard let first = stage.beads, first.code == "048210", first.accessibilityHint?.contains("收回") == true else {
             preconditionFailure("The settings preview did not present the sample string")
         }
         sample.play(in: stage)
@@ -229,11 +209,10 @@ struct BeadSettingsCapture {
             sample.play(in: stage)
             precondition(stage.beads?.placement.rawValue == value && stage.beads?.style == .pennants)
         }
-        stage.beads?.onTap?()
-        precondition(stage.beads?.accessibilityLabel == "动效预览")
+        precondition(stage.beads?.accessibilityActivate() == true && stage.beads?.accessibilityActivate() == false)
         BeadSample.dismantleUIView(stage, coordinator: ())
         precondition(stage.beads?.code == nil && stage.beads?.superview == nil)
-        print("Settings preview: \(choices.count)/\(choices.count) persisted styles, replay, preview-only receipt and teardown passed")
+        print("Settings preview: \(choices.count)/\(choices.count) persisted styles, replay, tap dismissal and teardown passed")
         let renderer = ImageRenderer(content: page(store: store, hud: hud))
         renderer.scale = 2
         guard let image = renderer.uiImage, let cgImage = image.cgImage, let png = image.pngData() else {

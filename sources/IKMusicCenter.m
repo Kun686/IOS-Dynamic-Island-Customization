@@ -1945,7 +1945,6 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     NSString *log = [[NSString alloc] initWithData:IKReadLyricFile(url) ?: [NSData data] encoding:NSUTF8StringEncoding];
     NSString *pattern = @"(?m)^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (?:recording app=(?:com\\.tencent\\.QQMusic|com\\.netease\\.cloudmusic) externalID=[01] persistentID=[01] queueIndex=[01]"
         "|lyric field=[0-3]|HUD playback snapshot write failed"
-        "|code copy kind=(?:sample|live) result=(?:disabled|unavailable|unchanged|noText|exception|written|foreground(?:Peer|Cancelled|Written|Denied|Unconfirmed|Timeout|OpenFailed))"
         "|lyric gap seconds=\\d{1,8}\\.\\d clock=(?:system|item|metadata|estimated) position=-?\\d{1,8}\\.\\d{3} lines=\\d{1,4}(?: phase=(?:before|between|after) first=\\d{1,8}\\.\\d{3} last=\\d{1,8}\\.\\d{3})?"
         "|lyric hidden seconds=\\d{1,8}\\.\\d state=(?:2|4) selected=\\d{1,4} row=[12] hiddenRows=[0-3] contentVisible=[01] lyricText=[01]"
         "|lyric bridge app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=[a-z-]{1,24} errno=\\d{1,3} playing=[01]"

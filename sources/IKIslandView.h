@@ -163,24 +163,15 @@ static inline IKCodePlacement IKCodePlacementForValue(NSInteger value) {
                     duration:(NSTimeInterval)duration reduceMotion:(BOOL)reduceMotion style:(IKCodeDisplayStyle)style;
 @property (nonatomic, readonly) IKCodeDisplayStyle style;
 @property (nonatomic, readonly, copy) NSString *code;
-@property (nonatomic, copy) void (^onTap)(void);
-@property (nonatomic, copy) BOOL (^onOpenSource)(void);
+@property (nonatomic) BOOL hapticsOnTap;
 @property (nonatomic, copy) void (^onEnd)(void);
 @property (nonatomic, copy) BOOL (^canBegin)(void);
 @property (nonatomic) CGFloat islandBottom;
 @property (nonatomic) CGFloat islandCenterX;
 @property (nonatomic) CGRect occupiedIsland;
 @property (nonatomic) IKCodePlacement placement;
-// The inline animation sample ends with a preview receipt.
-@property (nonatomic) BOOL demonstratesCopy;
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation;
 - (void)start;
-- (void)showCopied;
-- (void)showCopyInProgress;
-- (void)showCopyReceipt:(NSString *)message;
-- (void)showCopyFailure;
-- (void)showCopyIssue:(NSString *)message;
-- (void)offerForegroundCopy:(NSString *)message;
 - (void)retract;
 - (void)clear;
 @end

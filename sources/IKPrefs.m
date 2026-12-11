@@ -1,7 +1,6 @@
 #import <sys/stat.h>
 #import <unistd.h>
 #import "IKPrefs.h"
-#import "IKBeadCopy.h"
 #import "IKIslandView.h"
 
 static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
@@ -153,9 +152,6 @@ static UIColor *IKColorFromHex(NSString *hex, UIColor *fallback) {
     self.beadsEnabled = b(@"beadsEnabled", self.notifEnabled && legacyApps.count > 0 && sources.count > 0);
     self.beadHaptics = b(@"beadHaptics", YES);
     self.beadHideCaptured = b(@"beadHideCaptured", YES);
-    self.beadTapCopy = b(@"beadTapCopy", YES);
-    self.beadCopyInForeground = b(@"beadCopyInForeground", NO);
-    _beadCopyVerified = [IKBeadCopyEnvironment() isEqual:d[@"beadCopyVerifiedEnvironment"]];
     NSNumber *savedCodeStyle = d[@"codeStyle"];
     self.codeStyle = [savedCodeStyle isKindOfClass:NSNumber.class] && [savedCodeStyle isEqualToNumber:@(savedCodeStyle.integerValue)]
         ? IKCodeStyleForValue(savedCodeStyle.integerValue) : IKCodeDisplayStyleBeads;

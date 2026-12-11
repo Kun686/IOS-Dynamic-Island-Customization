@@ -26,7 +26,7 @@ struct AppearanceSettingsTest {
         custom = Settings(dict: custom.dict)
         check(custom.beadsEnabled && !custom.notif && custom.beadSources == ["com.apple.mobilemail"] &&
               custom.beadStay == 0 && custom.codeStyle == 1 && custom.beadColorMode == 2 && custom.beadColor == "#A012BC" &&
-              !custom.beadHaptics && !custom.beadTapCopy && !custom.beadHideCaptured, "bead settings survive reopening")
+              !custom.beadHaptics && custom.dict["beadTapCopy"] == nil && !custom.beadHideCaptured, "bead settings survive reopening")
         let invalidBeads = Settings(dict: ["beadStay": -1, "beadColorMode": 99, "codeStyle": -1, "beadSources": ["example.chat"]])
         check(invalidBeads.beadStay == 8 && invalidBeads.beadColorMode == 0 && invalidBeads.codeStyle == 0 && invalidBeads.beadSources.isEmpty,
               "invalid choices fall back and unsupported sources stay excluded")

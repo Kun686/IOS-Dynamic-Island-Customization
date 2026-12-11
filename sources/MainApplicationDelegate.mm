@@ -8,17 +8,11 @@
 #import "MainApplicationDelegate.h"
 #import "MainApplication.h"
 #import "RootViewController.h"
-#import "IKForegroundCopy.h"
-#import "IKBeadCopy.h"
-#import "IKPrefs.h"
-
 #import "HUDHelper.h"
 #import "TrollSpeed-Swift.h"
 
 @implementation MainApplicationDelegate {
     RootViewController *_rootViewController;
-    IKLocalSocketListener *_copyListener;
-    NSUInteger _copyActivation;
 }
 
 - (instancetype)init {
@@ -100,19 +94,7 @@
     [self prepareSettingsWindow];
 }
 
-- (void)stopCopyListener {
-    if (!_copyListener) return;
-    ++_copyActivation;
-    [_copyListener invalidate];
-    _copyListener = nil;
-}
-
-- (void)applicationWillResignActive:(UIApplication *)application {
-    [self stopCopyListener];
-}
-
 - (void)applicationDidEnterBackground:(UIApplication *)application {
-    [self stopCopyListener];
     // UIKit snapshots the settings window after this callback returns.
     [self prepareSettingsWindow];
 }
@@ -120,28 +102,8 @@
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     log_debug(OS_LOG_DEFAULT, "- [MainApplicationDelegate applicationDidBecomeActive:%{public}@]", application);
 
-    __weak typeof(self) weakSelf = self;
-    if (!_copyListener) {
-        NSUInteger activation = ++_copyActivation;
-        _copyListener = IKListenForCodeCopy(IKForegroundCopyDirectory, ^NSUInteger{
-            MainApplicationDelegate *owner = weakSelf;
-            if (!owner || owner->_copyActivation != activation ||
-                application.applicationState != UIApplicationStateActive || !application.protectedDataAvailable) return 0;
-            return activation;
-        }, ^BOOL(NSString *code, BOOL sample) {
-            IKPrefs *prefs = IKPrefs.shared;
-            [prefs reload];
-            if (!prefs.enabled || (prefs.beadHideCaptured && UIScreen.mainScreen.isCaptured)) return NO;
-            if (sample) {
-                uint64_t nonce = IKBeadTestNonce();
-                if (!IKBeadSampleAllowsForeground(nonce) || !IKBeadMatchesSample(nonce, code)) return NO;
-            } else if (!prefs.beadsEnabled || !prefs.beadTapCopy) return NO;
-            return [IKWriteCodeText(code) isEqualToString:@"written"];
-        });
-    }
     dispatch_async(dispatch_get_main_queue(), ^(void) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        [strongSelf->_rootViewController reloadMainButtonState];
+        [self->_rootViewController reloadMainButtonState];
     });
 }
 

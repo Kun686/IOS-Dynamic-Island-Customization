@@ -6,7 +6,6 @@
 #define IKPrefsChangedDarwin "com.islandkit.prefs/changed"
 // 设置界面点了某个过渡动画：悬浮进程用当前配置把“出现 → 停留 → 收起”演示一遍
 #define IKDemoTransitionDarwin "com.islandkit.demo/transition"
-#define IKBeadCopyTestDarwin "com.islandkit.beads/copy-test"
 
 // Identifiers in this preference are case-insensitive, including on migration.
 static inline NSArray<NSString *> *IKBeadSourceIDs(void) {
@@ -14,7 +13,6 @@ static inline NSArray<NSString *> *IKBeadSourceIDs(void) {
              @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"];
 }
 #define IKDataDir @"/var/mobile/Library/IslandKit"
-#define IKForegroundCopyDirectory [NSURL fileURLWithPath:[IKDataDir stringByAppendingPathComponent:@"CodeCopy"] isDirectory:YES]
 #define IKPlaybackDirectoryName "Playback"
 
 // 系统各层在 SpringBoard 里的场景层级（iOS 16.6 的 SpringBoard.framework 里读到的常量）：
@@ -36,9 +34,7 @@ typedef struct {
 
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) BOOL notifEnabled;
-@property (nonatomic) BOOL beadsEnabled, beadHaptics, beadHideCaptured, beadTapCopy;
-@property (nonatomic) BOOL beadCopyInForeground;
-@property (nonatomic, readonly) BOOL beadCopyVerified;
+@property (nonatomic) BOOL beadsEnabled, beadHaptics, beadHideCaptured;
 @property (nonatomic, copy) NSSet<NSString *> *beadSources;
 @property (nonatomic) NSInteger beadStay, beadColorMode, codeStyle;
 @property (nonatomic) NSInteger codePlacement;

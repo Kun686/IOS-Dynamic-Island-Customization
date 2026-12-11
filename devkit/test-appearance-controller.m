@@ -2,12 +2,7 @@
 #import "HarnessStubs.h"
 #import "IKPrefs.h"
 #import "IKIslandView.h"
-#import "IKForegroundCopy.h"
 #import <objc/runtime.h>
-#include <spawn.h>
-#include <sys/wait.h>
-extern char **environ;
-
 // Exercise the shipping plist reader and controller against a local fixture.
 static NSString *fixtureDirectory;
 #undef IKDataDir
@@ -17,12 +12,6 @@ static NSString *fixtureDirectory;
 #import "../sources/IKPrefs.m"
 
 @interface IKController (TapFixture)
-- (void)previewBeadCopy:(uint64_t)challenge;
-- (void)tapBeads;
-- (uint64_t)currentCopyChallenge;
-- (NSURL *)foregroundCopyDirectory;
-- (NSString *)frontmostAppForCodeCopy;
-- (BOOL)openAppForCodeCopy:(NSString *)bundle;
 - (void)refreshLyricText;
 - (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
 - (void)tapped:(UITapGestureRecognizer *)gesture;
@@ -47,38 +36,6 @@ static NSString *fixtureDirectory;
 - (CGPoint)velocityInView:(UIView *)view { return self.speed; }
 @end
 
-@interface IKTestCodeTap : UITapGestureRecognizer
-@property (nonatomic) CGPoint targetPoint;
-@end
-@implementation IKTestCodeTap
-- (CGPoint)locationInView:(UIView *)view { return self.targetPoint; }
-@end
-
-// A process-local board lets the real tap handler exercise success and denial
-// without altering the developer's general pasteboard.
-@interface IKFixtureBoard : NSObject
-@property (nonatomic) NSUInteger writes;
-@property (nonatomic) NSInteger changeCount;
-@property (nonatomic) BOOL denied;
-@property (nonatomic) BOOL textOnly;
-@property (nonatomic) BOOL throwOnWrite;
-@property (nonatomic) BOOL hideTextType;
-@property (nonatomic) NSUInteger submittedTypes;
-@property (nonatomic, copy) NSDictionary *item, *options;
-@end
-@implementation IKFixtureBoard
-- (void)setItems:(NSArray *)items options:(NSDictionary *)options {
-    self.writes++;
-    self.submittedTypes = [items.firstObject count];
-    if (self.throwOnWrite) [NSException raise:NSInternalInconsistencyException format:@"fixture write denied"];
-    if (self.denied) return;
-    NSDictionary *item = items.firstObject;
-    self.item = self.textOnly ? @{@"public.utf8-plain-text":item[@"public.utf8-plain-text"]} : item;
-    self.options = options;
-    self.changeCount++;
-}
-- (BOOL)hasStrings { return !self.hideTextType && self.item[@"public.utf8-plain-text"] != nil; }
-@end
 @interface IKFlyByStage (Fixture)
 - (void)pumpAt:(CFTimeInterval)time;
 @end
@@ -109,153 +66,6 @@ static void returnBeads(IKController *controller) {
     [current renderAt:CACurrentMediaTime()+1];
 }
 
-// This second process has its own board. Its receipt is conditional on the
-// exact synthetic text and both clipboard options reaching the writer.
-static int runCopyRecipient(NSString *path, NSString *expected, BOOL expectedSample) {
-    IKFixtureBoard *board = [IKFixtureBoard new];
-    Method general = class_getClassMethod(UIPasteboard.class, @selector(generalPasteboard));
-    method_setImplementation(general, imp_implementationWithBlock(^id(id sender) { return board; }));
-    __block BOOL matched = NO;
-    __attribute__((objc_precise_lifetime)) IKLocalSocketListener *listener =
-        IKListenForCodeCopy([NSURL fileURLWithPath:path], ^NSUInteger{ return 1; }, ^BOOL(NSString *code, BOOL sample) {
-            matched = sample == expectedSample && [IKWriteCodeText(code) isEqual:@"written"] &&
-                [board.item[@"public.utf8-plain-text"] isEqual:expected] && board.writes == 1 && board.submittedTypes == 1 &&
-                [board.options[UIPasteboardOptionLocalOnly] boolValue] &&
-                fabs([board.options[UIPasteboardOptionExpirationDate] timeIntervalSinceNow] - 60) < 1;
-            return matched;
-        });
-    double limit = CACurrentMediaTime() + 5;
-    while (listener && !matched && CACurrentMediaTime() < limit)
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    if (matched) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    return matched ? 0 : 1;
-}
-
-static NSString *sendCopyFixture(NSURL *dir, NSString *(^provide)(void)) {
-    __block NSString *outcome;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *result = IKSendCodeToForeground(dir, YES, provide);
-        dispatch_async(dispatch_get_main_queue(), ^{ outcome = result; });
-    });
-    double deadline = CACurrentMediaTime() + 2;
-    while (!outcome && CACurrentMediaTime() < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
-    return outcome;
-}
-
-static void verifyCopyGuards(void) {
-    char path[] = "/tmp/ik-gate-XXXXXX";
-    check(mkdtemp(path) != NULL, "create the copy guard fixture");
-    NSURL *dir = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:YES relativeToURL:nil];
-    __block NSUInteger activation = 0, reads = 0, writes = 0;
-    __block BOOL allow = NO;
-    __attribute__((objc_precise_lifetime)) IKLocalSocketListener *listener = IKListenForCodeCopy(dir, ^NSUInteger{ return activation; }, ^BOOL(NSString *code, BOOL sample) {
-        writes++;
-        return allow && sample && [code isEqual:@"0aB7C2"];
-    });
-    check(listener != nil, "start the foreground gate fixture");
-    NSString *(^provide)(void) = ^{ ++reads; return @"0aB7C2"; };
-    check([sendCopyFixture(dir, provide) isEqual:@"waiting"] && !reads && !writes,
-          "an inactive app gets neither live text nor a pasteboard write");
-    activation++;
-    check([sendCopyFixture(dir, ^{ ++activation; return provide(); }) isEqual:@"foregroundDenied"] && !writes,
-          "a background and foreground transition during transfer invalidates the prepared write");
-    check([sendCopyFixture(dir, ^NSString *{ return nil; }) isEqual:@"foregroundCancelled"] && !writes,
-          "a withdrawn delivery never writes");
-    check([sendCopyFixture(dir, ^{ return @"123/456"; }) isEqual:@"foregroundCancelled"] && !writes,
-          "a malformed payload cannot become a clipboard item");
-    check([sendCopyFixture(dir, provide) isEqual:@"foregroundDenied"] && writes == 1,
-          "a foreground writer's denial stays visible to the HUD");
-    allow = YES;
-    check([sendCopyFixture(dir, provide) isEqual:@"foregroundWritten"] && writes == 2,
-          "a confirmed foreground receipt preserves case and the leading zero");
-    check(!IKBeadSampleAllowsForeground(1234) && IKBeadSampleAllowsForeground(IKBeadForegroundSampleFlag | 1234) &&
-          IKBeadMatchesSample(IKBeadForegroundSampleFlag | 1234, @"00001234") &&
-          !IKBeadMatchesSample(IKBeadForegroundSampleFlag, @"00000000"),
-          "foreground challenges use the exact sample and a distinct attestation route");
-    listener = nil;
-    [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
-}
-
-static void verifyCopyRecipientIdentity(void) {
-    char path[] = "/tmp/ik-peer-XXXXXX";
-    check(mkdtemp(path) != NULL, "create the untrusted peer fixture");
-    NSURL *dir = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:YES relativeToURL:nil];
-    NSURL *node = [dir URLByAppendingPathComponent:@"ls"];
-    // An unrelated executable owns a well-formed socket under the same uid.
-    char *args[] = {"/usr/bin/python3", "-c",
-        "import socket,sys\ns=socket.socket(socket.AF_UNIX); s.settimeout(4); s.bind(sys.argv[1]); s.listen(1)\n"
-        "p,_=s.accept(); p.settimeout(2); sys.exit(0 if p.recv(1)==b'' else 1)",
-        (char *)node.fileSystemRepresentation, NULL};
-    pid_t child;
-    check(posix_spawn(&child, args[0], NULL, NULL, args, environ) == 0, "launch the unrelated recipient");
-    double deadline = CACurrentMediaTime() + 2;
-    while (access(node.fileSystemRepresentation, F_OK) && CACurrentMediaTime() < deadline)
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    __block BOOL requested = NO;
-    NSString *outcome = sendCopyFixture(dir, ^{ requested = YES; return @"040404"; });
-    int status = -1;
-    waitpid(child, &status, 0);
-    [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
-    check([outcome isEqual:@"foregroundPeer"] && !requested && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-          "the sender refuses another executable before requesting or sending any code");
-    puts("Foreground guards: unrelated receiver got zero bytes; inactive, cancelled and denied writes passed");
-}
-
-static void verifyOneTapForeground(IKController *controller, NSString *expected, BOOL sample,
-                                   NSString *origin, NSString *afterOpen, NSArray<NSString *> *expectedOpens) {
-    char folder[] = "/tmp/ik-copy-XXXXXX";
-    check(mkdtemp(folder) != NULL, "create a short private socket directory");
-    NSURL *directory = [NSURL fileURLWithFileSystemRepresentation:folder isDirectory:YES relativeToURL:nil];
-    Method open = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy:));
-    Method frontmost = class_getInstanceMethod(IKController.class, @selector(frontmostAppForCodeCopy));
-    Method resolve = class_getInstanceMethod(IKController.class, @selector(foregroundCopyDirectory));
-    __block pid_t child = -1;
-    NSMutableArray *opens = [NSMutableArray array];
-    NSString *owner = NSBundle.mainBundle.bundleIdentifier;
-    __block NSString *foreground = origin;
-    BOOL (^startRecipient)(void) = ^BOOL{
-        char exe[4 * MAXPATHLEN];
-        if (proc_pidpath(getpid(), exe, sizeof(exe)) <= 0) return NO;
-        char *args[] = {exe, "--copy-recipient", (char *)directory.fileSystemRepresentation, (char *)expected.UTF8String,
-                        sample ? "sample" : "live", NULL};
-        return posix_spawn(&child, exe, NULL, NULL, args, environ) == 0;
-    };
-    IMP launch = imp_implementationWithBlock(^BOOL(id sender, NSString *bundle) {
-        [opens addObject:bundle];
-        if ([bundle isEqual:owner]) {
-            foreground = afterOpen;
-            return child < 0 && startRecipient();
-        }
-        foreground = bundle;
-        return YES;
-    });
-    IMP active = imp_implementationWithBlock(^id(id sender) { return foreground; });
-    IMP location = imp_implementationWithBlock(^id(id sender) { return directory; });
-    IMP oldOpen = method_setImplementation(open, launch), oldDirectory = method_setImplementation(resolve, location);
-    IMP oldActive = method_setImplementation(frontmost, active);
-    if ([origin isEqual:owner]) check(startRecipient(), "the settings page already has an active writer");
-    check([beads(controller) accessibilityActivate], "first tap accepts the delivery");
-    check([beads(controller).accessibilityHint isEqual:@"正在前台复制"] && ![beads(controller) accessibilityActivate],
-          "the first tap starts the handoff; repeated taps during transfer do not repeat it");
-    int status = -1;
-    double limit = CACurrentMediaTime() + 7;
-    BOOL received = NO;
-    do {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-        received |= [beads(controller).accessibilityLabel isEqual:sample ? @"请回设置粘贴" : @"前台已写入"];
-        if (child > 0 && waitpid(child, &status, WNOHANG) == child) child = -1;
-    } while ((!received || child > 0) && CACurrentMediaTime() < limit);
-    if (child > 0) { kill(child, SIGKILL); waitpid(child, &status, 0); }
-    method_setImplementation(open, oldOpen);
-    method_setImplementation(frontmost, oldActive);
-    method_setImplementation(resolve, oldDirectory);
-    imp_removeBlock(launch); imp_removeBlock(active); imp_removeBlock(location);
-    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-    check(received && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-          "one tap copies the exact text once in the authorized separate writer");
-    check([opens isEqualToArray:expectedOpens], "only a successful live handoff still in settings returns to the known original app");
-}
-
 static BOOL settlesTo(IKIslandView *island, IKState state) {
     double limit = CACurrentMediaTime() + 1.2;
     while (island.state != state && CACurrentMediaTime() < limit)
@@ -265,12 +75,10 @@ static BOOL settlesTo(IKIslandView *island, IKState state) {
 
 static void verifyCodeNotifications(IKController *controller, IKIslandView *island, UIImage *icon) {
     NSString *sms = @"com.apple.MobileSMS", *mail = @"com.apple.mobilemail";
-    NSMutableDictionary *settings = [@{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES,
-        @"beadCopyVerifiedEnvironment":[@"previous-build/" stringByAppendingString:UIDevice.currentDevice.systemVersion]} mutableCopy];
-    check([settings writeToFile:IKPrefsPath atomically:YES], "prepare the previous build's copy settings");
+    NSDictionary *settings = @{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES,
+        @"beadTapCopy":@YES, @"beadCopyInForeground":@YES, @"beadCopyVerifiedEnvironment":@"99/16.6"};
+    check([settings writeToFile:IKPrefsPath atomically:YES], "load an upgrade with every legacy copy option enabled");
     [IKPrefs.shared reload];
-    check(IKPrefs.shared.beadTapCopy && !IKPrefs.shared.beadCopyVerified,
-          "an old build's verification does not change the default tap choice or attest to this build");
     NSUInteger (^deliver)(NSString *, NSString *, NSString *, NSString *) =
         ^NSUInteger(NSString *bundle, NSString *title, NSString *subject, NSString *body) {
             return [controller showNotificationWithBundle:bundle appName:@"App" title:title subtitle:subject message:body avatar:icon
@@ -358,8 +166,6 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [old renderAt:CACurrentMediaTime()+2];
     check(!old.code && [beads(controller).code isEqual:@"003333"] && ![controller isCurrentNotificationToken:first],
           "return finishes before new digits appear");
-    [controller previewBeadCopy:2468];
-    check([beads(controller).code isEqual:@"003333"] && ![controller valueForKey:@"pendingBeads"], "test cannot replace a live code");
     prefs.notifEnabled = YES;
     NSUInteger plain = deliver(sms, @"普通消息", nil, @"通知正文");
     check(plain && settlesTo(island, IKStateNotif) && beads(controller), "ordinary notification coexists with the string");
@@ -367,175 +173,30 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     check(settlesTo(island, IKStateMusicCompact), "music stays compact until beads finish");
     returnBeads(controller);
     check(island.state == IKStateLyric, "restore the live music style after return");
-    [controller previewBeadCopy:0];
-    check(!beads(controller), "an absent sample challenge cannot present a test");
-    [controller previewBeadCopy:2468];
-    check([beads(controller).code isEqual:@"00002468"], "clipboard test shows this request's synthetic code");
-    NSUInteger queued = deliver(sms, @"Sample", nil, @"验证码 000321");
-    [controller previewBeadCopy:3579];
-    [beads(controller) renderAt:CACurrentMediaTime()+2];
-    check([controller isCurrentNotificationToken:queued] && [beads(controller).code isEqual:@"000321"],
-          "another settings request cannot overtake a real code in the queue");
-    IKFixtureBoard *board = [IKFixtureBoard new];
-    board.textOnly = YES;
+    // Count requests for the system board without ever reading its contents.
+    __block NSUInteger boardRequests = 0;
     Method general = class_getClassMethod(UIPasteboard.class, @selector(generalPasteboard));
-    __block BOOL unavailable = NO;
-    IMP fake = imp_implementationWithBlock(^id(id sender) { return unavailable ? nil : board; });
-    IMP original = method_setImplementation(general, fake);
-    Method nonceReader = class_getInstanceMethod(IKController.class, @selector(currentCopyChallenge));
-    __block uint64_t nonce = IKBeadForegroundSampleFlag | 2468;
-    IMP readNonce = imp_implementationWithBlock(^uint64_t(id sender) { return nonce; });
-    IMP originalNonce = method_setImplementation(nonceReader, readNonce);
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    NSString *owner = NSBundle.mainBundle.bundleIdentifier, *editor = @"example.editor";
-    verifyOneTapForeground(controller, @"000321", NO, editor, owner, @[owner, editor]);
-    returnBeads(controller);
-    [controller previewBeadCopy:nonce];
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"00002468", YES, owner, owner, @[]);
-    check(!board.writes, "unverified sample and live deliveries bypass the HUD writer");
-    returnBeads(controller);
-    NSString *environment = IKBeadCopyEnvironment();
-    check(environment.length > 0, "harness supplies the same bundle and OS metadata as the settings reader");
-    settings[@"beadCopyVerifiedEnvironment"] = environment;
-    check([settings writeToFile:IKPrefsPath atomically:YES], "save settings confirmation for this build");
-    [prefs reload];
-    check(prefs.beadCopyVerified && prefs.beadTapCopy, "HUD loads the current verification independently of the switch");
-    board.denied = YES;
-    prefs.codeStyle = 1;
-    deliver(mail, @"D", nil, @"验证码 004444");
-    check(beads(controller).style == IKCodeDisplayStyleReel, "the live HUD instantiates the selected reel style");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO, editor, @"example.new-foreground", @[owner]);
-    returnBeads(controller);
-    [controller previewBeadCopy:nonce];
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"00002468", YES, owner, owner, @[]);
-    check(board.writes == 2, "a verified writer's denial falls through on that same tap for live and sample");
-    returnBeads(controller);
-    settings[@"beadCopyInForeground"] = @YES;
-    check([settings writeToFile:IKPrefsPath atomically:YES], "save one-tap foreground copy");
-    [prefs reload];
-    deliver(mail, @"D", nil, @"验证码 004444");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO, nil, owner, @[owner]);
-    returnBeads(controller);
-    deliver(mail, @"D", nil, @"验证码 004444");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO, @"com.apple.springboard", owner, @[owner]);
-    returnBeads(controller);
-    deliver(mail, @"D", nil, @"验证码 004444");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    verifyOneTapForeground(controller, @"004444", NO, owner, owner, @[]);
-    puts("Foreground return: original app once; sample, switched app, unknown origin, Home and already-active settings passed");
-    check(board.writes == 2, "foreground preference bypasses the denied HUD writer from the first tap");
-    returnBeads(controller);
-    settings[@"beadCopyInForeground"] = @NO;
-    check([settings writeToFile:IKPrefsPath atomically:YES], "reopen direct copy settings");
-    [prefs reload];
-    board.denied = NO;
-    deliver(mail, @"D", nil, @"验证码 004444");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    [beads(controller) accessibilityActivate];
-    check(board.writes == 3 && board.submittedTypes == 1 && [board.options[UIPasteboardOptionLocalOnly] boolValue] &&
-          fabs([board.options[UIPasteboardOptionExpirationDate] timeIntervalSinceNow] - 60) < 1 && [board.item[@"public.utf8-plain-text"] isEqual:@"004444"] &&
-          [beads(controller).accessibilityLabel isEqual:@"已复制"], "a verified direct writer keeps its single-tap receipt");
-    returnBeads(controller);
-    settings[@"beadTapCopy"] = @NO;
-    check([settings writeToFile:IKPrefsPath atomically:YES], "save a copy opt-out on a verified build");
-    [prefs reload];
-    check(!prefs.beadTapCopy && prefs.beadCopyVerified, "an existing verification cannot re-enable copy");
-    for (NSInteger style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStylePennants; style++) {
-        settings[@"codeStyle"] = @(style);
-        settings[@"codePlacement"] = @(style%3);
-        check([settings writeToFile:IKPrefsPath atomically:YES], "save the selected code style");
-        [prefs reload];
-        deliver(sms, @"D", nil, @"验证码 004444");
-        check(beads(controller) && beads(controller).style == style && beads(controller).placement == style%3, "live notifications use the persisted style and placement");
-        [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-        [beads(controller) accessibilityActivate];
-        [beads(controller) renderAt:CACurrentMediaTime()+2];
-        check(board.writes == 3 && !beads(controller), "copy opt-out dismisses on tap without writing");
+    IMP spy = imp_implementationWithBlock(^id(id sender) { ++boardRequests; return nil; });
+    IMP original = method_setImplementation(general, spy);
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStylePennants; ++style) {
+        prefs.codeStyle = style;
+        check(deliver(mail, @"D", nil, @"验证码 004444") != 0, "receive a live code through the notification entry point");
+        IKCodeBeadsView *display = beads(controller);
+        [display renderAt:CACurrentMediaTime()+0.8];
+        [display renderAt:CACurrentMediaTime()+2.1];
+        check(display.style == style && [display.accessibilityHint containsString:@"收回"], "each live style offers dismissal");
+        if (style % 2) check([display accessibilityActivate], "VoiceOver dismisses the number");
+        else [display tap:[UITapGestureRecognizer new]];
+        check(!display.isAccessibilityElement && ![display accessibilityActivate], "a repeated tap cannot start another action");
+        [display renderAt:CACurrentMediaTime()+3];
+        check(!beads(controller) && !display.code && !display.accessibilityValue, "tap fully retires this delivery");
     }
-    prefs.codeStyle = IKCodeDisplayStyleRabbit;
-    deliver(sms, @"E", nil, @"验证码 0aB345");
-    IKCodeBeadsView *rabbit = beads(controller);
-    [rabbit renderAt:CACurrentMediaTime()+0.8];
-    [rabbit renderAt:CACurrentMediaTime()+0.98];
-    prefs.codeStyle = IKCodeDisplayStyleRibbon;
-    deliver(mail, @"F", nil, @"验证码 0C4567");
-    [rabbit renderAt:CACurrentMediaTime()+2];
-    check(rabbit.code == nil && beads(controller).style == IKCodeDisplayStyleRibbon &&
-          [beads(controller).code isEqual:@"0C4567"] && ![rabbit accessibilityActivate],
-          "a replacement drops the old character and tap handler before revealing the new code");
-    returnBeads(controller);
-    nonce = 3579;
-    [controller previewBeadCopy:3579];
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    [beads(controller) accessibilityActivate];
-    NSString *pasted = board.item[@"public.utf8-plain-text"];
-    check(board.writes == 4 && [beads(controller).accessibilityLabel isEqual:@"请回设置粘贴"] && !prefs.beadTapCopy &&
-          IKBeadMatchesSample(3579, pasted) && !IKBeadMatchesSample(2468, pasted) && !IKBeadMatchesSample(0, nil),
-          "only the current sample's exact pasted text passes; testing leaves real-code copying off");
-    returnBeads(controller);
-    [controller previewBeadCopy:nonce];
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    ++nonce;
-    [beads(controller) accessibilityActivate];
-    check(board.writes == 4 && !beads(controller).isAccessibilityElement, "a superseded probe cannot write");
-    returnBeads(controller);
-    board.denied = YES;
-    [controller previewBeadCopy:nonce];
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    [beads(controller) accessibilityActivate];
-    check(board.writes == 5 && [beads(controller).accessibilityHint containsString:@"未确认写入"],
-          "a background-only test reports its own failure without silently verifying the foreground writer");
-    board.denied = NO;
-    returnBeads(controller);
-    prefs.beadTapCopy = YES;
-    Method openApp = class_getInstanceMethod(IKController.class, @selector(openAppForCodeCopy:));
-    Method frontmost = class_getInstanceMethod(IKController.class, @selector(frontmostAppForCodeCopy));
-    IMP previous = imp_implementationWithBlock(^id(id sender) { return editor; });
-    IMP originalFrontmost = method_setImplementation(frontmost, previous);
-    IMP refused = imp_implementationWithBlock(^BOOL(id sender, NSString *bundle) { return NO; });
-    IMP originalOpen = method_setImplementation(openApp, refused);
-    deliver(mail, @"C", nil, @"验证码 003333");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    unavailable = YES;
-    [controller tapBeads];
-    check(board.writes == 5 && [beads(controller).accessibilityHint containsString:@"灵动岛未打开"],
-          "a failed foreground launch preserves the number and a retry");
-    __block NSUInteger launches = 0;
-    beads(controller).onOpenSource = ^BOOL{ launches++; return YES; };
-    IKTestCodeTap *tap = [IKTestCodeTap new];
-    UILabel *issue = [beads(controller) valueForKey:@"failure"];
-    tap.targetPoint = CGPointMake(CGRectGetMaxX(issue.frame)-10, issue.center.y);
-    [beads(controller) tap:tap];
-    check(launches == 1 && board.writes == 5, "the source action does not submit a copy");
-    unavailable = NO;
-    board.throwOnWrite = YES;
-    returnBeads(controller);
-    deliver(mail, @"C", nil, @"验证码 003333");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    [controller tapBeads];
-    check(board.writes == 6 && [beads(controller).code isEqual:@"003333"], "a write exception preserves the code for retry");
-    board.throwOnWrite = NO;
-    board.hideTextType = YES;
-    returnBeads(controller);
-    deliver(mail, @"C", nil, @"验证码 003333");
-    [beads(controller) renderAt:CACurrentMediaTime()+0.8];
-    [controller tapBeads];
-    check(board.writes == 7 && [beads(controller).accessibilityHint containsString:@"灵动岛未打开"],
-          "a changed generation without public text attempts a handoff and never claims success");
     deliver(sms, @"D", nil, @"验证码 004444");
+    IKCodeBeadsView *locked = beads(controller);
     [controller setPreviewScreenLocked:YES];
-    [controller tapBeads];
-    method_setImplementation(openApp, originalOpen); imp_removeBlock(refused);
-    method_setImplementation(frontmost, originalFrontmost); imp_removeBlock(previous);
-    method_setImplementation(nonceReader, originalNonce); imp_removeBlock(readNonce);
-    check(board.writes == 7, "late tap after locking cannot write");
+    check(![locked accessibilityActivate] && boardRequests == 0, "no pasteboard access on any style, repeated tap or lock");
     method_setImplementation(general, original);
-    imp_removeBlock(fake);
+    imp_removeBlock(spy);
     check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
     [controller setPreviewScreenLocked:NO];
     check(!beads(controller), "unlock does not replay a code");
@@ -567,20 +228,13 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [controller dismissNotification];
     NSString *events = [NSString stringWithContentsOfFile:[IKDataDir stringByAppendingPathComponent:@"island.log"]
                                                  encoding:NSUTF8StringEncoding error:nil];
-    check(events.length && ![events containsString:@"003333"] && ![events containsString:@"000321"] &&
-          ![events containsString:@"00003579"] && [events containsString:@"code copy kind=live result=unchanged"] &&
-          [events containsString:@"code copy kind=live result=exception"] && [events containsString:@"code copy kind=live result=unavailable"] &&
-          [events containsString:@"code copy kind=live result=noText"] &&
-          [events containsString:@"code copy kind=sample result=written"], "copy diagnostic records fixed stages without digits");
-    puts("Code HUD: public-text-only board, 13 live styles, one-tap foreground for sample and live, same-tap fallback, opt-out, denied write and retry, source action, sample, capture and lock passed");
+    check(![events containsString:@"003333"] && ![events containsString:@"004444"] && ![events containsString:@"code copy kind="],
+          "display-only delivery does not log codes or copy operations");
+    puts("Code HUD: 13 live styles dismissed, zero clipboard accesses, legacy options, replacement, lock and capture passed");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc == 5 && !strcmp(argv[1], "--copy-recipient"))
-        return runCopyRecipient([NSString stringWithUTF8String:argv[2]], [NSString stringWithUTF8String:argv[3]], !strcmp(argv[4], "sample"));
     if (argc != 2) return 2;
-    verifyCopyGuards();
-    verifyCopyRecipientIdentity();
     fixtureDirectory = [NSString stringWithUTF8String:argv[1]];
     NSDictionary *legacy = @{@"landscapeFlyStyle":@4, @"notifApps":@[@"example.chat"]};
     check([legacy writeToFile:IKPrefsPath atomically:YES], "prepare an old preference file");

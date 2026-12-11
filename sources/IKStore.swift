@@ -311,12 +311,6 @@ struct Settings {
     var beadColor = "#30B0C7"
     var beadHaptics = true
     var beadHideCaptured = true
-    var beadTapCopy = true
-    var beadCopyInForeground = false
-    var beadCopyVerifiedEnvironment = ""
-    var usesForegroundCodeCopy: Bool {
-        IKBeadUsesForeground(beadCopyInForeground, IKBeadCopyEnvironment() == beadCopyVerifiedEnvironment)
-    }
     var lyric = true
     var spin = true
     var pauseStops = true
@@ -472,9 +466,6 @@ struct Settings {
         beadColor = d["beadColor"] as? String ?? beadColor
         beadHaptics = d["beadHaptics"] as? Bool ?? beadHaptics
         beadHideCaptured = d["beadHideCaptured"] as? Bool ?? beadHideCaptured
-        beadTapCopy = d["beadTapCopy"] as? Bool ?? beadTapCopy
-        beadCopyInForeground = d["beadCopyInForeground"] as? Bool ?? false
-        beadCopyVerifiedEnvironment = d["beadCopyVerifiedEnvironment"] as? String ?? ""
         accent = d["accent"] as? String ?? accent
     }
 
@@ -484,9 +475,7 @@ struct Settings {
             "beadsEnabled": beadsEnabled, "beadSources": beadSources.sorted(), "beadStay": beadStay, "codeStyle": codeStyle,
             "codePlacement": codePlacement,
             "beadColorMode": beadColorMode, "beadColor": beadColor, "beadHaptics": beadHaptics,
-            "beadHideCaptured": beadHideCaptured, "beadTapCopy": beadTapCopy,
-            "beadCopyInForeground": beadCopyInForeground,
-            "beadCopyVerifiedEnvironment": beadCopyVerifiedEnvironment,
+            "beadHideCaptured": beadHideCaptured,
             "pauseStops": pauseStops, "lyricLines": lyricLines, "showPastLyrics": showPastLyrics,
             "lyricAlignment": lyricAlignment, "defaultMusicView": defaultMusicView,
             "lyricOffsetX": lyricOffsetX, "lyricOffsetY": lyricOffsetY,
@@ -768,6 +757,9 @@ final class Store: ObservableObject {
     private func persist(_ snapshot: Settings, writeStyle: Bool) -> Bool {
         NotificationEditorTrace.shared.record("prefs.write")
         var merged = NSDictionary(contentsOfFile: preferencesPath) as? [String: Any] ?? [:]
+        for key in ["beadTapCopy", "beadCopyInForeground", "beadCopyVerifiedEnvironment"] {
+            merged.removeValue(forKey: key)
+        }
         for (key, value) in snapshot.dict {
             if key == "defaultMusicView", !writeStyle, merged[key] != nil { continue }
             merged[key] = value

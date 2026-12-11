@@ -456,11 +456,7 @@ enum BeadPicker: String {
 struct BeadSettingsForm: View {
     @Binding var picker: BeadPicker?
     @EnvironmentObject private var store: Store
-    @EnvironmentObject private var hud: HUDRunStatus
-    @Environment(\.scenePhase) private var scenePhase
     @State private var preview = 0
-    @State private var copyChallenge: UInt64 = 0
-    @State private var testMessage: String?
     private let apps = ["信息", "邮件", "Gmail", "Outlook", "QQ 邮箱", "网易邮箱大师"]
 
     private func group<Rows: View>(_ title: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
@@ -487,15 +483,6 @@ struct BeadSettingsForm: View {
         }.buttonStyle(.plain)
     }
 
-    private func startCopyTest(backgroundOnly: Bool = false) {
-        if backgroundOnly && !store.s.beadCopyVerifiedEnvironment.isEmpty { store.s.beadCopyVerifiedEnvironment = "" }
-        copyChallenge = IKBeadBeginCopyTestMode(!backgroundOnly)
-        guard copyChallenge != 0 else { testMessage = "示例请求未送达，请重新测试。"; return }
-        testMessage = nil
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName("com.islandkit.beads/copy-test" as CFString), nil, nil, true)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             group {
@@ -514,7 +501,6 @@ struct BeadSettingsForm: View {
                         .background { PreviewWallpaper() }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .accessibilityLabel("\(BeadPicker.style.label(in: store.s))动效示例")
-                    Text("这里演示动效。要试用剪贴板，请点下方的「测试复制示例号码」。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             group("来源") {
@@ -532,67 +518,12 @@ struct BeadSettingsForm: View {
             group("交互与隐私") {
                 toggle("录屏时隐藏", $store.s.beadHideCaptured)
                 toggle("触感反馈", $store.s.beadHaptics)
-                toggle("点按复制", $store.s.beadTapCopy)
-                if store.s.beadTapCopy { toggle("始终在灵动岛前台复制", $store.s.beadCopyInForeground) }
-                if hud.state == .running {
-                    Button("测试复制示例号码") {
-                        startCopyTest()
-                    }.frame(minHeight: 44)
-                    if !store.s.beadCopyInForeground {
-                        Button("单独测试悬浮窗复制") { startCopyTest(backgroundOnly: true) }.frame(minHeight: 44)
-                    }
-                    if copyChallenge != 0 {
-                        let request = copyChallenge
-                        PasteButton(payloadType: String.self) { strings in
-                            guard scenePhase == .active, copyChallenge == request else { return }
-                            guard strings.count == 1, IKBeadMatchesSample(request, strings.first) else {
-                                testMessage = "粘贴内容与本次示例不符。请重新测试，再粘贴新的示例号码。"
-                                return
-                            }
-                            if IKBeadSampleAllowsForeground(request) {
-                                testMessage = "本次示例号码核对成功。"
-                            } else if let environment = IKBeadCopyEnvironment() {
-                                store.s.beadCopyVerifiedEnvironment = environment
-                                testMessage = "已验证跨应用复制。"
-                            } else {
-                                testMessage = "示例号码相符，未能记录当前版本。"
-                            }
-                            copyChallenge = 0
-                        }.frame(minHeight: 44)
-                    }
-                }
             }
-            Group {
-                if let testMessage { Text(testMessage) }
-                else if copyChallenge != 0 {
-                    Text(IKBeadSampleAllowsForeground(copyChallenge) ? "轻点顶部示例，再点「粘贴」核对号码。" :
-                            "本次单独测试悬浮窗。轻点顶部示例，再点「粘贴」核对号码。")
-                }
-                else if !store.s.beadTapCopy { Text("轻点收到的验证码只会收回。") }
-                else if store.s.beadCopyInForeground {
-                    Text("轻点验证码会打开灵动岛并复制，写入后会尝试返回刚才的应用。如果停在这里，可以手动切回粘贴。")
-                } else if store.s.usesForegroundCodeCopy {
-                    Text("轻点验证码会打开灵动岛并复制，写入后会尝试返回刚才的应用。通过悬浮窗复制测试后，可在原应用直接复制。")
-                } else {
-                    Text("已验证跨应用复制。悬浮窗写入失败时将打开灵动岛完成这次复制。号码在本机剪贴板最多保留一分钟。")
-                }
-            }.font(.footnote).foregroundStyle(.secondary)
+            Text("轻点号码或向上轻扫，可提前收回。").font(.footnote).foregroundStyle(.secondary)
         }
         .padding(16)
         .onChange(of: store.s.codeStyle) { _ in if preview == 0 { preview = 1 } }
         .onChange(of: store.s.codePlacement) { _ in if preview == 0 { preview = 1 } }
-        .onChange(of: store.s.beadTapCopy) { _ in if copyChallenge == 0 { testMessage = nil } }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await hud.refresh(for: .active) }
-        }
-        .task(id: copyChallenge) {
-            let request = copyChallenge
-            guard request != 0 else { return }
-            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
-            guard copyChallenge == request else { return }
-            copyChallenge = 0
-            testMessage = "本次示例已结束，尚未确认跨应用粘贴。"
-        }
     }
 }
 
@@ -614,11 +545,11 @@ struct BeadSample: UIViewRepresentable {
             beads?.frame = bounds
             beads?.islandBottom = island.frame.maxY
             beads?.occupiedIsland = island.frame
-            bringSubviewToFront(island)
         }
     }
     func makeUIView(context: Context) -> Stage {
         let stage = Stage()
+        stage.island.isUserInteractionEnabled = false
         stage.island.backgroundColor = .black
         stage.addSubview(stage.island)
         return stage
@@ -642,8 +573,7 @@ struct BeadSample: UIViewRepresentable {
         stage.addSubview(beads)
         stage.setNeedsLayout()
         stage.layoutIfNeeded()
-        beads.demonstratesCopy = true
-        beads.onTap = { [weak beads] in beads?.showCopyReceipt("动效预览") }
+        beads.hapticsOnTap = settings.beadHaptics
         beads.onEnd = { [weak stage] in stage?.beads = nil }
         beads.start()
     }
@@ -1988,11 +1918,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "拉高胶囊后，本句居中，上下两侧的歌词随播放滚动。可关闭已唱歌词，只够两行时优先显示下一句。",
-        "QQ 音乐暂时停报进度时，已确认的同曲歌词可以跟随系统进度继续播放和回拖。",
-        "只有单句的播放器短暂停报时，本句最多保留三秒播放时间。已匹配的联网歌词可以接续显示。",
+        "验证码改为点按或上滑收回，移除了复制和应用跳转。",
+        "七款角色可以横穿灵动岛，从右侧出现并展开号码。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.77", "设置主程序切出时释放文件锁，改善切回体验"),
+        ("0.7.66", "放大胶囊时本句居中，QQ 音乐暂时停报时接续歌词进度"),
         ("0.7.65", "放大胶囊显示后续歌词，间奏预告下一句，竖屏通知可随手指上推"),
         ("0.7.64", "QQ 音乐回拖时保留已确认的歌词时间轴，多行歌词位置固定"),
         ("0.7.63", "放大歌词胶囊固定行距，歌手颜色可调，竖屏通知可上滑收起"),

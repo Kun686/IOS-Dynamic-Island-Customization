@@ -1416,9 +1416,8 @@ static void testNativeSync(void) {
         [noisy appendString:@"11-29 12:00:14 glass material=transition\n11-29 12:00:15 glass material=meshConfigured\n"];
     [noisy writeToFile:[store stringByAppendingPathComponent:@"island.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     report = [IKMusicCenter playbackDiagnosticReport];
-    check([report containsString:@"code copy kind=live result=foregroundWritten"] && [report containsString:@"code copy kind=live result=unchanged"] &&
-          [report containsString:@"code copy kind=sample result=written"] && ![report containsString:@"private-copy-data"],
-          "clipboard diagnostics export only the enumerated outcome, never payload data");
+    check(![report containsString:@"code copy kind="] && ![report containsString:@"private-copy-data"],
+          "retired clipboard events do not displace playback diagnostics on upgrade");
     check([report containsString:@"glass material=mesh"] && [report containsString:@"glass material=thermal"] &&
           [[report componentsSeparatedByString:@"glass material=meshConfigured"] count] == 2 &&
           ![report containsString:@"glass material=transition"] && ![report containsString:@"unknown-value"],
