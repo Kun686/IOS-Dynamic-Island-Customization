@@ -111,8 +111,10 @@ function require_publisher(PDO $db, bool $secure): void
             ON CONFLICT(address) DO UPDATE SET failures=failures+1')->execute([$address, $now + 300]);
     }
     if ($user !== null || $method === 'POST') { http_response_code(401); }
-    page_start('管理员登录', true);
+    page_start('管理员登录', 'login');
     ?>
+<section class="panel">
+<img src="icon.png" width="64" height="64" alt="灵动岛美化">
 <h1>管理员登录</h1>
 <?php if ($user !== null): ?><p role="alert">账号或密码有误。</p><?php endif ?>
 <form method="post">
@@ -120,7 +122,7 @@ function require_publisher(PDO $db, bool $secure): void
 <label>账号<input name="user" value="admin" autocomplete="username" required></label>
 <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
 <button class="action">登录</button>
-</form></main></body></html>
+</form></section></main></body></html>
 <?php
     exit;
 }

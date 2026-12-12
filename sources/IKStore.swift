@@ -31,15 +31,22 @@ enum IKUpdateError: LocalizedError {
 }
 
 private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
+    let allowImageRedirects: Bool
+
+    init(allowImageRedirects: Bool) { self.allowImageRedirects = allowImageRedirects }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+        // Only standalone image requests may follow HTTPS redirects. The version request carries diagnostics.
+        guard allowImageRedirects, let url = request.url, IKUpdateFeed.httpsURL(url.absoluteString) != nil else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 
 enum IKUsageDiagnostics {
-    static let preference = "IKShareUsageDiagnostics"
-    static let notice = "IKUsageNoticeAcknowledged"
     static let installation = "IKUsageInstallation"
 
     @MainActor private static func installationID(_ defaults: UserDefaults) -> UUID {
@@ -49,12 +56,6 @@ enum IKUsageDiagnostics {
         return id
     }
 
-    @MainActor static func acknowledge(sharing: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(sharing, forKey: preference)
-        if sharing { _ = installationID(defaults) }
-        defaults.set(true, forKey: notice)
-    }
-
     static func diagnosticCode(for identifier: String) -> String? {
         guard let id = UUID(uuidString: identifier) else { return nil }
         let digest = SHA256.hash(data: Data(id.uuidString.lowercased().utf8))
@@ -62,7 +63,6 @@ enum IKUsageDiagnostics {
     }
 
     @MainActor static func headers(defaults: UserDefaults = .standard, version: String, build: Int) -> [String: String] {
-        guard defaults.bool(forKey: notice), defaults.object(forKey: preference) as? Bool != false else { return [:] }
         let id = installationID(defaults)
         var system = utsname()
         let model = uname(&system) == 0 ? withUnsafeBytes(of: &system.machine) {
@@ -159,26 +159,40 @@ enum IKUpdateFeed {
 
     @available(iOS 15.0, *)
     static func fetch(_ endpoint: URL, headers: [String: String] = [:]) async throws -> Manifest {
+        var request = URLRequest(url: endpoint)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        let data = try await read(request, limit: 32_768, image: false)
+        return try decode(data)
+    }
+
+    @available(iOS 15.0, *)
+    static func avatarData(_ url: URL) async throws -> Data {
+        guard httpsURL(url.absoluteString) != nil else { throw IKUpdateError.response }
+        var request = URLRequest(url: url)
+        request.setValue("image/jpeg, image/png, image/webp;q=0.8", forHTTPHeaderField: "Accept")
+        return try await read(request, limit: 4 * 1024 * 1024, image: true)
+    }
+
+    @available(iOS 15.0, *)
+    private static func read(_ request: URLRequest, limit: Int, image: Bool) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
-        var request = URLRequest(url: endpoint)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(allowImageRedirects: image), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              response.expectedContentLength <= 32_768 else { throw IKUpdateError.response }
+              response.expectedContentLength <= limit else { throw IKUpdateError.response }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < 32_768 else { throw IKUpdateError.response }
+            guard data.count < limit else { throw IKUpdateError.response }
             data.append(byte)
         }
-        return try decode(data)
+        return data
     }
 }
 

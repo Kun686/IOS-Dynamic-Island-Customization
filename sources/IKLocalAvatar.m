@@ -331,6 +331,39 @@ static NSData *IKReadImageFile(NSURL *source, NSString **failure) {
     return self;
 }
 
+- (CGContextRef)createThumbnail:(CGImageSourceRef)source CF_RETURNS_RETAINED {
+    if (self.simulatedThumbnailFault == 1) return NULL;
+    CGContextRef thumb = IKBitmapViaThumbnail(source);
+    if (thumb && self.simulatedThumbnailFault == 2) {
+        CGContextSetRGBFillColor(thumb, 0, 0, 0, 1);
+        CGContextFillRect(thumb, CGRectMake(0, 0, IKAvatarMaxPixel, IKAvatarMaxPixel));
+    }
+    return thumb;
+}
+
+- (NSData *)aboutPortraitPNG:(NSData *)data {
+    if (!data.length || data.length > 4 * 1024 * 1024) return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) return nil;
+    int orientation = 1;
+    double width = 0, height = 0;
+    if (CGImageSourceGetCount(source)) IKDescribeSource(source, &orientation, &width, &height);
+    NSData *png = nil;
+    if (width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16e6) {
+        CGContextRef bitmap = [self createThumbnail:source];
+        if (!IKStatsUsable(IKMeasureBitmap(bitmap))) {
+            if (bitmap) CGContextRelease(bitmap);
+            bitmap = IKBitmapViaFullImage(source, orientation, width, height);
+        }
+        if (bitmap) {
+            if (IKStatsUsable(IKMeasureBitmap(bitmap))) png = IKEncodePNG(bitmap);
+            CGContextRelease(bitmap);
+        }
+    }
+    CFRelease(source);
+    return png;
+}
+
 // Shared between the HUD and Settings. Only the most recent DNS name is stored.
 - (NSURL *)observedHostFile {
     return [[_directory URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"douyin-avatar-host.txt"];
@@ -426,11 +459,7 @@ static NSData *IKReadImageFile(NSURL *source, NSString **failure) {
     NSString *origin = IKDescribeSource(source, &orientation, &pixelWidth, &pixelHeight);
 
     // 路径一：缩略图接口
-    CGContextRef thumb = self.simulatedThumbnailFault == 1 ? NULL : IKBitmapViaThumbnail(source);
-    if (thumb && self.simulatedThumbnailFault == 2) {
-        CGContextSetRGBFillColor(thumb, 0, 0, 0, 1);
-        CGContextFillRect(thumb, CGRectMake(0, 0, 1e6, 1e6));
-    }
+    CGContextRef thumb = [self createThumbnail:source];
     IKAvatarStats thumbStats = IKMeasureBitmap(thumb);
     // 路径二：只在路径一没有结果、全黑或全透明时才走
     CGContextRef full = NULL;

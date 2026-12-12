@@ -120,15 +120,18 @@ function package_metadata(string $path): array
     }
 }
 
-function uploaded_portrait(string $path): string
+function portrait_png(string $bytes): string
 {
     if (!function_exists('imagecreatetruecolor')) { throw new InvalidArgumentException('头像上传需要在主机启用 PHP GD 扩展。'); }
-    $info = @getimagesize($path);
-    if (!$info || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG], true) || max($info[0], $info[1]) > 2048) {
-        throw new InvalidArgumentException('请选择边长不超过 2048 像素的 PNG 或 JPEG 图片。');
+    $info = @getimagesizefromstring($bytes);
+    if (!$info || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP, IMAGETYPE_AVIF], true)
+        || min($info[0], $info[1]) < 1 || max($info[0], $info[1]) > 2048) {
+        throw new InvalidArgumentException('请选择边长不超过 2048 像素的图片，推荐使用 PNG 或 JPEG。');
     }
-    $source = $info[2] === IMAGETYPE_PNG ? @imagecreatefrompng($path) : @imagecreatefromjpeg($path);
-    if (!$source) { throw new InvalidArgumentException('图片无法解码。'); }
+    $source = @imagecreatefromstring($bytes);
+    if (!$source || imagesx($source) !== $info[0] || imagesy($source) !== $info[1]) {
+        throw new InvalidArgumentException('图片无法解码，请换用 PNG 或 JPEG。');
+    }
     $side = min(256, $info[0], $info[1]);
     $crop = min($info[0], $info[1]);
     $canvas = imagecreatetruecolor($side, $side);
@@ -142,5 +145,33 @@ function uploaded_portrait(string $path): string
         return ob_get_contents();
     } finally {
         ob_end_clean();
+    }
+}
+
+// The QQ channel endpoint can return AVIF even for a URL without an extension.
+// Only contact that fixed origin on an authenticated save. Other URLs stay direct.
+function channel_portrait(string $url): ?string
+{
+    if ($url === DEFAULT_AVATAR_URL || !str_starts_with($url, 'https://channel.qpic.cn/psc?') ||
+        !valid_https_url($url) || !function_exists('curl_init') || !function_exists('imagecreatetruecolor')) {
+        return null;
+    }
+    $bytes = '';
+    $request = curl_init($url);
+    if (!$request) { return null; }
+    $configured = curl_setopt_array($request, [
+        CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 5,
+        CURLOPT_HTTPHEADER => ['Accept: image/png, image/jpeg, image/webp;q=0.8'],
+        CURLOPT_WRITEFUNCTION => static function ($request, string $chunk) use (&$bytes): int {
+            if (strlen($bytes) + strlen($chunk) > 2 * 1024 * 1024) { return 0; }
+            $bytes .= $chunk;
+            return strlen($chunk);
+        },
+    ]);
+    if (!$configured || !curl_exec($request) || curl_getinfo($request, CURLINFO_RESPONSE_CODE) !== 200) { return null; }
+    try {
+        return portrait_png($bytes);
+    } catch (InvalidArgumentException $e) {
+        return null;
     }
 }

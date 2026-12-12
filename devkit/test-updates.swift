@@ -17,20 +17,15 @@ struct UpdateTests {
                 let defaults = UserDefaults(suiteName: name)!
                 defer { defaults.removePersistentDomain(forName: name) }
                 let url = URL(string: CommandLine.arguments[1])!
-                let beforeNotice = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
-                precondition(beforeNotice.isEmpty && defaults.string(forKey: IKUsageDiagnostics.installation) == nil)
-                _ = try await IKUpdateFeed.fetch(url, headers: beforeNotice)
-                IKUsageDiagnostics.acknowledge(sharing: true, defaults: defaults)
-                let first = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
-                let second = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
+                let first = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.84", build: 106)
+                defaults.set(false, forKey: "IKShareUsageDiagnostics")
+                let second = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.84", build: 106)
                 precondition(first == second && UUID(uuidString: first["X-IK-Installation"]!) != nil)
+                precondition(first.count == 5 && first["X-IK-Build"] == "106" && first["X-IK-Version"] == "0.7.84")
                 _ = try await IKUpdateFeed.fetch(url, headers: first)
                 _ = try await IKUpdateFeed.fetch(url, headers: second)
-                IKUsageDiagnostics.acknowledge(sharing: false, defaults: defaults)
-                let off = IKUsageDiagnostics.headers(defaults: defaults, version: "0.7.82", build: 104)
-                precondition(off.isEmpty)
-                _ = try await IKUpdateFeed.fetch(url, headers: off)
-                print("Swift usage transport: check before notice without identifiers, two acknowledged opens, opt-out passed")
+                _ = try await IKUpdateFeed.fetch(url)
+                print("Swift usage transport: first open, legacy preferences, stable installation and manual check passed")
                 return
             }
             if CommandLine.arguments[2] == "error" {
@@ -67,9 +62,7 @@ struct UpdateTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         precondition(IKUsageDiagnostics.diagnosticCode(for: "98D008FD-6B86-418C-BA12-B8AE2FFA3ACF") == "1DAC654C")
         precondition(IKUsageDiagnostics.diagnosticCode(for: "") == nil)
-        IKUsageDiagnostics.acknowledge(sharing: false, defaults: defaults)
-        precondition(defaults.bool(forKey: IKUsageDiagnostics.notice) && defaults.string(forKey: IKUsageDiagnostics.installation) == nil)
-        IKUsageDiagnostics.acknowledge(sharing: true, defaults: defaults)
+        precondition(defaults.string(forKey: IKUsageDiagnostics.installation) == nil)
         func center(_ installed: Int = 101) -> IKUpdateCenter {
             IKUpdateCenter(pinned: endpoint, build: installed, version: "0.7.82", defaults: defaults, file: file, fetch: { url, headers in
                 precondition(url.absoluteString == endpoint)

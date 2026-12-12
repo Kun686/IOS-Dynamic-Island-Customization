@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface IKLocalAvatar : NSObject
 + (instancetype)shared;
+// 仅解码关于页远程头像，黑图、透明图或解码失败时交给界面使用随包图。
+- (nullable NSData *)aboutPortraitPNG:(NSData *)data NS_SWIFT_NAME(aboutPortraitPNG(_:));
 @property (nonatomic, readonly, copy, nullable) NSString *observedDouyinHost;
 - (void)recordDouyinHost:(NSString *)host;
 - (instancetype)initWithDirectory:(NSURL *)directory;

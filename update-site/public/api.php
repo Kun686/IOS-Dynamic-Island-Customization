@@ -16,8 +16,11 @@ try {
         unset($row['revision'], $row['published_at'], $row['device_support'], $row['system_support']);
     }
     record_app_open($db);
+    $profile = about_profile($db);
+    $portrait = $profile['avatar_digest'] ? asset_url('avatar', $profile['avatar_digest'])
+        : ($profile['avatar_url'] ?: DEFAULT_AVATAR_URL);
     echo json_encode(['schema' => 1, 'appId' => APP_ID, 'release' => $row,
-        'avatarURL' => about_profile($db)['avatar_url'] ?: DEFAULT_AVATAR_URL],
+        'avatarURL' => $portrait],
         JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 } catch (Throwable $e) {
     http_response_code(503);

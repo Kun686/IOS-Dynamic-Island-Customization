@@ -72,8 +72,7 @@ struct IKSettingsLifecycle: ViewModifier {
     @State private var scenePhase = ScenePhase.inactive
     @StateObject private var notificationPreview = NotificationPreviewSession()
     @StateObject private var updates = IKUpdateCenter()
-    @AppStorage(IKUsageDiagnostics.notice) private var noticeRead = false
-    @AppStorage(IKUsageDiagnostics.preference) private var shareUsage = true
+    @State private var updateHeight: PresentationDetent = .large
 
     func body(content: Content) -> some View {
         Group {
@@ -84,16 +83,13 @@ struct IKSettingsLifecycle: ViewModifier {
                 content
                     .sheet(isPresented: Binding(get: { updates.offer && !updates.required }, set: {
                         if !$0 { updates.later() }
-                    })) {
+                    }), onDismiss: { updateHeight = .large }) {
                         ScrollView { IKUpdateNotice(updates: updates) }
-                            .presentationDetents([.medium, .large])
+                            .presentationDetents([.medium, .large], selection: $updateHeight)
                             .presentationDragIndicator(.visible)
                     }
             }
         }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !updates.required && !noticeRead && shareUsage { IKUsageNotice() }
-            }
             .environmentObject(updates)
             .environmentObject(hud)
             .environmentObject(notificationPreview)
@@ -1784,28 +1780,6 @@ struct AppearanceView: View {
 // MARK: - 关于
 
 @available(iOS 16.0, *)
-struct IKUsageNotice: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("使用诊断").font(.subheadline.bold())
-            Text("打开 App 时可发送机型、系统和 App 版本及随机安装标识，供站主结合 IP 排查问题。可随时在「关于」关闭。")
-                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button { IKUsageDiagnostics.acknowledge(sharing: false) } label: {
-                    Text("关闭诊断").frame(minHeight: 44)
-                }
-                Spacer()
-                Button { IKUsageDiagnostics.acknowledge(sharing: true) } label: {
-                    Text("知道了").fontWeight(.semibold).frame(minHeight: 44)
-                }
-            }.font(.subheadline).buttonStyle(.plain).foregroundStyle(.tint)
-        }
-        .padding(.horizontal, 20).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemBackground)).overlay(alignment: .top) { Divider() }
-    }
-}
-
-@available(iOS 16.0, *)
 struct IKUpdateNotes: View {
     let text: String
     @ScaledMetric(relativeTo: .body) private var maximumHeight: CGFloat = 126
@@ -1855,24 +1829,24 @@ struct IKReleaseCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !release.notes.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("本版更新").font(.subheadline.bold())
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("本版更新").font(.headline)
                     IKUpdateNotes(text: release.notes)
                 }
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             Label {
-                Text("下载后在「文件」→「下载」中点安装包，通过「分享」用 TrollStore 安装。直接覆盖旧版会保留设置。")
+                Text("在「文件」→「下载」点开安装包，分享给 TrollStore 安装。覆盖旧版会保留设置。")
                     .fixedSize(horizontal: false, vertical: true)
-            } icon: { Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true) }
-                .font(.subheadline)
+            } icon: { Image(systemName: "folder").accessibilityHidden(true) }
+                .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 3)
             if let target = updates.downloadTarget(for: release) {
                 Button {
                     openURL(target) { opened in updates.downloadOpened(opened, for: release, target: target) }
                 } label: {
-                    Text("下载更新").fontWeight(.semibold).frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).controlSize(.large)
+                    Label("下载更新", systemImage: "arrow.down.circle").fontWeight(.semibold).frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
             }
             if let message = updates.downloadMessage {
                 Text(verbatim: message).font(.footnote).foregroundStyle(.secondary)
@@ -1888,20 +1862,21 @@ struct IKUpdateNotice: View {
     private static let icon = UIImage(named: "icon")
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 12) {
             if let release = updates.newer {
-                HStack(spacing: 12) {
+                VStack(spacing: 8) {
                     Group {
                         if let icon = Self.icon { Image(uiImage: icon).resizable() }
                         else { Image(systemName: "app.fill").resizable().foregroundStyle(.secondary) }
                     }
-                    .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 11)).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(updates.required ? "需要更新" : "发现新版本").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Text(verbatim: updates.versionTransition(to: release)).font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
+                    .frame(width: 68, height: 68).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 3).accessibilityHidden(true)
+                    Text(updates.required ? "需要更新" : "发现新版本").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: updates.versionTransition(to: release))
+                        .font(.system(.subheadline, design: .rounded, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
+                .multilineTextAlignment(.center).padding(.vertical, 10)
                 if updates.required {
                     Text("当前版本已停止使用，安装新版后即可继续。").font(.subheadline)
                 }
@@ -1923,8 +1898,8 @@ struct IKUpdateNotice: View {
             }
             if let message = updates.message { Text(message).foregroundStyle(.secondary) }
         }
-        .frame(maxWidth: 440, alignment: .leading)
-        .padding(24).frame(maxWidth: .infinity)
+        .frame(maxWidth: 440)
+        .padding(20).frame(maxWidth: .infinity)
     }
 }
 
@@ -1932,32 +1907,44 @@ struct IKUpdateNotice: View {
 struct IKAboutUpdateInfo: View {
     @ObservedObject var updates: IKUpdateCenter
     let version: String
-    private static let bundledAvatar = Bundle.main.url(forResource: "AboutAvatar", withExtension: "png",
-                                                       subdirectory: "Settings.bundle").flatMap { UIImage(contentsOfFile: $0.path) }
+    @State private var portrait: (url: URL, image: UIImage)?
+    static let bundledAvatar = Bundle.main.url(forResource: "AboutAvatar", withExtension: "png",
+                                               subdirectory: "Settings.bundle").flatMap { UIImage(contentsOfFile: $0.path) }
 
-    @ViewBuilder private var defaultPortrait: some View {
-        if let image = Self.bundledAvatar { Image(uiImage: image).resizable().scaledToFill() }
-        else { Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary) }
+    private var avatar: UIImage? {
+        if let portrait, portrait.url == updates.avatarURL { return portrait.image }
+        return Self.bundledAvatar
+    }
+
+    private func refreshAvatar() async {
+        let url = updates.avatarURL
+        guard url != IKUpdateFeed.defaultAvatarURL else { portrait = nil; return }
+        let png = await Self.loadPortrait(url)
+        guard !Task.isCancelled, url == updates.avatarURL else { return }
+        portrait = png.flatMap { UIImage(data: $0) }.map { (url, $0) }
+    }
+
+    nonisolated static func loadPortrait(_ url: URL) async -> Data? {
+        guard let data = try? await IKUpdateFeed.avatarData(url), !Task.isCancelled else { return nil }
+        return IKLocalAvatar.shared().aboutPortraitPNG(data)
     }
 
     var body: some View {
         HStack(spacing: 12) {
             Group {
-                if updates.avatarURL == IKUpdateFeed.defaultAvatarURL && Self.bundledAvatar != nil {
-                    defaultPortrait
+                if let avatar {
+                    Image(uiImage: avatar).renderingMode(.original).resizable().scaledToFill()
                 } else {
-                    AsyncImage(url: updates.avatarURL) { phase in
-                        if let image = phase.image { image.resizable().scaledToFill() }
-                        else { defaultPortrait }
-                    }
+                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 48, height: 48).clipShape(Circle()).accessibilityHidden(true)
+            .frame(width: 56, height: 56).clipShape(Circle()).accessibilityHidden(true)
+            .task(id: updates.checkedAt) { await refreshAvatar() }
             VStack(alignment: .leading, spacing: 3) {
                 Text("灵动岛美化").font(.headline)
                 Text(verbatim: version).font(.subheadline).foregroundStyle(.secondary)
             }
-        }
+        }.padding(.vertical, 6)
         if !updates.address.isEmpty {
             Button {
                 Task { await updates.check(manually: true) }
@@ -1985,7 +1972,6 @@ struct IKAboutUpdateInfo: View {
 struct AboutView: View {
     @State private var copied = false
     @State private var copiedCode = false
-    @AppStorage(IKUsageDiagnostics.preference) private var shareUsage = true
     @AppStorage(IKUsageDiagnostics.installation) private var installation = ""
     @EnvironmentObject private var updates: IKUpdateCenter
     @State private var history = false
@@ -2026,9 +2012,6 @@ struct AboutView: View {
 
             Section {
                 if let page = IKUpdateFeed.sitePage(updates.address) { Link("版本下载页", destination: page) }
-                Toggle("分享使用诊断", isOn: Binding(get: { shareUsage }, set: {
-                    IKUsageDiagnostics.acknowledge(sharing: $0)
-                }))
                 if let code = IKUsageDiagnostics.diagnosticCode(for: installation) {
                     LabeledContent("诊断编号") {
                         Text(verbatim: code).font(.body.monospacedDigit()).textSelection(.enabled)
@@ -2039,7 +2022,7 @@ struct AboutView: View {
                     }
                 }
             } footer: {
-                Text("反馈问题时可把诊断编号告诉站主，用来查找最近 90 天的打开记录。分享的内容包括 IP、机型、iOS 和 App 版本，随机安装标识的摘要用于累计去重。关闭后仍可检查更新。")
+                Text("反馈问题时可提供诊断编号。打开或重新进入 App 时，更新站会记录 IP、机型、iOS 和 App 版本，用于排查问题。明细保存 90 天，随机安装标识的摘要用于累计去重。")
             }
 
             Section {
@@ -2140,10 +2123,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "更新提示显示新旧版本和覆盖安装步骤。电脑上的下载页可扫码转到 iPhone。",
-        "首次打开会提示使用诊断。反馈问题时，可在「关于」复制诊断编号。",
+        "更新提示默认展开，方便选择稍后或跳过。",
+        "修复更换头像后显示黑图的问题。",
+        "打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.83", "更新提示增加安装步骤，电脑下载页可扫码，关于页可复制诊断编号"),
         ("0.7.82", "下载页提供安装步骤，后台支持上传安装包、头像及查看使用诊断"),
         ("0.7.81", "内置官方更新站，重新打开 App 检查版本，关于头像由后台设置"),
         ("0.7.80", "更新站离线时沿用已知策略，可选更新可稍后提醒"),

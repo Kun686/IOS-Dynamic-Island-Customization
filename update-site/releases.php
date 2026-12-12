@@ -149,30 +149,33 @@ function valid_https_url(string $url): bool
 
 function about_profile(PDO $db): array
 {
-    return $db->query('SELECT avatar_url, avatar_revision FROM site WHERE id=1')->fetch(PDO::FETCH_ASSOC);
+    return $db->query("SELECT avatar_url, avatar_revision, (SELECT digest FROM assets WHERE kind='avatar') AS avatar_digest
+                       FROM site WHERE id=1")->fetch(PDO::FETCH_ASSOC);
 }
 
-function save_avatar(PDO $db, array $input, ?string $image = null): void
+function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLink = false): void
 {
     $digest = $image === null ? null : hash('sha256', $image);
-    $url = $digest !== null ? asset_url('avatar', $digest)
+    // A converted QQ portrait keeps its editable source link alongside the PNG.
+    $url = $digest !== null && !$fromLink ? asset_url('avatar', $digest)
         : (is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null);
     if ($url === null || ($url !== '' && !valid_https_url($url))) {
         throw new InvalidArgumentException('请填写 HTTPS 图片链接，或留空恢复默认头像。');
     }
     $revision = filter_var($input['avatar_revision'] ?? null, FILTER_VALIDATE_INT);
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
+        $previous = about_profile($db);
         $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
         $stmt->execute([$url, $revision === false ? -1 : $revision]);
         if ($stmt->rowCount() !== 1) {
             throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
         }
         if ($image !== null) { store_asset($db, 'avatar', $digest, $image); }
-        else { $db->prepare("DELETE FROM assets WHERE kind='avatar' AND ? != (? || digest)")->execute([$url, SITE_ORIGIN . '/avatar.php?file=']); }
-        $db->commit();
+        elseif ($url !== $previous['avatar_url']) { $db->exec("DELETE FROM assets WHERE kind='avatar'"); }
+        $db->exec('COMMIT');
     } catch (Throwable $e) {
-        $db->rollBack();
+        $db->exec('ROLLBACK');
         throw $e;
     }
 }
@@ -271,20 +274,37 @@ function h(string $s): string
     return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-function site_headers(): void
+function site_headers(bool $publisher = false): void
 {
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: no-referrer');
-    header("Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    $scripts = $publisher ? "; script-src 'self'" : '';
+    header("Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" . $scripts);
 }
 
-function page_start(string $title, bool $admin = false): void
+function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛美化</title><link rel="stylesheet" href="style.css"></head><body>
-<?php if ($admin): ?><header><a class="brand" href="admin.php"><i aria-hidden="true"></i>版本管理</a><a href="./">查看下载页</a></header><?php endif ?>
-<main class="<?=$admin ? 'console' : 'download-page'?>">
+<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=106">
+<?php if ($view === 'console'): ?><script src="admin.js?v=106" defer></script><?php endif ?>
+</head><body>
+<main class="<?=h($view)?>">
+<?php
+}
+
+function console_start(string $tab): void
+{
+    $tabs = ['publish'=>'发布版本', 'stats'=>'下载与使用', 'avatar'=>'关于页头像', 'account'=>'账号'];
+    page_start($tabs[$tab], 'console');
+?>
+<header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛美化</a>
+<a class="visit" href="./" target="_blank" rel="noopener">查看下载页 <span aria-hidden="true">↗</span></a></header>
+<nav aria-label="后台功能">
+<?php foreach ($tabs as $key => $label): ?>
+<a href="?tab=<?=$key?>"<?=$key === $tab ? ' aria-current="page"' : ''?>><?=$label?></a>
+<?php endforeach ?>
+</nav>
 <?php
 }

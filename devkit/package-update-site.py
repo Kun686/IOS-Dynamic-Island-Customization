@@ -28,7 +28,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "更新时可查看新旧版本和覆盖安装方法。\n电脑下载页支持扫码转到 iPhone，反馈问题时可在「关于」复制诊断编号。", "sha256": digest}
+               "notes": "更新提示默认展开，方便选择稍后或跳过。\n修复更换头像后显示黑图的问题。\n打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
@@ -37,7 +37,7 @@ def package(app, output):
     output.mkdir(parents=True, exist_ok=True)
     site = Path(__file__).resolve().parents[1] / "update-site"
     files = ["README.md", "releases.php", "admin-auth.php", "uploads.php", "activity.php", "activity-report.php",
-             "data/.htaccess", "public/admin.php", "public/api.php", "public/download.php", "public/avatar.php",
+             "data/.htaccess", "public/admin.php", "public/admin.js", "public/api.php", "public/download.php", "public/avatar.php",
              "public/index.php", "public/style.css", "public/icon.png", "public/download-qr.png"]
     with tempfile.TemporaryDirectory(dir=output) as work:
         login = Path(work) / f"更新站管理员_{version}.txt"

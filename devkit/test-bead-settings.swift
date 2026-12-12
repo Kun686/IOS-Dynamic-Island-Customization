@@ -162,19 +162,43 @@ struct BeadSettingsCapture {
         print("Display-only settings: no copy or paste controls on fresh/upgrade with HUD on/off; legacy keys retired on save")
     }
 
+    @MainActor static func checkPortrait() throws {
+        let avatar = IKLocalAvatar.shared()
+        let bundled = try Data(contentsOf: URL(fileURLWithPath: "Resources/Settings.bundle/AboutAvatar.png"))
+        precondition(IKAboutUpdateInfo.bundledAvatar != nil && avatar.aboutPortraitPNG(bundled) != nil)
+        let jpeg = UIImage(named: "icon")!.jpegData(compressionQuality: 0.9)!
+        let normal = avatar.aboutPortraitPNG(jpeg)
+        precondition(normal != nil && normal != avatar.aboutPortraitPNG(bundled))
+        avatar.setValue(2, forKey: "simulatedThumbnailFault")
+        defer { avatar.setValue(0, forKey: "simulatedThumbnailFault") }
+        let recovered = avatar.aboutPortraitPNG(jpeg)
+        precondition(recovered != nil && UIImage(data: recovered!)?.size.width == 160)
+        avatar.setValue(0, forKey: "simulatedThumbnailFault")
+        for color in [UIColor.black, .clear] {
+            let empty = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { ctx in
+                color.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            }
+            precondition(avatar.aboutPortraitPNG(empty) == nil)
+        }
+        precondition(avatar.aboutPortraitPNG(Data("<html>403</html>".utf8)) == nil)
+        precondition(avatar.aboutPortraitPNG(Data(repeating: 0, count: 4 * 1024 * 1024 + 1)) == nil)
+        print("About portrait: bundled PNG, JPEG, simulated black thumbnail recovery, black/transparent/HTML/oversize fallback passed")
+    }
+
     @MainActor static func checkUpdateNotice(file: URL) async throws {
         let address = "https://updates.example.test/api.php"
         precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 104, version: "0.7.82", file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.83", build: 105, required: required,
+            let policy = IKUpdateCenter(pinned: address, build: 105, version: "0.7.83", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.84", build: 106, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("0.7.82→0.7.83"), text.contains("TrollStore"), text.contains("保留设置"),
-                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("扫码转到iPhone"), text.contains("跳过此版本") == !required,
+            guard text.contains("0.7.83→0.7.84"), text.contains("TrollStore"), text.contains("保留设置"),
+                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("诊断编号"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
@@ -195,12 +219,8 @@ struct BeadSettingsCapture {
             if !required {
                 await policy.check(manually: true)
                 let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.79 (101)") }.frame(width: 390))
-                precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") && about.contains("下载更新") && about.contains("扫码转到iPhone"))
+                precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") && about.contains("下载更新") && about.contains("诊断编号"))
             }
-        }
-        let notice = try renderedText(IKUsageNotice().frame(width: 320).fixedSize(horizontal: false, vertical: true))
-        guard notice.contains("关闭诊断"), notice.contains("知道了") else {
-            throw NSError(domain: "Usage notice", code: 1, userInfo: [NSLocalizedDescriptionKey: notice])
         }
         let longNotes = (1...30).map { "第 \($0) 条更新说明" }.joined(separator: "\n")
         let item = IKRelease(version: "0.8.0", build: 110, required: false, downloadURL: URL(string: address)!, notes: longNotes)
@@ -209,7 +229,7 @@ struct BeadSettingsCapture {
         let actions = try renderedText(IKUpdateNotice(updates: long).frame(width: 390).fixedSize(horizontal: false, vertical: true))
         precondition(["TrollStore", "下载更新", "以后再说", "跳过此版本"].allSatisfy(actions.contains))
         func notesSize(_ text: String) -> CGSize {
-            let width: CGFloat = 314 // 390 pt sheet minus its horizontal insets and card padding
+            let width: CGFloat = 318 // 390 pt sheet minus its horizontal insets and card padding
             let host = UIHostingController(rootView: IKUpdateNotes(text: text).frame(width: width)
                 .fixedSize(horizontal: false, vertical: true))
             return host.sizeThatFits(in: CGSize(width: width, height: 720))
@@ -229,7 +249,7 @@ struct BeadSettingsCapture {
         precondition(scroll.bounds.contains(CGPoint(x: lastLine.midX, y: lastLine.midY)) &&
                      scroll.caretRect(for: scroll.beginningOfDocument).maxY < scroll.bounds.minY)
         print("Long release notes: \(Int(viewport.height)) pt viewport, \(Int(scroll.contentSize.height)) pt content, line 30 visible at end")
-        print("Rendered update UI: version transition, installation, handoff feedback, optional/mandatory actions and first-run notice passed")
+        print("Rendered update UI: version transition, installation, handoff feedback and optional/mandatory actions passed")
     }
 
     @MainActor static func main() async throws {
@@ -239,6 +259,7 @@ struct BeadSettingsCapture {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let policyFile = fixture.appendingPathExtension("updates")
         defer { try? FileManager.default.removeItem(at: policyFile) }
+        try checkPortrait()
         try await checkUpdateNotice(file: policyFile)
         let store = Store(preferencesPath: fixture.path)
         store.s.beadsEnabled = true

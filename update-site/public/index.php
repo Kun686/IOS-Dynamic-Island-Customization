@@ -13,7 +13,7 @@ try {
 }
 page_start('版本下载');
 ?>
-<div class="identity"><img src="icon.png" width="76" height="76" alt="">
+<div class="identity"><img src="icon.png" width="68" height="68" alt="">
 <div><h1>灵动岛美化</h1><p>在灵动岛上看歌词、通知和验证码。</p></div></div>
 <?php if (isset($error)): ?><section><h2>暂时无法读取版本</h2><p><a href="./">重新加载</a></p></section>
 <?php elseif (!$row): ?><section><h2>尚未发布版本</h2><p>有新版时可以在这里下载。</p></section>
@@ -27,18 +27,19 @@ page_start('版本下载');
 <?php if ($row['required']): ?><p class="important"><strong>重要更新</strong> · 旧版需更新后才能继续使用</p><?php endif ?>
 <p class="device-support"><?=h($row['device_support'])?></p>
 <details class="system-support"><summary>支持的系统</summary><p><?=h($row['system_support'])?></p></details>
-<a class="action" href="<?=h(download_href($row))?>">下载安装包 <span aria-hidden="true">↓</span></a>
+<a class="action" href="<?=h(download_href($row))?>"><span aria-hidden="true">↓</span> 下载安装包</a>
 <small class="install-hint">下载后用 TrollStore 安装。已装旧版可直接覆盖，设置会保留。</small>
 <?php if (strtolower(parse_url($row['downloadURL'], PHP_URL_HOST)) !== 'sq.momowa.cn'): ?>
 <small>文件来源 <?=h(parse_url($row['downloadURL'], PHP_URL_HOST))?></small><?php endif ?>
 </div><figure class="scan"><img src="download-qr.png" alt="灵动岛美化官方下载页二维码" width="132" height="132">
 <figcaption>用 iPhone 扫码打开本页</figcaption></figure></div>
+<div class="guide">
 <?php if ($row['notes'] !== ''): ?><section><h2>本版更新</h2><p class="notes"><?=h($row['notes'])?></p></section><?php endif ?>
 <section><h2>如何安装</h2><ol class="install-steps" role="list">
 <li>在 iPhone 上点「下载安装包」。</li><li>打开「文件」，进入「下载」。</li>
-<li>点安装包，选择「分享」→ TrollStore →「安装」。</li></ol></section>
+<li>点安装包，选择「分享」→ TrollStore →「安装」。</li></ol></section></div>
 <section class="more-info"><h2>更多信息</h2>
 <?php if ($row['sha256'] !== ''): ?><details><summary>检查文件完整性</summary><p>可以使用以下 SHA-256 核对下载的安装包。</p><code class="digest"><?=h($row['sha256'])?></code></details><?php endif ?>
-<details><summary>隐私说明</summary><p>本站统计下载开始次数。从 0.7.83 起，确认使用诊断后，打开 App 时可发送随机安装标识、机型、iOS 和 App 版本。可在「关于」关闭。站主可查看最近 90 天的 IP、时间和设备记录。累计安装数按安装标识摘要去重。</p></details></section>
+<details><summary>隐私说明</summary><p>本站统计下载开始次数。从 0.7.84 起，首次打开和重新进入 App 时会自动发送随机安装标识、机型、iOS 和 App 版本。站主可查看最近 90 天的 IP、时间和设备记录，用于排查问题。累计安装数按安装标识摘要去重。</p></details></section>
 <?php endif ?>
 </main></body></html>
