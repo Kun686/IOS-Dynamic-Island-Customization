@@ -123,6 +123,8 @@ def exercise(base, password, client, database):
     publish(dict(draft, sha256="invalid"), 422)
     publish(dict(draft, device_support=" "), 422)
     publish(dict(draft, system_support="x" * 201), 422)
+    assert "请勾选确认" in publish(dict(draft, mode="required"), 422)
+    assert json.loads(request("/api.php"))["release"] is None
     assert "已发布" in publish(draft)
     policy(102, False)
     page = request("/")
@@ -134,17 +136,29 @@ def exercise(base, password, client, database):
     with sqlite3.connect(database) as db:
         assert abs(db.execute("SELECT published_at FROM release").fetchone()[0] - time.time()) < 60
         db.execute("UPDATE release SET published_at=1704067200")
-    publish(dict(draft, **fields()) | {"mode": "required", "device_support": "iPhone & TrollStore", "system_support": "适配的系统版本"})
+    mandatory = draft | fields() | {"mode": "required", "device_support": "iPhone & TrollStore <iPhone 14 Pro Max>",
+                                    "system_support": "适配的系统版本"}
+    rejected = publish(mandatory, 422)
+    assert "低于构建 102" in rejected and 'name="confirm_required"' in rejected and 'value="required" checked' in rejected
+    for value in ["0", "yes", ""]:
+        assert "请勾选确认" in publish(dict(mandatory, confirm_required=value), 422)
+    assert fields()["revision"] == mandatory["revision"] and "重要更新" not in request("/")
+    publish(dict(mandatory, confirm_required="1"))
+    publish(dict(mandatory, confirm_required="1"), 409)
     policy(102, True)
+    publish(mandatory | fields() | {"notes": "修订说明"})
     edited = request("/")
-    assert all(s in edited for s in ["重要更新", "iPhone &amp; TrollStore", "适配的系统版本", "2024 年 1 月 1 日"])
+    assert all(s in edited for s in ["重要更新", "修订说明", "iPhone &amp; TrollStore", "适配的系统版本", "2024 年 1 月 1 日",
+                                     '&lt;<span class="keep">iPhone 14 Pro Max</span>&gt;'])
+    assert "请勾选确认" in publish(mandatory | fields() | {"build": "103"}, 422)
+    policy(102, True)
     publish(dict(avatar_fields(), action="avatar", avatar_url=avatar))
     policy(102, True, avatar)
     publish(dict(avatar_fields(), action="avatar", avatar_url=""))
     publish(dict(draft, **fields()) | {"build": "101"}, 422)
     publish(dict(draft, **fields()))
     policy(102, False)
-    publish(dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required"})
+    publish(dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required", "confirm_required": "1"})
     policy(103, True)
     large = dict(draft, **fields()) | {"build": "1030", "version": "0.8.0"}
     assert "再次输入要发布的构建号" in publish(large, 422)
@@ -216,9 +230,32 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     request("/" + external, expected=410)
     upload(first, {"package": ("stale.tipa", package_fixture(106))}, 409)
     change = dict(fields(), mode="required", notes="核对构建")
-    assert "再次输入" in upload(change, {"package": ("high.ipa", package_fixture(305, xml=True))}, 422)
+    high = {"package": ("high.ipa", package_fixture(305, xml=True))}
+    assert "再次输入" in upload(change, high, 422)
+    assert "再次输入" in upload(dict(change, confirm_required="1"), high, 422)
+    missing = upload(dict(change, confirm_build="305"), high, 422)
+    assert "低于构建 305" in missing and 'name="expect_package"' in missing and 'name="confirm_build"' in missing
     assert manifest()["release"] == data
-    upload(dict(change, confirm_build="305"), {"package": ("high.ipa", package_fixture(305, xml=True))})
+    upload(dict(change, confirm_build="305", confirm_required="1"), high)
+    required = manifest()["release"]
+    assert required["required"] and required["build"] == 305
+    # The uploaded bundle, not the posted value from the existing forced release, defines the threshold.
+    next_package = {"package": ("new.tipa", package_fixture(306))}
+    posted = dict(fields(), mode="required", build="305", notes="新包")
+    preview = dict(action='inspect_package', csrf=posted['csrf'])
+    upload(dict(preview, csrf='invalid'), next_package, 403)
+    upload(preview, {'package': ('wrong.tipa', package_fixture(306, app_id='another.app'))}, 422)
+    upload(preview, {'package': ('empty.tipa', package_fixture(0))}, 422)
+    assert json.loads(upload(preview, next_package)) == {'build': 306}
+    confirmed = dict(posted, reviewed_build='306', confirm_required='1')
+    assert '与预览时不同' in upload(confirmed, {'package': ('changed.tipa', package_fixture(307))}, 422)
+    print('Mandatory package preview: CSRF, bundle ID, invalid build, actual build 306 and changed file rejected before commit')
+    assert "低于构建 306" in upload(posted, next_package, 422)
+    assert manifest()["release"] == required and fields()["revision"] == posted["revision"]
+    assert request(local(required['downloadURL']), binary=True, extra_headers={"Range": "bytes=1-8"}, expected=206) == high["package"][1][1:9]
+    upload(confirmed, next_package)
+    assert manifest()["release"]["build"] == 306
+    print("Mandatory confirmation: first publish, optional switch, unchanged mandate, build jump, package override, atomic rejection and stale replay passed")
     request(path, expected=410)
 
     avatar = avatar_fields() | {"action": "avatar"}
@@ -257,11 +294,22 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     assert channel in request('/admin.php?tab=avatar', authenticated=True)
     replacement = local(manifest()['avatarURL'])
     assert request(replacement, binary=True).startswith(b'\x89PNG\r\n\x1a\n')
+    def save_link(link):
+        return request('/admin.php', avatar_fields() | {'action': 'avatar', 'avatar_url': link}, authenticated=True)
+
+    # The test server runs without curl_init. Exercise both outcomes of a failed conversion.
+    retained = save_link(channel)
+    assert '未能转存为 PNG' in retained and '已沿用' in retained and local(manifest()['avatarURL']) == replacement
+    other = channel + '-changed'
+    failed = save_link(other)
+    assert '部分设备可能显示默认头像' in failed and '建议直接上传 PNG 或 JPEG' in failed and manifest()['avatarURL'] == other
     remote = 'https://images.example.test/new.jpg?revision=2'
-    request('/admin.php', avatar_fields() | {'action': 'avatar', 'avatar_url': remote}, authenticated=True)
+    assert '未能转存' not in save_link(remote)
     assert manifest()['avatarURL'] == remote
     request(replacement, expected=404)
-    request("/admin.php", avatar_fields() | {"action": "avatar", "avatar_url": ""}, authenticated=True)
+    assert '未能转存' not in save_link('')
+    assert '未能转存' not in save_link(manifest()['avatarURL'])
+    print('QQ avatar: conversion failure notice, retained PNG, direct, default and ordinary HTTPS links passed')
     request(portrait, expected=404)
     restored = draft | fields() | {"confirm_build": "102"}
     request("/admin.php", restored, authenticated=True)
@@ -314,7 +362,7 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
 
 
 @contextmanager
-def serve(site, tmp, env):
+def serve(site, tmp, env, *, disable_curl=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -323,7 +371,8 @@ def serve(site, tmp, env):
     router.write_text("<?php if ($_SERVER['REQUEST_URI'] === '/test-redirect') { "
                       "header('Location: /api.php', true, 302); return true; } return false;")
     with (tmp / "php.log").open("ab") as log:
-        server = subprocess.Popen(["php", "-d", f"session.save_path={tmp}", "-S", addr, "-t", str(site / "public"), str(router)],
+        options = ["-d", "disable_functions=curl_init"] if disable_curl else []
+        server = subprocess.Popen(["php", *options, "-d", f"session.save_path={tmp}", "-S", addr, "-t", str(site / "public"), str(router)],
                                   env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         try:
             for _ in range(50):
@@ -389,9 +438,9 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105)
+            assert old_build in (103, 104, 105, 106)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
@@ -425,6 +474,8 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
 
 def main():
     root = Path(__file__).resolve().parents[1]
+    info = plistlib.loads((root / 'Resources/Info.plist').read_bytes())
+    version, build = info['CFBundleShortVersionString'], int(info['CFBundleVersion'])
     with tempfile.TemporaryDirectory(prefix="ik-release-") as work:
         tmp = Path(work)
         database = tmp / "release.db"
@@ -439,9 +490,9 @@ def main():
             password = secrets.token_urlsafe(24)
             with serve(tmp / "update-site", tmp, dict(env, IK_UPDATE_ADMIN_PASSWORD=password)) as base:
                 headers = {"X-IK-Installation": "98d008fd-6b86-418c-ba12-b8ae2ffa3acf", "X-IK-Model": "iPhone15,3",
-                           "X-IK-Version": "0.7.84", "X-IK-Build": "106", "X-IK-iOS": "16.6"}
+                           "X-IK-Version": version, "X-IK-Build": str(build), "X-IK-iOS": "16.6"}
                 with urllib.request.urlopen(urllib.request.Request(base+"/api.php", headers=headers), timeout=6) as resp:
-                    assert json.load(resp)["release"]["build"] == 106
+                    assert json.load(resp)["release"]["build"] == build
                 with sqlite3.connect(database) as db:
                     now = int(time.time())
                     for age, count in enumerate([7, 12, 9, 5, 8, 6, 4, 7, 3, 4, 6, 2, 4, 1]):
@@ -451,11 +502,13 @@ def main():
                             db.execute("INSERT INTO activity (stamp,kind,installation,address,model,os,version,build) "
                                        "VALUES (?, 'open', ?, ?, ?, '16.6', ?, ?)",
                                        (now - age * 86400, identifier, f'192.0.2.{item + 1}', 'iPhone15,2' if item % 2 else 'iPhone15,3',
-                                        '0.7.84' if age < 2 else '0.7.83', 106 if age < 2 else 105))
+                                        version if age < 2 else '0.7.84', build if age < 2 else 106))
                     db.execute("INSERT INTO activity (stamp,kind,address,model,os,version,build) "
-                               "VALUES (?, 'download', '192.0.2.10', 'iPhone', '17.0', '0.7.84', 106)", (now,))
+                               "VALUES (?, 'download', '192.0.2.10', 'iPhone', '17.0', ?, ?)", (now, version, build))
                     db.execute("UPDATE totals SET downloads=1")
-                subprocess.run([sys.argv[3], base + "/", sys.argv[4]], env=dict(os.environ, IK_LAYOUT_PASSWORD=password),
+                fixture = base64.b64encode(package_fixture(111)).decode()
+                subprocess.run([sys.argv[3], base + "/", sys.argv[4]],
+                               env=dict(os.environ, IK_LAYOUT_PASSWORD=password, IK_LAYOUT_PACKAGE=fixture),
                                check=True, timeout=50)
             return
         if len(sys.argv) in (4, 6) and sys.argv[1] == "--deployment":
@@ -471,7 +524,7 @@ def main():
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     manifest = json.load(resp)
                 item = manifest["release"]
-                assert item["version"] == "0.7.84" and item["build"] == 106 and not item["required"]
+                assert item["version"] == version and item["build"] == build and not item["required"]
                 parsed = urllib.parse.urlsplit(item["downloadURL"])
                 assert parsed.scheme == "https" and parsed.netloc == "sq.momowa.cn"
                 with urllib.request.urlopen(base + parsed.path + "?" + parsed.query, timeout=6) as resp:
@@ -508,7 +561,7 @@ def main():
                 check_browser_login(base, secret, rotate=True)
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     assert json.load(resp) == manifest
-            print("Delivered ZIP, zero environment: seeded build 106, counted download SHA-256, legacy migration, credential persistence and password rotation passed")
+            print(f"Delivered ZIP, zero environment: seeded build {build}, counted download SHA-256, legacy migration, credential persistence and password rotation passed")
             if len(sys.argv) == 6:
                 upgrade_deployed_site(tmp, env, sys.argv[4], sys.argv[5], sys.argv[2])
             return
@@ -529,7 +582,7 @@ def main():
             db.execute("CREATE TABLE release (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, version TEXT NOT NULL,"
                        "build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL)")
             db.execute("INSERT INTO release VALUES (1, 4, '0.7.79', 101, 0, 'https://updates.example.test/a.tipa', 'previous')")
-        with serve(root / "update-site", tmp, env) as base:
+        with serve(root / "update-site", tmp, env, disable_curl=True) as base:
             with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
                 row = json.load(response)["release"]
                 assert row["build"] == 101 and row["notes"] == "previous" and row["sha256"] == ""

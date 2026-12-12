@@ -150,10 +150,14 @@ function portrait_png(string $bytes): string
 
 // The QQ channel endpoint can return AVIF even for a URL without an extension.
 // Only contact that fixed origin on an authenticated save. Other URLs stay direct.
+function is_channel_portrait(string $url): bool
+{
+    return $url !== DEFAULT_AVATAR_URL && str_starts_with($url, 'https://channel.qpic.cn/psc?') && valid_https_url($url);
+}
+
 function channel_portrait(string $url): ?string
 {
-    if ($url === DEFAULT_AVATAR_URL || !str_starts_with($url, 'https://channel.qpic.cn/psc?') ||
-        !valid_https_url($url) || !function_exists('curl_init') || !function_exists('imagecreatetruecolor')) {
+    if (!is_channel_portrait($url) || !function_exists('curl_init') || !function_exists('imagecreatetruecolor')) {
         return null;
     }
     $bytes = '';
@@ -171,7 +175,7 @@ function channel_portrait(string $url): ?string
     if (!$configured || !curl_exec($request) || curl_getinfo($request, CURLINFO_RESPONSE_CODE) !== 200) { return null; }
     try {
         return portrait_png($bytes);
-    } catch (InvalidArgumentException $e) {
+    } catch (InvalidArgumentException | RuntimeException $e) {
         return null;
     }
 }

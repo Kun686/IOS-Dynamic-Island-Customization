@@ -162,7 +162,7 @@ struct BeadSettingsCapture {
         print("Display-only settings: no copy or paste controls on fresh/upgrade with HUD on/off; legacy keys retired on save")
     }
 
-    @MainActor static func checkPortrait() throws {
+    @MainActor static func checkPortrait() async throws {
         let avatar = IKLocalAvatar.shared()
         let bundled = try Data(contentsOf: URL(fileURLWithPath: "Resources/Settings.bundle/AboutAvatar.png"))
         precondition(IKAboutUpdateInfo.bundledAvatar != nil && avatar.aboutPortraitPNG(bundled) != nil)
@@ -184,20 +184,51 @@ struct BeadSettingsCapture {
         precondition(avatar.aboutPortraitPNG(Data("<html>403</html>".utf8)) == nil)
         precondition(avatar.aboutPortraitPNG(Data(repeating: 0, count: 4 * 1024 * 1024 + 1)) == nil)
         print("About portrait: bundled PNG, JPEG, simulated black thumbnail recovery, black/transparent/HTML/oversize fallback passed")
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let addresses = (1...4).map { URL(string: "https://images.example.test/portrait?revision=\($0)")! }
+        let first = addresses[0]
+        let original = await IKAboutPortraitCache(file: file).refresh(first) { _ in jpeg }
+        let disk = try Data(contentsOf: file)
+        precondition(original == normal && disk.range(of: Data(first.absoluteString.utf8)) == nil)
+        let cache = IKAboutPortraitCache(file: file)
+        let restored = await cache.cached(first)
+        let different = await cache.cached(addresses[1])
+        let offline = await cache.refresh(first) { _ in throw URLError(.notConnectedToInternet) }
+        let invalid = await cache.refresh(first) { _ in Data("bad image".utf8) }
+        let retained = await cache.cached(first)
+        precondition(restored == normal && different == nil && offline == nil && invalid == nil && retained == normal)
+        let stale = await cache.refresh(first) { _ in
+            _ = await cache.refresh(first) { _ in bundled }
+            return jpeg
+        }
+        let refreshed = await cache.cached(first)
+        precondition(stale == nil && refreshed == avatar.aboutPortraitPNG(bundled))
+        let fallback = await cache.refresh(IKUpdateFeed.defaultAvatarURL) { _ in preconditionFailure("Default must stay local") }
+        precondition(fallback == nil)
+        for url in addresses.dropFirst() { _ = await cache.refresh(url) { _ in jpeg } }
+        let expired = await cache.cached(first)
+        let newest = await cache.cached(addresses[3])
+        precondition(expired == nil && newest == normal)
+        try Data("invalid cache".utf8).write(to: file, options: .atomic)
+        let damaged = await cache.cached(addresses[3])
+        precondition(damaged == nil)
+        print("Portrait cache: disk reload, URL isolation, offline/invalid fallback, stale response, default, eviction and corrupt file passed")
     }
 
     @MainActor static func checkUpdateNotice(file: URL) async throws {
         let address = "https://updates.example.test/api.php"
         precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 105, version: "0.7.83", file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.84", build: 106, required: required,
+            let policy = IKUpdateCenter(pinned: address, build: 106, version: "0.7.84", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.85", build: 107, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("0.7.83→0.7.84"), text.contains("TrollStore"), text.contains("保留设置"),
+            guard text.contains("0.7.84→0.7.85"), text.contains("TrollStore"), text.contains("保留设置"),
                   text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("诊断编号"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
@@ -259,7 +290,7 @@ struct BeadSettingsCapture {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let policyFile = fixture.appendingPathExtension("updates")
         defer { try? FileManager.default.removeItem(at: policyFile) }
-        try checkPortrait()
+        try await checkPortrait()
         try await checkUpdateNotice(file: policyFile)
         let store = Store(preferencesPath: fixture.path)
         store.s.beadsEnabled = true

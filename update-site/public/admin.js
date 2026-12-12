@@ -27,10 +27,82 @@ for (const input of document.querySelectorAll('.upload input[type=file]')) {
     }
     clear.addEventListener('click', () => {
         input.value = '';
-        refresh();
+        input.dispatchEvent(new Event('change', { bubbles: true }));
         input.focus();
     });
     input.addEventListener('change', refresh);
     window.addEventListener('pageshow', refresh);
     refresh();
+}
+
+const publish = document.querySelector('.publish-grid');
+if (publish) {
+    const policy = publish.querySelector('.policy');
+    const mode = publish.elements.namedItem('mode');
+    const build = publish.elements.namedItem('build');
+    const file = publish.elements.namedItem('package');
+    const reviewed = publish.elements.namedItem('reviewed_build');
+    const confirmation = publish.elements.namedItem('confirm_required');
+    const threshold = policy.querySelector('#impact strong');
+    const progress = policy.querySelector('.inspection');
+    const submit = policy.querySelector('.action');
+    let inspection = null;
+
+    function updatePolicy() {
+        const mandatory = mode.value === 'required';
+        const target = file.files.length ? reviewed.value : (build.validity.valid ? build.value : '');
+        const changed = !target || target !== policy.dataset.requiredBuild;
+        threshold.textContent = target ? `低于构建 ${target} ` : '低于本次发布构建';
+        submit.disabled = inspection !== null;
+        reviewed.disabled = !mandatory || !reviewed.value;
+        confirmation.checked = false;
+        confirmation.disabled = !mandatory || !changed || submit.disabled;
+        confirmation.required = !confirmation.disabled;
+        confirmation.closest('label').hidden = confirmation.disabled;
+    }
+
+    // Inspect only a new mandatory upload. Publishing reopens the actual file and checks this build again.
+    function inspectPackage() {
+        if (inspection) {
+            inspection.onloadend = null;
+            inspection.abort();
+            inspection = null;
+        }
+        reviewed.value = '';
+        progress.hidden = true;
+        if (mode.value === 'required' && file.files.length) {
+            const data = new FormData();
+            data.set('action', 'inspect_package');
+            data.set('csrf', publish.elements.namedItem('csrf').value);
+            data.set('package', file.files[0]);
+            progress.hidden = false;
+            progress.textContent = '正在读取所选安装包的构建号…';
+            const request = new XMLHttpRequest();
+            inspection = request;
+            request.open('POST', 'admin.php');
+            request.responseType = 'json';
+            request.timeout = 30000;
+            request.onloadend = () => {
+                inspection = null;
+                const number = request.response?.build;
+                if (request.status === 200 && Number.isInteger(number) && number > 0) {
+                    reviewed.value = String(number);
+                    progress.hidden = true;
+                } else {
+                    progress.textContent = '未能预读构建号。请核对所选安装包，发布时将以包内构建号为准。';
+                }
+                updatePolicy();
+            };
+            request.send(data);
+        }
+        updatePolicy();
+    }
+
+    for (const radio of policy.querySelectorAll('input[type=radio]')) {
+        radio.addEventListener('change', inspectPackage);
+    }
+    build.addEventListener('input', updatePolicy);
+    file.addEventListener('change', inspectPackage);
+    window.addEventListener('pageshow', inspectPackage);
+    inspectPackage();
 }

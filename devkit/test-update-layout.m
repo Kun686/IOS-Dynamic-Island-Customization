@@ -1,8 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-static BOOL loadPage(WebView *web, NSURLRequest *request, NSString *expression) {
-    [web.mainFrame loadRequest:request];
+static BOOL waitForPage(WebView *web, NSString *expression) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4];
     do {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
@@ -11,32 +10,87 @@ static BOOL loadPage(WebView *web, NSURLRequest *request, NSString *expression) 
     return NO;
 }
 
+static BOOL loadPage(WebView *web, NSURLRequest *request, NSString *expression) {
+    [web.mainFrame loadRequest:request];
+    return waitForPage(web, expression);
+}
+
 static BOOL savePreview(WebView *web, NSString *output) {
     NSBitmapImageRep *rep = [web bitmapImageRepForCachingDisplayInRect:web.bounds];
     [web cacheDisplayInRect:web.bounds toBitmapImageRep:rep];
     return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:output atomically:YES];
 }
 
+static BOOL checkPolicy(WebView *web) {
+    NSString *result = [web stringByEvaluatingJavaScriptFromString:
+        @"(function(){const form=document.querySelector('.publish-grid'), policy=form.querySelector('.policy');"
+        "const [optional, required]=policy.querySelectorAll('input[type=radio]'), box=form.elements.confirm_required;"
+        "const action=policy.querySelector('button'), impact=policy.querySelector('#impact'), build=form.elements.build;"
+        "const label=()=>action.innerText.trim(), target=build.value;"
+        "const optionalBorder=getComputedStyle(optional.parentElement).borderTopColor;"
+        "if(!optional.checked || impact.offsetHeight || box.offsetHeight || label()!=='发布到更新站') return 'optional';"
+        "required.click();"
+        "if(!impact.offsetHeight || !impact.innerText.includes('构建 '+target) || !box.offsetHeight || !box.required || "
+        "box.checkValidity() || label()!=='发布并要求更新' || getComputedStyle(required.parentElement).borderTopColor===optionalBorder) return 'mandatory';"
+        "box.click();if(!box.checkValidity())return 'confirmation';"
+        "build.value='800';build.dispatchEvent(new Event('input'));"
+        "if(box.checked || !impact.innerText.includes('构建 800'))return 'changed build';"
+        "policy.dataset.requiredBuild=target;build.value=target;build.dispatchEvent(new Event('input'));"
+        "if(!box.disabled || box.offsetHeight)return 'existing policy';"
+        "const transfer=new DataTransfer();transfer.items.add(new File(['sample'],'new.tipa'));"
+        "form.elements.package.files=transfer.files;form.elements.package.dispatchEvent(new Event('change'));"
+        "if(!action.disabled || !box.disabled || impact.innerText.includes('构建 '+target)) return 'pending package';"
+        "form.querySelector('.clear-file').click();"
+        "if(action.disabled || box.checked || !box.disabled || !impact.innerText.includes('构建 '+target))return 'cleared file';"
+        "policy.dataset.requiredBuild='';optional.click();"
+        "if(!box.disabled || box.offsetHeight || label()!=='发布到更新站')return 'optional again';"
+        "required.click();box.click();optional.click();required.click();"
+        "if(box.checked || !box.required || document.documentElement.scrollWidth>document.documentElement.clientWidth)return 'mode reset';"
+        "return 'ok';})()"];
+    if (![result isEqualToString:@"ok"]) { NSLog(@"Policy: %@", result); return NO; }
+    return YES;
+}
+
+static BOOL checkUploadPreview(WebView *web, NSString *preview) {
+    NSString *select = [NSString stringWithFormat:
+        @"(function(){const form=document.querySelector('.publish-grid'), input=form.elements.package;"
+        "const bytes=Uint8Array.from(atob('%@'),ch=>ch.charCodeAt(0)), transfer=new DataTransfer();"
+        "transfer.items.add(new File([bytes],'preview.tipa'));input.files=transfer.files;"
+        "form.elements.confirm_required.click();input.dispatchEvent(new Event('change'));"
+        "return !form.elements.confirm_required.checked && form.querySelector('.action').disabled;})()",
+        NSProcessInfo.processInfo.environment[@"IK_LAYOUT_PACKAGE"]];
+    if (![[web stringByEvaluatingJavaScriptFromString:select] isEqualToString:@"true"]) return NO;
+    if (!waitForPage(web, @"!document.querySelector('.action').disabled && document.readyState")) return NO;
+    if (preview && !savePreview(web, preview)) return NO;
+    NSString *result = [web stringByEvaluatingJavaScriptFromString:
+        @"(function(){const form=document.querySelector('.publish-grid'), box=form.elements.confirm_required;"
+        "if(!box.required || box.checked || !document.querySelector('#impact').innerText.includes('构建 111'))return false;"
+        "box.click();const fields=new FormData(form);form.querySelector('.clear-file').click();"
+        "return fields.get('reviewed_build')==='111' && fields.get('confirm_required')==='1' && "
+        "!box.checked && !new FormData(form).has('reviewed_build');})()"];
+    return [result isEqualToString:@"true"];
+}
+
 static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance, NSInteger width) {
     BOOL light = [appearance.name isEqual:NSAppearanceNameAqua];
-    NSString *auth = [@"admin:" stringByAppendingString:NSProcessInfo.processInfo.environment[@"IK_LAYOUT_PASSWORD"]];
-    NSString *basic = [[auth dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
     NSDictionary *fields = @{@"login": @".login input[type=password]", @"publish": @"input[name=package]",
                              @"stats": @".record-scroll table", @"avatar": @"input[name=avatar_url]", @"account": @".signout"};
     WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width, width < 600 ? 1100 : 844)
                                           frameName:nil groupName:nil];
     web.appearance = appearance;
     web.preferences.privateBrowsingEnabled = YES;
-    for (NSString *tab in @[@"login", @"publish", @"avatar", @"account", @"stats"]) {
+    for (NSString *tab in @[@"login", @"publish", @"avatar", @"stats", @"account"]) {
         BOOL login = [tab isEqualToString:@"login"];
         NSString *page = [@"admin.php?tab=" stringByAppendingString:tab];
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:page relativeToURL:url]];
-        if (!login) [request setValue:[@"Basic " stringByAppendingString:basic] forHTTPHeaderField:@"Authorization"];
+        NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:page relativeToURL:url]];
         NSString *ready = [NSString stringWithFormat:@"document.querySelector('%@') && document.readyState", fields[tab]];
         if (!loadPage(web, request, ready)) { NSLog(@"Failed to load %@", tab); return NO; }
         NSString *check = [web stringByEvaluatingJavaScriptFromString:
             @"(function(){const root=document.documentElement, nav=document.querySelectorAll('nav [aria-current=page]');"
             "if (nav.length !== (document.querySelector('.login') ? 0 : 1)) return 'navigation';"
+            "const tabs=[...document.querySelectorAll('nav a')];"
+            "if(nav.length && root.clientWidth<540 && (tabs.map(a=>a.innerText.trim()).join('/')!=='发布/统计/头像/账号' || "
+            "tabs.some(a=>a.offsetWidth<44 || a.getBoundingClientRect().right>root.clientWidth))) return 'mobile tabs';"
             "if (root.scrollWidth > root.clientWidth) return 'overflow';"
             "const table=document.querySelector('.record-scroll');"
             "if (table){table.scrollLeft=1000; if((root.clientWidth<600 && !table.scrollLeft) || "
@@ -45,6 +99,15 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             "if ([...document.querySelectorAll('button:not([hidden]), nav a')].some(el=>el.offsetHeight < 44)) return 'touch target';"
             "return 'ok';})()"];
         if (![check isEqualToString:@"ok"]) { NSLog(@"%@ %ld: %@", tab, (long)width, check); return NO; }
+        if (login) {
+            NSData *password = [NSProcessInfo.processInfo.environment[@"IK_LAYOUT_PASSWORD"] dataUsingEncoding:NSUTF8StringEncoding];
+            [web stringByEvaluatingJavaScriptFromString:[NSString stringWithFormat:
+                @"document.querySelector('input[type=password]').value=atob('%@');document.querySelector('form').submit()",
+                [password base64EncodedStringWithOptions:0]]];
+            if (!waitForPage(web, @"document.querySelector('.publish-grid') && document.readyState")) {
+                NSLog(@"Browser login failed"); return NO;
+            }
+        }
         NSString *name = nil;
         if (light && [tab isEqualToString:@"publish"]) {
             if (width == 390) name = @"后台发布-手机.png";
@@ -63,6 +126,13 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             if (![picker isEqualToString:@"true"]) { NSLog(@"File selection failed for %@", tab); return NO; }
         }
         if ([tab isEqualToString:@"publish"]) {
+            if (!checkPolicy(web)) return NO;
+            if (light && width == 390) {
+                [web setFrameSize:NSMakeSize(width, 1210)];
+                if (!savePreview(web, [folder stringByAppendingPathComponent:@"必须更新-手机.png"])) return NO;
+            }
+            NSString *preview = !light && width == 1100 ? [folder stringByAppendingPathComponent:@"必须更新-深色.png"] : nil;
+            if (!checkUploadPreview(web, preview)) { NSLog(@"Build 111 upload preview failed at %ld", (long)width); return NO; }
             NSString *expanded = [web stringByEvaluatingJavaScriptFromString:
                 @"document.querySelectorAll('summary').forEach(el=>el.click());"
                 "document.querySelector('input[name=build]').offsetHeight>0 && document.querySelector('input[name=system_support]').offsetHeight>0 && "
@@ -70,8 +140,10 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             if (![expanded isEqualToString:@"true"]) { NSLog(@"Expanded form at %ld", (long)width); return NO; }
         }
     }
+    [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('.signout').click()"];
+    if (!waitForPage(web, @"document.querySelector('.login') && document.readyState")) return NO;
     [web close];
-    printf("WebKit admin %ld %s: login, publish, avatar, account, 14 days, 6 columns, select/clear file and expanded inputs passed\n",
+    printf("WebKit admin %ld %s: browser login, navigation, 5 pages, mandatory warning, package build 111, confirmation reset and expanded inputs passed\n",
            (long)width, light ? "light" : "dark");
     return YES;
 }
@@ -86,7 +158,7 @@ int main(int argc, const char **argv) {
         for (NSString *appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
             app.appearance = [NSAppearance appearanceNamed:appearance];
             for (NSNumber *width in @[@320, @390, @699, @700, @800]) {
-                WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width.doubleValue, 844)
+                WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width.doubleValue, width.intValue < 700 ? 1100 : 900)
                                                   frameName:nil groupName:nil];
                 web.appearance = app.appearance;
                 web.preferences.privateBrowsingEnabled = YES;
@@ -94,7 +166,11 @@ int main(int argc, const char **argv) {
                 NSString *json = [web stringByEvaluatingJavaScriptFromString:
                     @"JSON.stringify((function(){"
                     "const link=document.querySelector('main a.action'), box=link.getBoundingClientRect(), root=document.documentElement;"
+                    "const phrases=[...document.querySelectorAll('.device-support .keep, .install-steps .keep')];"
+                    "const intact=phrases.some(el=>el.innerText==='iPhone 14 Pro') && phrases.some(el=>el.innerText.includes('「安装」')) && "
+                    "phrases.every(el=>el.getBoundingClientRect().height<=parseFloat(getComputedStyle(el).lineHeight)+2);"
                     "return {width:root.clientWidth,scroll:root.scrollWidth,height:box.height,bottom:box.bottom,"
+                    "intact:intact,"
                     "qr:document.querySelector('.scan').offsetWidth>0,qrPixels:document.querySelector('.scan img').naturalWidth,"
                     "steps:document.querySelectorAll('.install-steps li').length,date:!!document.querySelector('.release-meta time'),"
                     "size:document.querySelector('[data-bytes]').dataset.bytes,oldTerms:/构建|可选更新/.test(document.body.innerText),"
@@ -106,7 +182,7 @@ int main(int argc, const char **argv) {
                 if ([m[@"width"] intValue] != width.intValue || [m[@"scroll"] intValue] > width.intValue ||
                     [m[@"bottom"] doubleValue] > 700 || [m[@"height"] doubleValue] < 44 ||
                     [m[@"buttons"] intValue] != 1 || ![m[@"image"] boolValue] || [m[@"admin"] boolValue] ||
-                    [m[@"steps"] intValue] != 3 || ![m[@"date"] boolValue] || [m[@"size"] intValue] <= 0 ||
+                    [m[@"steps"] intValue] != 3 || ![m[@"intact"] boolValue] || ![m[@"date"] boolValue] || [m[@"size"] intValue] <= 0 ||
                     [m[@"qr"] boolValue] != (width.intValue >= 700) || [m[@"qrPixels"] intValue] < 132 || [m[@"oldTerms"] boolValue] ||
                     [m[@"dark"] boolValue] != [appearance isEqual:NSAppearanceNameDarkAqua]) return 4;
                 if ([appearance isEqual:NSAppearanceNameAqua]) {

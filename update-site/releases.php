@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 const APP_ID = 'com.YiChen.LDDMH';
 const SITE_ORIGIN = 'https://sq.momowa.cn';
-const DEFAULT_DEVICE_SUPPORT = '需要带灵动岛的 iPhone（如 iPhone 14 Pro），并已安装 TrollStore。';
+const DEFAULT_DEVICE_SUPPORT = '适用于 iPhone 14 Pro 等带灵动岛的机型，需安装 TrollStore。';
 const DEFAULT_SYSTEM_SUPPORT = '支持 iOS 16.0 至 16.6.1，以及 iOS 17.0。';
 const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
 
@@ -194,11 +194,16 @@ function current_release(PDO $db): ?array
     return $row;
 }
 
+function release_build(string $value): int|false
+{
+    return filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+}
+
 function published_values(array $input): array
 {
     $text = static fn(string $key): string => is_string($input[$key] ?? null) ? trim($input[$key]) : '';
     $version = $text('version');
-    $build = filter_var($text('build'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+    $build = release_build($text('build'));
     $url = $text('downloadURL');
     $notes = $text('notes');
     $mode = $text('mode');
@@ -247,6 +252,14 @@ function publish(PDO $db, array $input, ?string $package = null): void
             && ($input['confirm_build'] ?? '') !== (string)$values[1]) {
             throw new ConfirmBuild("线上构建是 {$old['build']}，本次将发布 {$values[1]}。请核对安装包并再次输入目标构建号。");
         }
+        // Compare the validated package build with the policy under the same write lock.
+        if ($values[2] && isset($input['reviewed_build']) && $input['reviewed_build'] !== (string)$values[1]) {
+            throw new InvalidArgumentException("安装包中的构建号是 {$values[1]}，与预览时不同。请重新核对。");
+        }
+        $alreadyRequired = $old && $old['required'] && $old['build'] === $values[1];
+        if ($values[2] && !$alreadyRequired && ($input['confirm_required'] ?? null) !== '1') {
+            throw new InvalidArgumentException("请勾选确认。发布后，低于构建 {$values[1]} 的用户需要更新才能继续使用。");
+        }
         $support = [];
         foreach (['device_support' => DEFAULT_DEVICE_SUPPORT, 'system_support' => DEFAULT_SYSTEM_SUPPORT] as $key => $default) {
             $text = $input[$key] ?? $old[$key] ?? $default;
@@ -279,7 +292,7 @@ function site_headers(bool $publisher = false): void
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: no-referrer');
-    $scripts = $publisher ? "; script-src 'self'" : '';
+    $scripts = $publisher ? "; script-src 'self'; connect-src 'self'" : '';
     header("Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" . $scripts);
 }
 
@@ -287,8 +300,8 @@ function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=106">
-<?php if ($view === 'console'): ?><script src="admin.js?v=106" defer></script><?php endif ?>
+<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=107">
+<?php if ($view === 'console'): ?><script src="admin.js?v=107" defer></script><?php endif ?>
 </head><body>
 <main class="<?=h($view)?>">
 <?php
@@ -297,13 +310,14 @@ function page_start(string $title, string $view = 'download-page'): void
 function console_start(string $tab): void
 {
     $tabs = ['publish'=>'发布版本', 'stats'=>'下载与使用', 'avatar'=>'关于页头像', 'account'=>'账号'];
+    $short = ['publish'=>'发布', 'stats'=>'统计', 'avatar'=>'头像', 'account'=>'账号'];
     page_start($tabs[$tab], 'console');
 ?>
 <header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛美化</a>
 <a class="visit" href="./" target="_blank" rel="noopener">查看下载页 <span aria-hidden="true">↗</span></a></header>
 <nav aria-label="后台功能">
 <?php foreach ($tabs as $key => $label): ?>
-<a href="?tab=<?=$key?>"<?=$key === $tab ? ' aria-current="page"' : ''?>><?=$label?></a>
+<a href="?tab=<?=$key?>"<?=$key === $tab ? ' aria-current="page"' : ''?> aria-label="<?=$label?>"><span><?=$label?></span><span class="compact"><?=$short[$key]?></span></a>
 <?php endforeach ?>
 </nav>
 <?php

@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 import Photos
 import PhotosUI
 import UniformTypeIdentifiers
@@ -1903,6 +1904,55 @@ struct IKUpdateNotice: View {
     }
 }
 
+// Store only the small, checked PNGs. A link can carry a signature in its query.
+@available(iOS 16.0, *)
+actor IKAboutPortraitCache {
+    static let shared = IKAboutPortraitCache(file: try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+        appropriateFor: nil, create: true).appendingPathComponent("IKAboutPortraits.plist"))
+
+    private struct Entry: Codable {
+        let addressHash: Data
+        let png: Data
+    }
+
+    private let file: URL?
+    private var latestRequest: UUID?
+
+    init(file: URL?) { self.file = file }
+
+    private func addressHash(_ url: URL) -> Data {
+        Data(SHA256.hash(data: Data(url.absoluteString.utf8)))
+    }
+
+    private func entries() -> [Entry] {
+        guard let file, let bytes = try? Data(contentsOf: file, options: .mappedIfSafe), bytes.count <= 512 * 1024,
+              let entries = try? PropertyListDecoder().decode([Entry].self, from: bytes) else { return [] }
+        return entries
+    }
+
+    func cached(_ url: URL) -> Data? {
+        let key = addressHash(url)
+        return entries().first { $0.addressHash == key }?.png
+    }
+
+    func refresh(_ url: URL, fetch: (URL) async throws -> Data = IKUpdateFeed.avatarData) async -> Data? {
+        guard !Task.isCancelled, url != IKUpdateFeed.defaultAvatarURL else { return nil }
+        let request = UUID()
+        latestRequest = request
+        guard let bytes = try? await fetch(url), request == latestRequest, !Task.isCancelled,
+              let png = IKLocalAvatar.shared().aboutPortraitPNG(bytes), !Task.isCancelled else { return nil }
+        let key = addressHash(url)
+        let previous = entries()
+        if let file, previous.first?.addressHash != key || previous.first?.png != png {
+            let recent: [Entry] = [Entry(addressHash: key, png: png)] + previous.filter { $0.addressHash != key }.prefix(2)
+            if let data = try? PropertyListEncoder().encode(recent) {
+                try? data.write(to: file, options: .atomic)
+            }
+        }
+        return png
+    }
+}
+
 @available(iOS 16.0, *)
 struct IKAboutUpdateInfo: View {
     @ObservedObject var updates: IKUpdateCenter
@@ -1919,14 +1969,14 @@ struct IKAboutUpdateInfo: View {
     private func refreshAvatar() async {
         let url = updates.avatarURL
         guard url != IKUpdateFeed.defaultAvatarURL else { portrait = nil; return }
-        let png = await Self.loadPortrait(url)
-        guard !Task.isCancelled, url == updates.avatarURL else { return }
-        portrait = png.flatMap { UIImage(data: $0) }.map { (url, $0) }
-    }
-
-    nonisolated static func loadPortrait(_ url: URL) async -> Data? {
-        guard let data = try? await IKUpdateFeed.avatarData(url), !Task.isCancelled else { return nil }
-        return IKLocalAvatar.shared().aboutPortraitPNG(data)
+        let cache = IKAboutPortraitCache.shared
+        if portrait?.url != url, let bytes = await cache.cached(url), let image = UIImage(data: bytes) {
+            guard !Task.isCancelled, url == updates.avatarURL else { return }
+            portrait = (url, image)
+        }
+        guard let png = await cache.refresh(url), !Task.isCancelled, url == updates.avatarURL,
+              let image = UIImage(data: png) else { return }
+        portrait = (url, image)
     }
 
     var body: some View {
@@ -2022,7 +2072,7 @@ struct AboutView: View {
                     }
                 }
             } footer: {
-                Text("反馈问题时可提供诊断编号。打开或重新进入 App 时，更新站会记录 IP、机型、iOS 和 App 版本，用于排查问题。明细保存 90 天，随机安装标识的摘要用于累计去重。")
+                Text("反馈问题时可提供诊断编号。打开或重新进入 App 时，更新站会记录 IP、机型、iOS 和 App 版本，用于排查问题。旧版曾关闭诊断的用户升级后也会自动发送。明细保存 90 天，随机安装标识的摘要用于累计去重。")
             }
 
             Section {
@@ -2123,11 +2173,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "更新提示默认展开，方便选择稍后或跳过。",
-        "修复更换头像后显示黑图的问题。",
+        "修复头像变黑，断网时保留上次头像。",
+        "下载页能看清完整的机型名称。",
         "打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.84", "更新提示可直接选择稍后或跳过，改善头像显示，打开 App 时自动发送使用诊断"),
         ("0.7.83", "更新提示增加安装步骤，电脑下载页可扫码，关于页可复制诊断编号"),
         ("0.7.82", "下载页提供安装步骤，后台支持上传安装包、头像及查看使用诊断"),
         ("0.7.81", "内置官方更新站，重新打开 App 检查版本，关于头像由后台设置"),

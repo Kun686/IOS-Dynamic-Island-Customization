@@ -28,7 +28,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "更新提示默认展开，方便选择稍后或跳过。\n修复更换头像后显示黑图的问题。\n打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。", "sha256": digest}
+               "notes": "修复头像变黑，断网时保留上次头像。\n下载页能看清完整的机型名称。\n打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
