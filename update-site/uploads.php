@@ -120,14 +120,20 @@ function package_metadata(string $path): array
     }
 }
 
-function portrait_png(string $bytes): string
+function portrait_info(string $bytes): array
 {
-    if (!function_exists('imagecreatetruecolor')) { throw new InvalidArgumentException('头像上传需要在主机启用 PHP GD 扩展。'); }
-    $info = @getimagesizefromstring($bytes);
+    $info = strlen($bytes) <= 2 * 1024 * 1024 ? @getimagesizefromstring($bytes) : false;
     if (!$info || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP, IMAGETYPE_AVIF], true)
         || min($info[0], $info[1]) < 1 || max($info[0], $info[1]) > 2048) {
         throw new InvalidArgumentException('请选择边长不超过 2048 像素的图片，推荐使用 PNG 或 JPEG。');
     }
+    return $info;
+}
+
+function portrait_png(string $bytes): string
+{
+    if (!function_exists('imagecreatetruecolor')) { throw new InvalidArgumentException('头像上传需要在主机启用 PHP GD 扩展。'); }
+    $info = portrait_info($bytes);
     $source = @imagecreatefromstring($bytes);
     if (!$source || imagesx($source) !== $info[0] || imagesy($source) !== $info[1]) {
         throw new InvalidArgumentException('图片无法解码，请换用 PNG 或 JPEG。');
@@ -148,22 +154,39 @@ function portrait_png(string $bytes): string
     }
 }
 
-// The QQ channel endpoint can return AVIF even for a URL without an extension.
-// Only contact that fixed origin on an authenticated save. Other URLs stay direct.
-function is_channel_portrait(string $url): bool
+function imported_portrait(string $bytes): string
 {
-    return $url !== DEFAULT_AVATAR_URL && str_starts_with($url, 'https://channel.qpic.cn/psc?') && valid_https_url($url);
+    // A picture host may send AVIF/WebP even when this GD build lacks its decoder.
+    // Never pass an error document or an unchecked MIME type through to the app.
+    portrait_info($bytes);
+    try { return portrait_png($bytes); }
+    catch (InvalidArgumentException | RuntimeException $e) { return $bytes; }
 }
 
-function channel_portrait(string $url): ?string
+function public_portrait_ip(string $ip): bool
 {
-    if (!is_channel_portrait($url) || !function_exists('curl_init') || !function_exists('imagecreatetruecolor')) {
-        return null;
-    }
+    $flags = FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+    if (defined('FILTER_FLAG_GLOBAL_RANGE')) { $flags |= FILTER_FLAG_GLOBAL_RANGE; }
+    return filter_var($ip, FILTER_VALIDATE_IP, $flags) !== false &&
+        !preg_match('/^(?:0\.|100\.(?:6[4-9]|[78]\d|9\d|1[01]\d|12[0-7])\.|192\.0\.|192\.88\.99\.|198\.(?:1[89]|51)\.|203\.0\.113\.|2(?:2[4-9]|[34]\d|5[0-5])\.)/', $ip);
+}
+
+function fetch_portrait(string $url): ?string
+{
+    if (!valid_https_url($url) || !function_exists('curl_init') || (parse_url($url, PHP_URL_PORT) ?? 443) !== 443) { return null; }
+    // Resolve once and pin the validated public IPv4 address for this single TLS request.
+    $host = parse_url($url, PHP_URL_HOST);
+    if (!filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) ||
+        !preg_match('/\.[a-z]{2,63}$/iD', $host) || !function_exists('gethostbynamel')) { return null; }
+    $addresses = @gethostbynamel($host);
+    if (!$addresses) { return null; }
+    foreach ($addresses as $ip) { if (!public_portrait_ip($ip)) { return null; } }
     $bytes = '';
     $request = curl_init($url);
     if (!$request) { return null; }
     $configured = curl_setopt_array($request, [
+        CURLOPT_PROXY => '', CURLOPT_RESOLVE => [$host . ':443:' . $addresses[0]],
+        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4, CURLOPT_MAXFILESIZE => 2 * 1024 * 1024,
         CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 5,
         CURLOPT_HTTPHEADER => ['Accept: image/png, image/jpeg, image/webp;q=0.8'],
         CURLOPT_WRITEFUNCTION => static function ($request, string $chunk) use (&$bytes): int {
@@ -173,9 +196,6 @@ function channel_portrait(string $url): ?string
         },
     ]);
     if (!$configured || !curl_exec($request) || curl_getinfo($request, CURLINFO_RESPONSE_CODE) !== 200) { return null; }
-    try {
-        return portrait_png($bytes);
-    } catch (InvalidArgumentException | RuntimeException $e) {
-        return null;
-    }
+    try { return imported_portrait($bytes); }
+    catch (InvalidArgumentException $e) { return null; }
 }

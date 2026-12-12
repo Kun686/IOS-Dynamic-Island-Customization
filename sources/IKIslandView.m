@@ -3440,6 +3440,11 @@ static void IKClipCodeIsland(UIView *artwork, CGRect island) {
 
 - (void)layoutInContainer:(UIView *)container orientation:(UIInterfaceOrientation)orientation {
     IKLayoutOverlay(self, container, orientation);
+    // 横屏没有点按入口。仅对本条「点按收回」验证码使用默认时长。
+    if (UIInterfaceOrientationIsLandscape(orientation) && _stay == 0) {
+        _stay = 8;
+        _link.paused = NO;
+    }
     if (_corner || self.placement == IKCodePlacementTopCorner) {
         CGRect safe = [self convertRect:UIEdgeInsetsInsetRect(container.bounds, container.safeAreaInsets) fromView:container];
         if (CGRectIsEmpty(safe)) safe = self.bounds;

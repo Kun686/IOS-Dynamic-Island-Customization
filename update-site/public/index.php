@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/releases.php';
+require dirname(__DIR__) . '/plugins.php';
 site_headers();
 if (!empty($_SERVER['PATH_INFO'])) { http_response_code(404); exit; }
 try {
@@ -34,6 +35,19 @@ page_start('版本下载');
 <small>文件来源 <?=h(parse_url($row['downloadURL'], PHP_URL_HOST))?></small><?php endif ?>
 </div><figure class="scan"><img src="download-qr.png" alt="灵动岛美化官方下载页二维码" width="132" height="132">
 <figcaption>用 iPhone 扫码打开本页</figcaption></figure></div>
+<?php endif ?>
+<?php $plugins = array_filter(array_map('player_plugin', array_keys(PLAYER_PLUGINS)));
+if ($plugins): ?>
+<section class="plugins" id="plugins"><h2>播放器联动插件</h2>
+<?php foreach ($plugins as $item): ?>
+<div class="plugin-row"><div><strong><?=h($item['name'])?></strong>
+<small><?=h($item['version'])?> · <?=(int)ceil($item['size']/1024)?> KiB</small></div>
+<a class="plugin-download" href="plugin.php?id=<?=h($item['id'])?>" aria-label="下载<?=h($item['name'])?>联动插件 DEB">↓ 下载 DEB</a></div>
+<p><?=h($item['help'])?></p>
+<?php endforeach ?>
+</section>
+<?php endif ?>
+<?php if (!empty($row)): ?>
 <div class="guide">
 <?php if ($row['notes'] !== ''): ?><section><h2>本版更新</h2><p class="notes"><?=h($row['notes'])?></p></section><?php endif ?>
 <section><h2>如何安装</h2><ol class="install-steps" role="list">

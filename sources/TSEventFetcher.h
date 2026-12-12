@@ -14,7 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
            atGlobalCoordinate:(CGPoint)point
                withTouchPhase:(UITouchPhase)phase
                      inWindow:(UIWindow *)window
-                       onView:(UIView *)view;
+                       onView:(nullable UIView *)view;
 @end
 
 NS_ASSUME_NONNULL_END

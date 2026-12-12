@@ -1,4 +1,5 @@
 #import "IKController.h"
+#import "HUDMainWindow.h"
 #import "HarnessStubs.h"
 #import "IKPrefs.h"
 #import "IKIslandView.h"
@@ -10,6 +11,20 @@ static NSString *fixtureDirectory;
 #define IKDataDir fixtureDirectory
 #define IKPrefsPath [fixtureDirectory stringByAppendingPathComponent:@"appearance.plist"]
 #import "../sources/IKPrefs.m"
+
+// The command-line Catalyst fixture has no UIWindowScene. Observe the layer
+// switch and use a real view hierarchy to exercise overlapping hit regions.
+@interface IKTouchLayer : CALayer
+@property (nonatomic) BOOL receivedHitTesting;
+@end
+@implementation IKTouchLayer
+- (void)setAllowsHitTesting:(BOOL)enabled { self.receivedHitTesting = enabled; }
+@end
+@interface IKTouchHost : UIView
+@end
+@implementation IKTouchHost
++ (Class)layerClass { return IKTouchLayer.class; }
+@end
 
 @interface IKController (TapFixture)
 - (void)refreshLyricText;
@@ -203,6 +218,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     controller.orientation = UIInterfaceOrientationLandscapeRight;
     controller.suspended = YES;
     prefs.landscapeFly = NO;
+    prefs.codeStyle = IKCodeDisplayStyleReel;
     NSUInteger landscape = deliver(sms, @"E", nil, @"验证码 005555");
     check(landscape && beads(controller).islandBottom == 0 && beads(controller).bounds.size.width > 500,
           "landscape beads drop from the top with regular flights off");
@@ -210,6 +226,37 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     NSUInteger flight = deliver(sms, @"普通", nil, @"横幅");
     IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
     check(flight >= IKFlyTokenBase && stage.topInset >= 60, "landscape flights pass below the beads");
+    UIView *screen = [[UIView alloc] initWithFrame:root.bounds];
+    UIView *game = [[UIView alloc] initWithFrame:root.bounds];
+    IKTouchHost *hud = [[IKTouchHost alloc] initWithFrame:root.bounds];
+    [screen addSubview:game];
+    [screen addSubview:hud];
+    IKTouchLayer *testLayer = (IKTouchLayer *)hud.layer;
+    testLayer.receivedHitTesting = YES;
+    IKApplyWindowPassthrough(hud, YES);
+    check(!testLayer.receivedHitTesting && !hud.userInteractionEnabled && ![hud hitTest:hit withEvent:nil],
+          "window declines new touches while visible in landscape");
+    for (NSNumber *direction in @[@(UIInterfaceOrientationLandscapeRight), @(UIInterfaceOrientationLandscapeLeft)]) {
+        controller.orientation = direction.integerValue;
+        IKCodeBeadsView *code = beads(controller);
+        // The first frame after music compacts starts the code's own clock.
+        [code renderAt:CACurrentMediaTime()+0.8];
+        [code renderAt:CACurrentMediaTime()+2];
+        UIView *panel = [code valueForKey:@"panel"];
+        CGPoint center = [code convertPoint:panel.center toView:root];
+        check(panel && [code pointInside:panel.center withEvent:nil], "landscape fixture reached its visible reading frame");
+        check(![controller touchTargetAtPoint:center fromView:root], "landscape passes through the actual code panel");
+        check([screen hitTest:center withEvent:nil] == game, "the underlying view receives taps over the code");
+        for (CGFloat x=10; x<screen.bounds.size.width; x+=35) {
+            check([screen hitTest:CGPointMake(x, 72) withEvent:nil] == game, "underlying app receives touches along the banner");
+        }
+    }
+    [beads(controller) renderAt:CACurrentMediaTime()+15];
+    check(!beads(controller) && prefs.beadStay == 0, "landscape until-tap codes retire without changing preferences");
+    IKApplyWindowPassthrough(hud, NO);
+    check(testLayer.receivedHitTesting && hud.userInteractionEnabled && [screen hitTest:CGPointMake(100,100) withEvent:nil] == hud,
+          "portrait restores window hit testing");
+    puts("Landscape: host view, both orientations, code hit and portrait restoration passed");
     deliver(sms, @"F", nil, @"验证码 006666");
     [controller setValue:@YES forKey:@"screenRecording"];
     [controller refresh];

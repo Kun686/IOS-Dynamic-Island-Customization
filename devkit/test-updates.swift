@@ -52,7 +52,9 @@ struct UpdateTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("policy.plist")
         var result: IKRelease? = release(102, false)
-        let picture = URL(string: "https://cdn.example.test/custom.jpg?param=first&next=second")!
+        let picture = URL(string: "https://updates.example.test/avatar.php?file=" + String(repeating: "a", count: 64))!
+        let about = IKAboutContent(author: "测试", wechat: "sample", intro: "简介", announcement: "公告",
+            history: [.init(build: 101, version: "0.7.82", notes: "已安装版"), .init(build: 99, version: "0.7.80", notes: "旧版本")])
         var avatar: URL? = picture
         var failure: Error?, calls = 0
         var observedHeaders = [[String: String]]()
@@ -70,7 +72,7 @@ struct UpdateTests {
                 calls += 1
                 if calls == 1 { await withCheckedContinuation { firstResponse = $0 } }
                 if let failure { throw failure }
-                return IKUpdateFeed.Manifest(release: result, avatarURL: avatar)
+                return IKUpdateFeed.Manifest(release: result, avatarURL: avatar, about: about)
             })
         }
         let plist = NSDictionary(contentsOfFile: "Resources/Info.plist")!
@@ -94,10 +96,11 @@ struct UpdateTests {
         precondition(calls == 2 && first.offer)
         let optional = first.newer!
         precondition(first.versionTransition(to: optional) == "0.7.82 → 0.8.0")
-        let site = first.downloadTarget(for: optional)!
-        first.downloadOpened(false, for: optional, target: site)
+        precondition(first.downloadPage?.absoluteString == "https://updates.example.test/")
+        precondition(first.installedNotes == "已安装版" && first.pastUpdates.map(\.notes) == ["旧版本"])
+        first.downloadOpened(false, for: optional)
         precondition(first.downloadMessage?.contains("无法打开") == true)
-        first.downloadOpened(true, for: optional, target: site)
+        first.downloadOpened(true, for: optional)
         precondition(first.downloadMessage?.contains("已打开下载页") == true)
         await first.check()
         precondition(first.downloadMessage?.contains("已打开下载页") == true)
@@ -114,6 +117,9 @@ struct UpdateTests {
         await skipped.check(manually: true)
         precondition(observedHeaders.first?["X-IK-Installation"] != nil && observedHeaders.last?.isEmpty == true)
         precondition(!skipped.offer && skipped.newer?.build == 102)
+        skipped.showDetails()
+        precondition(skipped.offer)
+        skipped.later()
         result = release(102, true)
         skipped.enteredBackground()
         await skipped.reopened()
@@ -124,6 +130,7 @@ struct UpdateTests {
         let cached = center()
         await cached.launch()
         precondition(cached.required && cached.avatarURL == picture && cached.message != nil)
+        precondition(cached.about == about)
         precondition(!center(102).required)
         failure = nil
         result = nil
@@ -185,14 +192,20 @@ struct UpdateTests {
         }
         let feed = "https://updates.example.test/releases/api.php?channel=stable"
         let home = URL(string: "https://updates.example.test/releases/")!
-        for (url, hosts, direct) in [("https://updates.example.test/pkg", [], true),
-                                     ("https://cdn.example.test/pkg", ["CDN.example.test"], true),
-                                     ("https://cdn.example.test:444/pkg", ["cdn.example.test"], false),
-                                     ("https://elsewhere.example.test/pkg", [], false)] {
-            let candidate = URL(string: url)!
-            precondition(IKUpdateFeed.downloadTarget(candidate, address: feed, extraHosts: hosts) == (direct ? candidate : home))
+        precondition(IKUpdateFeed.sitePage(feed) == home)
+        precondition(IKUpdateFeed.qqPluginURL?.absoluteString == "https://sq.momowa.cn/plugin.php?id=qqmusic")
+        precondition(IKUpdateFeed.pluginsPage?.absoluteString == "https://sq.momowa.cn/#plugins")
+        let hash = String(repeating: "b", count: 64)
+        for origin in ["https://cdn.example.test", "https://updates.example.test:444", "http://updates.example.test"] {
+            precondition(IKUpdateFeed.localPortrait(URL(string: origin + "/avatar.php?file=" + hash), address: endpoint) == nil)
         }
-        print("Malformed manifests, HTTPS validation, exact download origins and trusted site fallback passed")
+        let extras = try JSONSerialization.jsonObject(with: JSONEncoder().encode(about))
+        for content in [extras, "invalid"] as [Any] {
+            let bytes = try JSONSerialization.data(withJSONObject: ["schema":1,"appId":IKUpdateFeed.appID,"release":NSNull(),"about":content])
+            let result = try IKUpdateFeed.decode(bytes)
+            precondition(result.about == (content is String ? nil : about))
+        }
+        print("Fixed download page, QQ DEB, portrait origin, cached About, malformed optional content and manual details passed")
     }
 
 }

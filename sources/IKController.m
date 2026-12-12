@@ -1091,6 +1091,7 @@ static NSString *IKDurationText(NSTimeInterval seconds) {
 }
 
 - (UIView *)touchTargetAtPoint:(CGPoint)point fromView:(UIView *)source {
+    if (UIInterfaceOrientationIsLandscape(self.orientation)) return nil;
     IKIslandView *island = self.island;
     if (self.beads && source && (source == self.beads.window || source.window == self.beads.window) &&
         [self.beads pointInside:[self.beads convertPoint:point fromView:source] withEvent:nil]) return self.beads;

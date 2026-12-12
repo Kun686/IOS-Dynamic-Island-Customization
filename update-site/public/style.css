@@ -131,6 +131,12 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -.2re
   font-weight: 650;
 }
 .more-info h2 { margin-bottom: .5rem; }
+.plugins { border-bottom: 1px solid var(--line); scroll-margin-top: 1rem; }
+.plugin-row { margin: 1rem 0 .65rem; display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.plugin-row small { margin-top: .1rem; }
+.plugin-download, .copy-url { display: inline-flex; align-items: center; background: var(--paper); border: 1px solid var(--edge);
+  color: var(--ink); text-decoration: none; border-radius: 2rem; min-height: 44px; padding: .55rem 1rem; font-weight: 600; font-size: .92rem; }
+.plugins p { color: var(--muted); font-size: .92rem; line-height: 1.7; }
 .more-info details + details { border-top: 1px solid var(--line); }
 .more-info summary { color: var(--body); font-size: .95rem; }
 .more-info details p, .digest { color: var(--muted); margin-bottom: .75rem; font-size: .9rem; }
@@ -212,14 +218,19 @@ input[type=radio]:checked { border-color: currentColor; background: currentColor
 .mandatory input:checked + span small, .mandatory input:not(:checked) + span #impact,
 .policy:has([value=optional]:checked) .confirm-policy, .policy:has([value=optional]:checked) .action span:last-child,
 .policy:has([value=required]:checked) .action span:first-child { display: none; }
-#impact { display: block; margin-top: .35rem; font-size: .9rem; font-weight: 400; color: var(--body); text-wrap: balance; }
+#impact { display: block; margin-top: .35rem; font-size: .9rem; font-weight: 400; color: var(--body); }
 #impact strong { color: var(--accent); white-space: nowrap; }
 .confirm-policy { display: flex; gap: .6rem; align-items: center; cursor: pointer; font-size: .9rem; min-height: 44px; }
 .confirm-policy[hidden] { display: none; }
 .confirm-policy input { margin: 0; }
 .policy:has([value=required]:checked) .action { background: var(--accent); }
 .policy .action:disabled { cursor: progress; opacity: .55; }
-.policy .inspection { font-size: .9rem; color: var(--body); padding: 0; margin: 0; border: none; }
+.inspection { font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.online-link { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; margin-bottom: 1.25rem; }
+.online-link > div { flex: 1 1 16rem; min-width: 0; font-size: .9rem; }
+.online-link code { display: block; margin-top: .25rem; user-select: all; overflow-wrap: anywhere; font-size: .82rem; color: var(--muted); }
+.copy-url[hidden], .inspection[hidden] { display: none; }
+#content { margin-top: 1.2rem; }
 @media (forced-colors: active) { input[type=radio] { appearance: auto; } }
 .portrait img { border-radius: 50%; object-fit: cover; }
 .signout { display: block; margin: 1rem auto; padding: .8rem; background: transparent; border: none; color: var(--accent); }

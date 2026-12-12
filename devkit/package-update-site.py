@@ -28,7 +28,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "修复头像变黑，断网时保留上次头像。\n下载页能看清完整的机型名称。\n打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。", "sha256": digest}
+               "notes": "横屏通知不再拦住游戏操作。\n歌词设置可下载 QQ 音乐联动插件。\n修复更新说明串版和头像不同步。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
@@ -36,9 +36,17 @@ def package(app, output):
                             text=True, capture_output=True, check=True, timeout=10).stdout
     output.mkdir(parents=True, exist_ok=True)
     site = Path(__file__).resolve().parents[1] / "update-site"
+    plugins = json.loads(subprocess.check_output(["php", "-r", "require 'plugins.php'; echo json_encode(PLAYER_PLUGINS);"],
+                                                cwd=site, timeout=10))
     files = ["README.md", "releases.php", "admin-auth.php", "uploads.php", "activity.php", "activity-report.php",
+             "plugins.php", "public/plugin.php", "public/about-default.png",
              "data/.htaccess", "public/admin.php", "public/admin.js", "public/api.php", "public/download.php", "public/avatar.php",
              "public/index.php", "public/style.css", "public/icon.png", "public/download-qr.png"]
+    for plugin in plugins.values():
+        name = "plugins/" + plugin["file"]
+        if hashlib.sha256((site / name).read_bytes()).hexdigest() != plugin["sha256"]:
+            raise ValueError("联动插件校验失败")
+        files.append(name)
     with tempfile.TemporaryDirectory(dir=output) as work:
         login = Path(work) / f"更新站管理员_{version}.txt"
         zipped = Path(work) / f"更新站部署包_{version}.zip"
@@ -48,6 +56,7 @@ def package(app, output):
         with ZipFile(zipped, "x", compression=ZIP_DEFLATED) as archive:
             for name in files:
                 archive.write(site / name, "update-site/" + name)
+            archive.write(site.parent / "players/QQMusic-LICENSE.md", "update-site/plugins/QQMusic-LICENSE.md")
             archive.writestr("update-site/deployment.php", config)
             archive.writestr("update-site/data/seed.tipa", payload, compress_type=ZIP_STORED)
         # Publish the matching pair without replacing a previous owner's password.

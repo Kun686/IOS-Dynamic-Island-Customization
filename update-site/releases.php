@@ -5,7 +5,6 @@ const APP_ID = 'com.YiChen.LDDMH';
 const SITE_ORIGIN = 'https://sq.momowa.cn';
 const DEFAULT_DEVICE_SUPPORT = '适用于 iPhone 14 Pro 等带灵动岛的机型，需安装 TrollStore。';
 const DEFAULT_SYSTEM_SUPPORT = '支持 iOS 16.0 至 16.6.1，以及 iOS 17.0。';
-const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
 
 function database_path(): string
 {
@@ -41,7 +40,7 @@ function release_db(): PDO
         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
     )');
-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 4) {
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 5) {
         $db->exec('BEGIN IMMEDIATE');
         try {
             // Two first requests can reach the version check before either acquires the lock.
@@ -89,7 +88,13 @@ function release_db(): PDO
                 if (is_int($seedDate) && $seedDate > 0) {
                     $db->prepare('UPDATE release SET published_at=? WHERE id=1')->execute([$seedDate]);
                 }
-                $db->exec('PRAGMA user_version = 4');
+            }
+            if ($version < 5) {
+                $db->exec("ALTER TABLE site ADD COLUMN about_json TEXT NOT NULL DEFAULT '{}';
+                    ALTER TABLE site ADD COLUMN about_revision INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE release ADD COLUMN file_revision INTEGER;
+                    UPDATE release SET file_revision=revision;
+                    PRAGMA user_version = 5");
             }
             $db->exec('COMMIT');
         } catch (Throwable $e) {
@@ -114,12 +119,15 @@ function store_asset(PDO $db, string $kind, string $digest, string $bytes): void
     $stmt->execute();
 }
 
+function file_key(array $row): string
+{
+    // A note/policy edit never changes the identity of an external download.
+    return $row['sha256'] ?: hash('sha256', $row['build'] . "\n" . $row['downloadURL']);
+}
+
 function download_href(array $row): string
 {
-    if ($row['downloadURL'] === asset_url('package', $row['sha256'])) {
-        return 'download.php?file=' . $row['sha256'];
-    }
-    return 'download.php?r=' . $row['revision'];
+    return 'download.php?file=' . file_key($row);
 }
 
 function package_size(PDO $db, array $row): ?int
@@ -149,14 +157,61 @@ function valid_https_url(string $url): bool
 
 function about_profile(PDO $db): array
 {
-    return $db->query("SELECT avatar_url, avatar_revision, (SELECT digest FROM assets WHERE kind='avatar') AS avatar_digest
+    return $db->query("SELECT avatar_url, avatar_revision, about_json, about_revision,
+                       (SELECT digest FROM assets WHERE kind='avatar') AS avatar_digest
                        FROM site WHERE id=1")->fetch(PDO::FETCH_ASSOC);
+}
+
+function about_content(array $profile): array
+{
+    return json_decode($profile['about_json'], true, 16, JSON_THROW_ON_ERROR) +
+        ['author'=>'亦辰', 'wechat'=>'-6-6-6666', 'intro'=>'', 'announcement'=>'', 'history'=>[]];
+}
+
+function write_about(PDO $db, array $content, int $revision): void
+{
+    $stmt = $db->prepare('UPDATE site SET about_json=?, about_revision=about_revision+1 WHERE id=1 AND about_revision=?');
+    $stmt->execute([json_encode($content, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), $revision]);
+    if ($stmt->rowCount() !== 1) { throw new DomainException('关于页已在别处更新，请核对后重新提交。'); }
+}
+
+function save_about(PDO $db, array $form): void
+{
+    $profile = about_profile($db);
+    $revision = filter_var($form['about_revision'] ?? null, FILTER_VALIDATE_INT);
+    if ($revision !== (int)$profile['about_revision']) { throw new DomainException('请刷新后重新编辑关于页。'); }
+    $about = about_content($profile);
+    foreach (['author'=>40, 'wechat'=>80, 'intro'=>200, 'announcement'=>500] as $key => $limit) {
+        $value = $form[$key] ?? null;
+        if (!is_string($value) || !preg_match('/\A[^\x00-\x08\x0b\x0c\x0e-\x1f]{0,' . $limit . '}\z/u', $value)) {
+            throw new InvalidArgumentException('请检查关于页各项内容及长度。');
+        }
+        $about[$key] = trim($value);
+    }
+    foreach ($about['history'] as $i => $record) {
+        $notes = $form['history'][$record['build']] ?? $record['notes'];
+        if (!is_string($notes) || strlen($notes) > 8000 || !preg_match('//u', $notes)) {
+            throw new InvalidArgumentException('每条历史更新说明最多 8000 字节。');
+        }
+        $about['history'][$i]['notes'] = trim($notes);
+    }
+    write_about($db, $about, $revision);
+}
+
+function archive_release(PDO $db, array $old, int $targetBuild): void
+{
+    $profile = about_profile($db);
+    $about = about_content($profile);
+    $history = array_filter($about['history'], static fn($item) => !in_array($item['build'], [$old['build'], $targetBuild], true));
+    array_unshift($history, array_intersect_key($old, array_flip(['build', 'version', 'notes'])));
+    $about['history'] = array_slice($history, 0, 5);
+    write_about($db, $about, (int)$profile['about_revision']);
 }
 
 function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLink = false): void
 {
     $digest = $image === null ? null : hash('sha256', $image);
-    // A converted QQ portrait keeps its editable source link alongside the PNG.
+    // Only the administrator sees the original address. Clients see a content hash.
     $url = $digest !== null && !$fromLink ? asset_url('avatar', $digest)
         : (is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null);
     if ($url === null || ($url !== '' && !valid_https_url($url))) {
@@ -166,13 +221,17 @@ function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLin
     $db->exec('BEGIN IMMEDIATE');
     try {
         $previous = about_profile($db);
+        if ($image === null && $url !== '' &&
+            (!$previous['avatar_digest'] || $url !== asset_url('avatar', $previous['avatar_digest']))) {
+            throw new InvalidArgumentException('未能获取可用图片，当前头像未更改。请检查链接或直接上传 PNG 或 JPEG。');
+        }
         $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
         $stmt->execute([$url, $revision === false ? -1 : $revision]);
         if ($stmt->rowCount() !== 1) {
             throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
         }
         if ($image !== null) { store_asset($db, 'avatar', $digest, $image); }
-        elseif ($url !== $previous['avatar_url']) { $db->exec("DELETE FROM assets WHERE kind='avatar'"); }
+        elseif ($url === '') { $db->exec("DELETE FROM assets WHERE kind='avatar'"); }
         $db->exec('COMMIT');
     } catch (Throwable $e) {
         $db->exec('ROLLBACK');
@@ -182,7 +241,7 @@ function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLin
 
 function current_release(PDO $db): ?array
 {
-    $row = $db->query('SELECT revision, version, build, required, downloadURL, notes, sha256, published_at,
+    $row = $db->query('SELECT revision, file_revision, version, build, required, downloadURL, notes, sha256, published_at,
                               device_support, system_support FROM release WHERE id = 1')
               ->fetch(PDO::FETCH_ASSOC);
     if ($row === false) {
@@ -213,7 +272,7 @@ function published_values(array $input): array
     if (!valid_https_url($url)) {
         throw new InvalidArgumentException('请填写可公开下载的 HTTPS 地址。');
     }
-    if (strlen($notes) > 8000 || !preg_match('//u', $notes) || !in_array($mode, ['optional', 'required'], true)) {
+    if (strlen($notes) > 8000 || !preg_match('/\A[^\x00-\x08\x0b\x0c\x0e-\x1f]*\z/u', $notes) || !in_array($mode, ['optional', 'required'], true)) {
         throw new InvalidArgumentException('请检查更新说明长度和更新方式。');
     }
     $digest = strtolower($text('sha256'));
@@ -224,6 +283,7 @@ function published_values(array $input): array
 }
 
 final class ConfirmBuild extends InvalidArgumentException {}
+final class FreshNotesRequired extends InvalidArgumentException {}
 
 function publish(PDO $db, array $input, ?string $package = null): void
 {
@@ -253,12 +313,23 @@ function publish(PDO $db, array $input, ?string $package = null): void
             throw new ConfirmBuild("线上构建是 {$old['build']}，本次将发布 {$values[1]}。请核对安装包并再次输入目标构建号。");
         }
         // Compare the validated package build with the policy under the same write lock.
-        if ($values[2] && isset($input['reviewed_build']) && $input['reviewed_build'] !== (string)$values[1]) {
+        if (isset($input['reviewed_build']) && $input['reviewed_build'] !== (string)$values[1]) {
             throw new InvalidArgumentException("安装包中的构建号是 {$values[1]}，与预览时不同。请重新核对。");
         }
         $alreadyRequired = $old && $old['required'] && $old['build'] === $values[1];
         if ($values[2] && !$alreadyRequired && ($input['confirm_required'] ?? null) !== '1') {
             throw new InvalidArgumentException("请勾选确认。发布后，低于构建 {$values[1]} 的用户需要更新才能继续使用。");
+        }
+        if (isset($input['reviewed_sha']) && $input['reviewed_sha'] !== $values[5]) {
+            throw new InvalidArgumentException('安装包与预览时不同，请重新选择。');
+        }
+        $newBuild = !$old || $old['build'] !== $values[1];
+        if ($newBuild) {
+            $normalize = static fn(string $s) => preg_replace('/[\s\p{Z}\x{200B}\x{FEFF}]+/u', '', $s);
+            $notes = $normalize($values[4]);
+            if ($notes === '' || ($old && $notes === $normalize($old['notes']))) {
+                throw new FreshNotesRequired('请填写本次更新说明，不能留空或沿用上一版说明。');
+            }
         }
         $support = [];
         foreach (['device_support' => DEFAULT_DEVICE_SUPPORT, 'system_support' => DEFAULT_SYSTEM_SUPPORT] as $key => $default) {
@@ -268,11 +339,14 @@ function publish(PDO $db, array $input, ?string $package = null): void
             }
             $support[] = trim($text);
         }
-        $publishedAt = $old && $old['build'] === $values[1] ? $old['published_at'] : time();
+        if ($old && $newBuild) { archive_release($db, $old, $values[1]); }
+        $publishedAt = $newBuild ? time() : $old['published_at'];
+        $fileRevision = !$newBuild && $old['downloadURL'] === $values[3] && $old['sha256'] === $values[5]
+            ? $old['file_revision'] : $revision + 1;
         $stmt = $db->prepare('INSERT OR REPLACE INTO release
-            (id,version,build,required,downloadURL,notes,sha256,revision,published_at,device_support,system_support)
-            VALUES (1,?,?,?,?,?,?,?,?,?,?)');
-        $stmt->execute([...$values, $revision + 1, $publishedAt, ...$support]);
+            (id,version,build,required,downloadURL,notes,sha256,revision,published_at,device_support,system_support,file_revision)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?,?)');
+        $stmt->execute([...$values, $revision + 1, $publishedAt, ...$support, $fileRevision]);
         if ($package !== null) { store_asset($db, 'package', $values[5], $package); }
         elseif ($values[3] !== asset_url('package', $values[5])) { $db->exec("DELETE FROM assets WHERE kind='package'"); }
         $db->exec('COMMIT');
@@ -300,8 +374,8 @@ function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=107">
-<?php if ($view === 'console'): ?><script src="admin.js?v=107" defer></script><?php endif ?>
+<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=108">
+<?php if ($view === 'console'): ?><script src="admin.js?v=108" defer></script><?php endif ?>
 </head><body>
 <main class="<?=h($view)?>">
 <?php
@@ -309,8 +383,8 @@ function page_start(string $title, string $view = 'download-page'): void
 
 function console_start(string $tab): void
 {
-    $tabs = ['publish'=>'发布版本', 'stats'=>'下载与使用', 'avatar'=>'关于页头像', 'account'=>'账号'];
-    $short = ['publish'=>'发布', 'stats'=>'统计', 'avatar'=>'头像', 'account'=>'账号'];
+    $tabs = ['publish'=>'发布版本', 'stats'=>'下载与使用', 'avatar'=>'关于页', 'account'=>'账号'];
+    $short = ['publish'=>'发布', 'stats'=>'统计', 'avatar'=>'关于', 'account'=>'账号'];
     page_start($tabs[$tab], 'console');
 ?>
 <header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛美化</a>

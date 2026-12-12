@@ -8,10 +8,12 @@ if (!is_string($digest) || !preg_match('/^[a-f0-9]{64}$/D', $digest)) { http_res
 try {
     $stmt = release_db()->prepare("SELECT content FROM assets WHERE kind='avatar' AND digest=?");
     $stmt->execute([$digest]);
-    $png = $stmt->fetchColumn();
-    if ($png === false) { http_response_code(404); exit; }
-    header('Content-Type: image/png');
+    $image = $stmt->fetchColumn();
+    if ($image === false) { http_response_code(404); exit; }
+    $mime = @getimagesizefromstring($image)['mime'] ?? '';
+    if (!in_array($mime, ['image/png','image/jpeg','image/webp','image/avif'], true)) { http_response_code(404); exit; }
+    header('Content-Type: ' . $mime);
     header('Cache-Control: public, max-age=86400, immutable');
-    header('Content-Length: ' . strlen($png));
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') { echo $png; }
+    header('Content-Length: ' . strlen($image));
+    if ($_SERVER['REQUEST_METHOD'] === 'GET') { echo $image; }
 } catch (Throwable $e) { http_response_code(503); }

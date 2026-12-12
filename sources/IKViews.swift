@@ -656,7 +656,7 @@ struct NotifyView: View {
             } header: {
                 Text("显示")
             } footer: {
-                Text("横屏消息从右向左飞过，两端渐隐。声波会从消息尾部传出三道弧线。不透明度同时作用于文字、图标和动效，0% 时整条横幅不可见。")
+                Text("横屏消息从右向左飞过，点按和滑动仍交给当前应用。设为点按收回的验证码在横屏时会于 8 秒后收回。横幅不透明度为 0% 时整条消息不可见。")
             }
 
             Section {
@@ -1368,6 +1368,11 @@ struct LyricView: View {
             ForEach(pluginStatus, id: \.self) { line in
                 Text(line).font(.footnote).foregroundStyle(.secondary)
             }
+            if let plugin = IKUpdateFeed.qqPluginURL {
+                Link(destination: plugin) {
+                    Label("下载 QQ 音乐联动插件（DEB）", systemImage: "arrow.down.circle")
+                }
+            }
             IKSettingsToggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
                 .onChange(of: store.s.hostLyrics) { on in
                     // 每次打开都换一个编号：插件因为崩溃保护自动停用过的话，看到新编号会再试一次
@@ -1376,7 +1381,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("QQ 音乐请加载随本版提供的 QMLyricProbe 0.6.7 联动插件，在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页后，灵动岛会自动接收原文、字词时间与播放进度。插件连接后，上方会显示当前关联状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
+            Text("在「文件」→「下载」找到 QMLyricProbe 的 .deb 文件。注入 QQ 音乐后，在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
         }
     }
 
@@ -1842,9 +1847,9 @@ struct IKReleaseCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             } icon: { Image(systemName: "folder").accessibilityHidden(true) }
                 .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 3)
-            if let target = updates.downloadTarget(for: release) {
+            if let target = updates.downloadPage {
                 Button {
-                    openURL(target) { opened in updates.downloadOpened(opened, for: release, target: target) }
+                    openURL(target) { opened in updates.downloadOpened(opened, for: release) }
                 } label: {
                     Label("下载更新", systemImage: "arrow.down.circle").fontWeight(.semibold).frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
@@ -1969,10 +1974,13 @@ struct IKAboutUpdateInfo: View {
     private func refreshAvatar() async {
         let url = updates.avatarURL
         guard url != IKUpdateFeed.defaultAvatarURL else { portrait = nil; return }
+        // The site changes the URL for every new image. A matching hash is immutable.
+        guard portrait?.url != url else { return }
         let cache = IKAboutPortraitCache.shared
-        if portrait?.url != url, let bytes = await cache.cached(url), let image = UIImage(data: bytes) {
+        if let bytes = await cache.cached(url), let image = UIImage(data: bytes) {
             guard !Task.isCancelled, url == updates.avatarURL else { return }
             portrait = (url, image)
+            return
         }
         guard let png = await cache.refresh(url), !Task.isCancelled, url == updates.avatarURL,
               let image = UIImage(data: png) else { return }
@@ -2010,9 +2018,10 @@ struct IKAboutUpdateInfo: View {
             .accessibilityValue(updates.statusText)
         }
         if let release = updates.newer {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(verbatim: updates.versionTransition(to: release)).font(.headline.monospacedDigit())
-                IKReleaseCard(updates: updates, release: release)
+            Button { updates.showDetails() } label: {
+                LabeledContent("查看新版详情") {
+                    Text(verbatim: updates.versionTransition(to: release)).monospacedDigit()
+                }
             }
         }
     }
@@ -2025,7 +2034,17 @@ struct AboutView: View {
     @AppStorage(IKUsageDiagnostics.installation) private var installation = ""
     @EnvironmentObject private var updates: IKUpdateCenter
     @State private var history = false
-    private let wechat = "-6-6-6666"
+    private var wechat: String { updates.about.wechat }
+    private var installedNotes: [String] {
+        let lines = updates.installedNotes?.split(whereSeparator: \.isNewline).map(String.init) ?? []
+        return lines.isEmpty ? IKReleaseNotes.current : lines
+    }
+    private var historyNotes: [(version: String, summary: String)] {
+        let remote = updates.pastUpdates
+        let versions = Set(remote.map(\.version))
+        return remote.filter { !$0.notes.isEmpty }.map { ("\($0.version)（\($0.build)）", $0.notes) }
+            + IKReleaseNotes.previous.filter { !versions.contains($0.version) }
+    }
     private var version: String {
         let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
         let b = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
@@ -2037,6 +2056,7 @@ struct AboutView: View {
             Section {
                 IKAboutUpdateInfo(updates: updates, version: version)
                     .background(SettingsScrollMarker(route: .about))
+                if !updates.about.intro.isEmpty { Text(verbatim: updates.about.intro).font(.subheadline) }
             } footer: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(updates.statusText)
@@ -2046,22 +2066,29 @@ struct AboutView: View {
                 }
             }
 
-            Section {
-                LabeledContent("作者", value: "亦辰")
-                HStack(spacing: 10) {
-                    Text(wechat).textSelection(.enabled)
-                    Spacer(minLength: 8)
-                    IKActionButton(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc", compact: true) {
-                        UIPasteboard.general.string = wechat
-                        copied = true
+            if !updates.about.announcement.isEmpty {
+                Section("公告") { Text(verbatim: updates.about.announcement).textSelection(.enabled) }
+            }
+
+            if !updates.about.author.isEmpty || !wechat.isEmpty {
+                Section("联系方式") {
+                    if !updates.about.author.isEmpty { LabeledContent("作者", value: updates.about.author) }
+                    if !wechat.isEmpty {
+                        HStack(spacing: 10) {
+                            Text(verbatim: wechat).textSelection(.enabled)
+                            Spacer(minLength: 8)
+                            IKActionButton(copied ? "已复制" : "复制微信", systemImage: copied ? "checkmark" : "doc.on.doc", compact: true) {
+                                UIPasteboard.general.string = wechat
+                                copied = true
+                            }
+                        }.onChange(of: wechat) { _ in copied = false }
                     }
                 }
-            } header: {
-                Text("作者与微信")
             }
 
             Section {
-                if let page = IKUpdateFeed.sitePage(updates.address) { Link("版本下载页", destination: page) }
+                if let page = updates.downloadPage { Link("版本下载页", destination: page) }
+                if let plugins = IKUpdateFeed.pluginsPage { Link("播放器联动插件", destination: plugins) }
                 if let code = IKUsageDiagnostics.diagnosticCode(for: installation) {
                     LabeledContent("诊断编号") {
                         Text(verbatim: code).font(.body.monospacedDigit()).textSelection(.enabled)
@@ -2076,20 +2103,20 @@ struct AboutView: View {
             }
 
             Section {
-                ForEach(IKReleaseNotes.current, id: \.self) { item in
-                    Label { Text(item) } icon: { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.secondary) }
+                ForEach(Array(installedNotes.enumerated()), id: \.offset) { _, item in
+                    Label { Text(verbatim: item) } icon: { Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.secondary) }
                         .labelStyle(IKBulletLabelStyle())
                 }
             } header: {
-                Text("本版更新内容")
+                Text("已安装版本的更新内容")
             }
 
             Section {
                 DisclosureGroup("之前的版本", isExpanded: $history) {
-                    ForEach(IKReleaseNotes.previous, id: \.version) { note in
+                    ForEach(historyNotes, id: \.version) { note in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(note.version).font(.subheadline.weight(.semibold))
-                            Text(note.summary).font(.footnote).foregroundStyle(.secondary)
+                            Text(verbatim: note.summary).font(.footnote).foregroundStyle(.secondary)
                         }.padding(.vertical, 2)
                     }
                 }
@@ -2173,11 +2200,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "修复头像变黑，断网时保留上次头像。",
-        "下载页能看清完整的机型名称。",
-        "打开 App 时自动发送使用诊断，可在「关于」复制诊断编号。",
+        "横屏通知不再拦住游戏操作。",
+        "歌词设置可下载 QQ 音乐联动插件。",
+        "修复更新说明串版和头像不同步。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.85", "修复头像变黑，断网时保留上次头像，优化下载页的机型说明"),
         ("0.7.84", "更新提示可直接选择稍后或跳过，改善头像显示，打开 App 时自动发送使用诊断"),
         ("0.7.83", "更新提示增加安装步骤，电脑下载页可扫码，关于页可复制诊断编号"),
         ("0.7.82", "下载页提供安装步骤，后台支持上传安装包、头像及查看使用诊断"),

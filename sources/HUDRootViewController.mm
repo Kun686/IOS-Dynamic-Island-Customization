@@ -15,6 +15,7 @@
 #import "HUDPresetPosition.h"
 #import "IKFrameRate.h"
 #import "HUDRootViewController.h"
+#import "HUDMainWindow.h"
 #import "HUDBackdropLabel.h"
 #import "IKController.h"
 
@@ -918,7 +919,16 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    [self updateWindowTouchMode:IKController.shared.orientation];
     notify_post(NOTIFY_LAUNCHED_HUD);
+}
+
+- (void)updateWindowTouchMode:(UIInterfaceOrientation)orientation {
+    // 未启用 HUD 自转时，窗口的 bounds 和 _orientation 都可能仍是竖屏。
+    HUDMainWindow *window = (HUDMainWindow *)self.viewIfLoaded.window;
+    if ([window isKindOfClass:HUDMainWindow.class]) {
+        window.landscapePassthrough = UIInterfaceOrientationIsLandscape(orientation);
+    }
 }
 
 - (void)resetLoopTimer
@@ -1341,6 +1351,7 @@ static inline CGRect orientationBounds(UIInterfaceOrientation orientation, CGRec
 
     // IslandKit：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
     [IKController shared].orientation = orientation;
+    [self updateWindowTouchMode:orientation];
     [IKController shared].suspended = !(orientation == UIInterfaceOrientationPortrait || orientation == UIInterfaceOrientationUnknown);
     [[IKController shared] refresh];
 

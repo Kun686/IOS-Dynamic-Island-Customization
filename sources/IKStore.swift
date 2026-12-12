@@ -20,6 +20,26 @@ struct IKRelease: Codable, Equatable {
     }
 }
 
+struct IKAboutContent: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        let build: Int
+        let version: String
+        let notes: String
+    }
+    let author: String
+    let wechat: String
+    let intro: String
+    let announcement: String
+    let history: [Entry]
+    static let fallback = Self(author: "亦辰", wechat: "-6-6-6666", intro: "", announcement: "", history: [])
+
+    var valid: Bool {
+        author.count <= 40 && wechat.count <= 80 && intro.count <= 200 && announcement.count <= 500 &&
+        history.count <= 5 && Set(history.map(\.build)).count == history.count &&
+        history.allSatisfy { $0.build > 0 && $0.version.count <= 17 && $0.notes.utf8.count <= 8000 }
+    }
+}
+
 enum IKUpdateError: LocalizedError {
     case response, storage
     var errorDescription: String? {
@@ -31,18 +51,9 @@ enum IKUpdateError: LocalizedError {
 }
 
 private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
-    let allowImageRedirects: Bool
-
-    init(allowImageRedirects: Bool) { self.allowImageRedirects = allowImageRedirects }
-
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        // Only standalone image requests may follow HTTPS redirects. The version request carries diagnostics.
-        guard allowImageRedirects, let url = request.url, IKUpdateFeed.httpsURL(url.absoluteString) != nil else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
+        completionHandler(nil)
     }
 }
 
@@ -77,7 +88,9 @@ enum IKUpdateFeed {
     static let appID = "com.YiChen.LDDMH"
     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
     static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? "https://sq.momowa.cn/api.php"
-    static let defaultAvatarURL = URL(string: "https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1")!
+    static let defaultAvatarURL = URL(string: "https://sq.momowa.cn/about-default.png")!
+    static let qqPluginURL = sitePage(bundledAddress).flatMap { URL(string: "plugin.php?id=qqmusic", relativeTo: $0)?.absoluteURL }
+    static let pluginsPage = sitePage(bundledAddress).flatMap { URL(string: "#plugins", relativeTo: $0)?.absoluteURL }
     static let file = URL(fileURLWithPath: "/var/mobile/Library/Preferences/com.islandkit.updates.plist")
     static let changed = "com.islandkit.updates/verified"
 
@@ -95,12 +108,12 @@ enum IKUpdateFeed {
         return parts.url?.deletingLastPathComponent().appendingPathComponent("", isDirectory: true)
     }
 
-    static func downloadTarget(_ download: URL, address: String, extraHosts: [String]) -> URL? {
-        guard let page = sitePage(address), let url = httpsURL(download.absoluteString),
-              let host = url.host?.lowercased() else { return nil }
-        if host == page.host?.lowercased(), (url.port ?? 443) == (page.port ?? 443) { return url }
-        if (url.port ?? 443) == 443, extraHosts.contains(where: { $0.lowercased() == host }) { return url }
-        return page
+    static func localPortrait(_ url: URL?, address: String) -> URL? {
+        guard let url, let page = sitePage(address), httpsURL(url.absoluteString) != nil,
+              url.host?.lowercased() == page.host?.lowercased(), (url.port ?? 443) == (page.port ?? 443),
+              url.path == page.appendingPathComponent("avatar.php").path,
+              url.query?.range(of: #"^file=[0-9a-f]{64}$"#, options: .regularExpression) != nil else { return nil }
+        return url
     }
 
     struct State: Codable {
@@ -109,6 +122,7 @@ enum IKUpdateFeed {
         var skipped: Int?
         var observedAt: Date? = nil
         var avatarURL: URL? = nil
+        var about: IKAboutContent? = nil
     }
 
     static func observation(after previous: Date?) -> Date {
@@ -143,6 +157,7 @@ enum IKUpdateFeed {
     struct Manifest {
         var release: IKRelease?
         var avatarURL: URL? = nil
+        var about: IKAboutContent? = nil
     }
 
     static func decode(_ data: Data) throws -> Manifest {
@@ -154,7 +169,11 @@ enum IKUpdateFeed {
         guard data.count <= 32_768, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               fields["release"] != nil, let feed = try? JSONDecoder().decode(Feed.self, from: data),
               feed.schema == 1, feed.appId == appID, feed.release?.valid != false else { throw IKUpdateError.response }
-        return Manifest(release: feed.release, avatarURL: (fields["avatarURL"] as? String).flatMap(httpsURL))
+        // Optional content must not invalidate a valid update policy.
+        struct Extras: Decodable { let about: IKAboutContent? }
+        let about = try? JSONDecoder().decode(Extras.self, from: data).about
+        return Manifest(release: feed.release, avatarURL: (fields["avatarURL"] as? String).flatMap(httpsURL),
+                        about: about?.valid == true ? about : nil)
     }
 
     @available(iOS 15.0, *)
@@ -162,27 +181,27 @@ enum IKUpdateFeed {
         var request = URLRequest(url: endpoint)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        let data = try await read(request, limit: 32_768, image: false)
+        let data = try await read(request, limit: 32_768)
         return try decode(data)
     }
 
     @available(iOS 15.0, *)
     static func avatarData(_ url: URL) async throws -> Data {
-        guard httpsURL(url.absoluteString) != nil else { throw IKUpdateError.response }
+        guard localPortrait(url, address: bundledAddress) != nil else { throw IKUpdateError.response }
         var request = URLRequest(url: url)
         request.setValue("image/jpeg, image/png, image/webp;q=0.8", forHTTPHeaderField: "Accept")
-        return try await read(request, limit: 4 * 1024 * 1024, image: true)
+        return try await read(request, limit: 4 * 1024 * 1024)
     }
 
     @available(iOS 15.0, *)
-    private static func read(_ request: URLRequest, limit: Int, image: Bool) async throws -> Data {
+    private static func read(_ request: URLRequest, limit: Int) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
-        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(allowImageRedirects: image), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -212,6 +231,7 @@ final class IKUpdateCenter: ObservableObject {
     let installedVersion: String
     @Published private(set) var release: IKRelease?
     @Published private(set) var avatarURL: URL
+    @Published private(set) var about: IKAboutContent
     @Published private(set) var checking = false
     @Published private(set) var offer = false
     @Published private(set) var message: String?
@@ -234,7 +254,8 @@ final class IKUpdateCenter: ObservableObject {
         let state = IKUpdateFeed.policy(pinned: pinned, file: file)
         address = pinned
         release = state.release
-        avatarURL = state.avatarURL.flatMap { IKUpdateFeed.httpsURL($0.absoluteString) } ?? IKUpdateFeed.defaultAvatarURL
+        avatarURL = IKUpdateFeed.localPortrait(state.avatarURL, address: pinned) ?? IKUpdateFeed.defaultAvatarURL
+        about = state.about.flatMap { $0.valid ? $0 : nil } ?? .fallback
         skipped = state.skipped
         checkedAt = state.observedAt
         self.installed = build
@@ -246,22 +267,26 @@ final class IKUpdateCenter: ObservableObject {
 
     var newer: IKRelease? { release.flatMap { $0.build > installed ? $0 : nil } }
     var required: Bool { release?.blocks(installed) == true }
-    func downloadTarget(for release: IKRelease) -> URL? {
-        IKUpdateFeed.downloadTarget(release.downloadURL, address: address,
-            extraHosts: Bundle.main.object(forInfoDictionaryKey: "IKUpdateDownloadHosts") as? [String] ?? [])
+    var downloadPage: URL? { IKUpdateFeed.sitePage(address) }
+    func showDetails() {
+        guard let newer, !newer.required else { return }
+        offer = true
     }
+    var installedNotes: String? {
+        if let release, release.build == installed { return release.notes }
+        return about.history.first { $0.build == installed }?.notes
+    }
+    var pastUpdates: [IKAboutContent.Entry] { about.history.filter { $0.build < installed } }
     func versionTransition(to release: IKRelease) -> String {
         if installedVersion.isEmpty { return "构建 \(installed) → \(release.label)" }
         if installedVersion == release.version { return "\(installedVersion)（\(installed)） → \(release.label)" }
         return "\(installedVersion) → \(release.version)"
     }
 
-    func downloadOpened(_ opened: Bool, for release: IKRelease, target: URL) {
+    func downloadOpened(_ opened: Bool, for release: IKRelease) {
         guard newer == release else { return }
         if !opened { downloadMessage = "无法打开下载链接，请重试。"; return }
-        downloadMessage = target == release.downloadURL
-            ? "已打开下载链接。请在浏览器中确认下载，完成后按上方步骤安装。"
-            : "已打开下载页。请点「下载安装包」，完成后按上方步骤安装。"
+        downloadMessage = "已打开下载页。请点「下载安装包」，完成后按上方步骤安装。"
     }
     private var shouldOffer: Bool {
         guard let update = newer else { return false }
@@ -308,7 +333,8 @@ final class IKUpdateCenter: ObservableObject {
             let manifest = try await fetch(url, headers)
             if release != manifest.release { downloadMessage = nil }
             release = manifest.release
-            avatarURL = manifest.avatarURL ?? IKUpdateFeed.defaultAvatarURL
+            avatarURL = IKUpdateFeed.localPortrait(manifest.avatarURL, address: address) ?? IKUpdateFeed.defaultAvatarURL
+            if let content = manifest.about, content.valid { about = content }
             checkedAt = IKUpdateFeed.observation(after: checkedAt)
             offer = !manual && shouldOffer
             do {
@@ -323,7 +349,7 @@ final class IKUpdateCenter: ObservableObject {
     }
 
     private func saveCurrentPolicy() throws {
-        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt, avatarURL: avatarURL)
+        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt, avatarURL: avatarURL, about: about)
         do { try PropertyListEncoder().encode(state).write(to: file, options: .atomic) }
         catch { throw IKUpdateError.storage }
     }

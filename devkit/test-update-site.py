@@ -73,9 +73,9 @@ def exercise(base, password, client, database):
 
     def policy(build, required, avatar=None):
         obj = json.loads(request("/api.php"))
-        assert obj.keys() == {"schema", "appId", "release", "avatarURL"} and obj["schema"] == 1 and obj["appId"] == "com.YiChen.LDDMH"
+        assert obj.keys() == {"schema", "appId", "release", "avatarURL","about"} and obj["schema"] == 1 and obj["appId"] == "com.YiChen.LDDMH"
         if avatar is None:
-            avatar = "https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1"
+            avatar = "https://sq.momowa.cn/about-default.png"
         assert obj["avatarURL"] == avatar
         row = obj["release"]
         assert (row is None if build == 0 else row["build"] == build and row["required"] is required and "revision" not in row)
@@ -94,6 +94,10 @@ def exercise(base, password, client, database):
         return request("/admin.php", data, authenticated=True, expected=expected)
 
     assert "尚未发布" in request("/")
+    assert 'href="plugin.php?id=qqmusic"' in request("/")
+    check_plugin(base)
+    request("/plugin.php?id=other", expected=404)
+    request("/plugin.php?id=qqmusic", method="POST", expected=405)
     assert "admin.php" not in request("/") and "管理员登录" in request("/admin.php?tab=stats")
     request("/data/releases.sqlite3", expected=404)
     if client:
@@ -110,11 +114,20 @@ def exercise(base, password, client, database):
     profile = dict(avatar_fields(), action="avatar", avatar_url=avatar)
     publish(dict(profile, avatar_url="file:///tmp/avatar"), 422)
     publish(dict(profile, csrf="invalid"), 403)
-    assert "头像已保存" in publish(profile)
-    policy(0, False, avatar)
-    publish(profile, 409)
-    publish(dict(avatar_fields(), action="avatar", avatar_url=""))
+    assert "当前头像未更改" in publish(profile, 422)
     policy(0, False)
+    publish(dict(avatar_fields(), action="avatar", avatar_url=""))
+    publish(dict(profile, avatar_url=""), 409)
+    policy(0, False)
+    about_page = request("/admin.php?tab=avatar", authenticated=True)
+    about_form = dict(action="about", csrf=fields()["csrf"], author="测试", wechat="sample", intro="说明 <b>123</b>",
+                      announcement="新公告", about_revision=re.search('name="about_revision" value="([0-9]+)"', about_page)[1])
+    publish(dict(about_form, announcement="长"*501), 422)
+    publish(dict(about_form, csrf="invalid"), 403)
+    publish(about_form)
+    publish(about_form, 409)
+    assert '说明 &lt;b&gt;123&lt;/b&gt;' in request('/admin.php?tab=avatar', authenticated=True)
+    assert json.loads(request('/api.php'))['about']['announcement'] == "新公告"
     draft = dict(fields(), version="0.7.80", build="102", mode="optional",
                  downloadURL="https://downloads.example.test/app-102.tipa", notes="深色外观 & <新版>", sha256="ab" * 32)
     publish(dict(draft, csrf="invalid"), 403)
@@ -126,6 +139,7 @@ def exercise(base, password, client, database):
     assert "请勾选确认" in publish(dict(draft, mode="required"), 422)
     assert json.loads(request("/api.php"))["release"] is None
     assert "已发布" in publish(draft)
+    old_external = re.search(r'href="(download.php\?file=[0-9a-f]{64})"', request("/"))[1]
     policy(102, False)
     page = request("/")
     assert "&lt;新版&gt;" in page and draft["sha256"] in page
@@ -148,19 +162,23 @@ def exercise(base, password, client, database):
     policy(102, True)
     publish(mandatory | fields() | {"notes": "修订说明"})
     edited = request("/")
+    assert old_external in edited and "复制下载链接" in request("/admin.php", authenticated=True)
     assert all(s in edited for s in ["重要更新", "修订说明", "iPhone &amp; TrollStore", "适配的系统版本", "2024 年 1 月 1 日",
                                      '&lt;<span class="keep">iPhone 14 Pro Max</span>&gt;'])
     assert "请勾选确认" in publish(mandatory | fields() | {"build": "103"}, 422)
     policy(102, True)
-    publish(dict(avatar_fields(), action="avatar", avatar_url=avatar))
-    policy(102, True, avatar)
+    publish(dict(avatar_fields(), action="avatar", avatar_url=avatar), 422)
+    policy(102, True)
     publish(dict(avatar_fields(), action="avatar", avatar_url=""))
     publish(dict(draft, **fields()) | {"build": "101"}, 422)
     publish(dict(draft, **fields()))
     policy(102, False)
-    publish(dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required", "confirm_required": "1"})
+    publish(dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required",
+                                     "notes": "第二版", "confirm_required": "1"})
+    assert json.loads(request('/api.php'))['about']['history'][0] == {"version":"0.7.80","build":102,"notes":draft["notes"]}
+    publish(dict(about_form, about_revision="1"), 409)
     policy(103, True)
-    large = dict(draft, **fields()) | {"build": "1030", "version": "0.8.0"}
+    large = dict(draft, **fields()) | {"build": "1030", "version": "0.8.0", "notes": "临时构建"}
     assert "再次输入要发布的构建号" in publish(large, 422)
     publish(dict(large, confirm_build="1030"))
     correction = dict(draft, **fields())
@@ -184,6 +202,18 @@ def exercise(base, password, client, database):
     print("HTTP publisher: TLS guard, auth throttle and expiry, CSRF, conflicts, build correction, SHA-256, optional/required edits and 503 passed")
 
 
+def check_plugin(base):
+    path = base + "/plugin.php?id=qqmusic"
+    with urllib.request.urlopen(path, timeout=5) as response:
+        data = response.read()
+        assert response.headers.get_filename() == "QMLyricProbe-0.6.7.deb"
+        assert data.startswith(b'!<arch>\n')
+        assert hashlib.sha256(data).hexdigest() == "6585ea7121e9595477f587e302bf0dbca29eb58710af664d2c52c43e5a1ee5c0"
+    with urllib.request.urlopen(urllib.request.Request(path, method='HEAD'), timeout=5) as response:
+        assert not response.read() and int(response.headers["Content-Length"]) == len(data)
+    print(f"QQ music DEB: GET, HEAD, filename and original SHA-256 passed, {len(data)} bytes")
+
+
 def test_files_and_stats(base, request, fields, avatar_fields, draft, database, client):
     def manifest():
         return json.loads(request("/api.php"))
@@ -196,7 +226,7 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     page = request("/")
     assert page.count('class="action"') == 1 and "admin.php" not in page and "发布管理" not in page
     assert page.index("本版更新") < page.index("如何安装") < page.index("SHA-256")
-    external = re.search(r'href="(download.php\?r=\d+)"', page)[1]
+    external = re.search(r'href="(download.php\?file=[0-9a-f]{64})"', page)[1]
 
     class StopRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -217,7 +247,13 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     upload(dict(first, csrf="bad"), {"package": ("test.tipa", pkg)}, 403)
     upload(first, {"package": ("test.tipa", b"broken archive")}, 422)
     upload(first, {"package": ("other.ipa", package_fixture(105, app_id="another.app"))}, 422)
+    for copied in ["", "   \r\n", first["notes"], " \r\n" + first["notes"].replace(" ", "　") + "\u200b"]:
+        rejected = upload(dict(first, notes=copied), {"package": ("test.tipa", pkg)}, 422)
+        assert '请填写本次更新说明' in rejected and 'name="expect_package"' in rejected
+        assert manifest()['release']['build'] == 102 and fields()['revision'] == first['revision']
+    first['notes'] = '新包说明'
     assert "已发布" in upload(first, {"package": ("test.tipa", pkg)})
+    print("Fresh notes: blank, whitespace, repeated and reformatted rejected without publishing. New notes accepted.")
     data = manifest()["release"]
     assert data["build"] == 105 and data["version"] == "0.8.0" and data["sha256"] == hashlib.sha256(pkg).hexdigest()
     assert f'data-bytes="{len(pkg)}"' in request("/") and "<time datetime=" in request("/")
@@ -246,7 +282,11 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     upload(dict(preview, csrf='invalid'), next_package, 403)
     upload(preview, {'package': ('wrong.tipa', package_fixture(306, app_id='another.app'))}, 422)
     upload(preview, {'package': ('empty.tipa', package_fixture(0))}, 422)
-    assert json.loads(upload(preview, next_package)) == {'build': 306}
+    inspected = json.loads(upload(preview, next_package))
+    sha = hashlib.sha256(next_package['package'][1]).hexdigest()
+    assert inspected == {'build':306,'version':'0.8.0','bytes':len(next_package['package'][1]),'sha256':sha,
+                         'downloadURL':'https://sq.momowa.cn/download.php?file=' + sha}
+    assert '与预览时不同' in upload(dict(posted, mode='optional', reviewed_sha='a'*64), next_package, 422)
     confirmed = dict(posted, reviewed_build='306', confirm_required='1')
     assert '与预览时不同' in upload(confirmed, {'package': ('changed.tipa', package_fixture(307))}, 422)
     print('Mandatory package preview: CSRF, bundle ID, invalid build, actual build 306 and changed file rejected before commit')
@@ -284,9 +324,11 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
         if (count($colors) < 5) { throw new Exception('Solid avatar after conversion'); }
         $form = ['avatar_url'=>$argv[1], 'avatar_revision'=>about_profile($db)['avatar_revision']];
         save_avatar($db, $form, $png, fromLink: true);
-        // A repeat save during a failed refresh must retain the good copy.
-        $form['avatar_revision']++;
-        save_avatar($db, $form, null, fromLink: true);
+        foreach (['127.0.0.1','192.168.0.2','169.254.169.254','100.64.0.1','::1','224.0.0.1'] as $local) {
+            if (public_portrait_ip($local)) { throw new Exception('Non-public address accepted'); }
+        }
+        try { imported_portrait('<html>403</html>'); throw new Exception('HTML accepted'); }
+        catch (InvalidArgumentException $e) {}
         echo getimagesizefromstring($bytes)['mime'], ' to PNG, colors=', count($colors), PHP_EOL;
     '''
     subprocess.run(['php', '-r', conversion, channel], cwd=source, env=dict(os.environ, IK_UPDATE_DB=str(database)),
@@ -294,22 +336,41 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     assert channel in request('/admin.php?tab=avatar', authenticated=True)
     replacement = local(manifest()['avatarURL'])
     assert request(replacement, binary=True).startswith(b'\x89PNG\r\n\x1a\n')
-    def save_link(link):
-        return request('/admin.php', avatar_fields() | {'action': 'avatar', 'avatar_url': link}, authenticated=True)
+    # Same source address, new JPEG response, and this time the host lacks GD.
+    original = '''
+        require 'update-site/releases.php';
+        require 'update-site/uploads.php';
+        $db = release_db();
+        $portrait = imagecreatefrompng('Resources/Settings.bundle/AboutAvatar.png');
+        ob_start(); imagejpeg($portrait); $bytes=ob_get_clean();
+        $form=['avatar_url'=>$argv[1], 'avatar_revision'=>about_profile($db)['avatar_revision']];
+        save_avatar($db, $form, imported_portrait($bytes), fromLink:true);
+        echo hash('sha256', $bytes);
+    '''
+    digest = subprocess.check_output(['php', '-d', 'disable_functions=imagecreatetruecolor', '-r', original, channel],
+              cwd=source, env=dict(os.environ, IK_UPDATE_DB=str(database)), timeout=6).decode()
+    changed = local(manifest()['avatarURL'])
+    assert replacement != changed and changed.endswith(digest)
+    with urllib.request.urlopen(base + changed, timeout=5) as response:
+        assert response.headers['Content-Type'] == 'image/jpeg' and hashlib.sha256(response.read()).hexdigest() == digest
+    request(replacement, expected=404)
+    def save_link(link, expected=422):
+        return request('/admin.php', avatar_fields() | {'action': 'avatar', 'avatar_url': link},
+                       authenticated=True, expected=expected)
 
-    # The test server runs without curl_init. Exercise both outcomes of a failed conversion.
+    # The HTTP test host runs with curl disabled. The saved address and bytes must survive.
     retained = save_link(channel)
-    assert '未能转存为 PNG' in retained and '已沿用' in retained and local(manifest()['avatarURL']) == replacement
+    assert '当前头像未更改' in retained and local(manifest()['avatarURL']) == changed
     other = channel + '-changed'
     failed = save_link(other)
-    assert '部分设备可能显示默认头像' in failed and '建议直接上传 PNG 或 JPEG' in failed and manifest()['avatarURL'] == other
+    assert '当前头像未更改' in failed and '上传 PNG 或 JPEG' in failed and local(manifest()['avatarURL']) == changed
     remote = 'https://images.example.test/new.jpg?revision=2'
-    assert '未能转存' not in save_link(remote)
-    assert manifest()['avatarURL'] == remote
-    request(replacement, expected=404)
-    assert '未能转存' not in save_link('')
-    assert '未能转存' not in save_link(manifest()['avatarURL'])
-    print('QQ avatar: conversion failure notice, retained PNG, direct, default and ordinary HTTPS links passed')
+    assert '当前头像未更改' in save_link(remote)
+    assert local(manifest()['avatarURL']) == changed and channel not in request('/api.php')
+    assert '头像已保存' in save_link('', 200)
+    assert manifest()['avatarURL'].endswith('/about-default.png')
+    request(changed, expected=404)
+    print('Avatar: same source, changed content hash, raw JPEG fallback, correct MIME, failed import retention and reset passed')
     request(portrait, expected=404)
     restored = draft | fields() | {"confirm_build": "102"}
     request("/admin.php", restored, authenticated=True)
@@ -408,7 +469,7 @@ def check_browser_login(base, secret, rotate=False):
     login = page()
     assert "管理员登录" in login and "配置发布密码" not in login
     admin = page(dict(user="admin", password=secret, action="login", csrf=csrf(login)))
-    assert "发布版本" in admin and "关于页头像" in admin and csrf(admin) != csrf(login)
+    assert "发布版本" in admin and "关于页" in admin and csrf(admin) != csrf(login)
     if rotate:
         replacement = secrets.token_urlsafe(30)
         admin = page(dict(action="password", current_password=secret, new_password=replacement,
@@ -438,9 +499,9 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105, 106)
+            assert old_build in (103, 104, 105, 106, 107)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
@@ -451,14 +512,16 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
                 assert json.load(resp)["release"]["required"]
     with ZipFile(new_zip) as new:
         new.extractall(target)
+        next_package = new.read("update-site/data/seed.tipa")
     with serve(site, target, env) as base:
         check_browser_login(base, secret)
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
             assert after["release"]["required"] and after["release"]["build"] == old_build
-            assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/p.png")
+            assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/about-default.png")
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == (4,)
+            assert db.execute("PRAGMA user_version").fetchone() == (5,)
+            assert db.execute("SELECT avatar_url,avatar_revision FROM site").fetchone() == ('https://images.example.test/p.png',4)
             assert db.execute("SELECT published_at FROM release").fetchone() == (published,)
             if old_build >= 104:
                 assert db.execute("SELECT COUNT(*) FROM installations").fetchone() == (1,)
@@ -469,6 +532,39 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/", timeout=6) as resp:
             page = resp.read().decode()
             assert f'data-bytes="{len(stored)}"' in page and ('<time datetime=' in page) == bool(published)
+        # Upload this release over the real earlier one. Previewing and rejection must not change the live asset.
+        browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        auth = {"Authorization": "Basic " + base64.b64encode(("admin:" + secret).encode()).decode()}
+        admin = base + "/admin.php"
+        with browser.open(urllib.request.Request(admin, headers=auth), timeout=6) as response:
+            html = response.read().decode()
+        form = {k: re.search(f'name="{k}" value="([^"]+)"', html)[1] for k in ["csrf", "revision"]}
+
+        def post_package(**kwargs):
+            data, content_type = multipart(form | kwargs, {"package": ("actual.tipa", next_package)})
+            req = urllib.request.Request(admin, data, auth | {"Content-Type":content_type})
+            try:
+                with browser.open(req, timeout=8) as response:
+                    return response.status, response.read().decode()
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    return exc.status, exc.read().decode()
+
+        status, payload = post_package(action="inspect_package")
+        preview = json.loads(payload)
+        assert status == 200 and preview["bytes"] == len(next_package)
+        assert preview["sha256"] == hashlib.sha256(next_package).hexdigest()
+        assert post_package(notes=before["notes"], mode="optional")[0] == 422
+        with urllib.request.urlopen(base + "/api.php", timeout=5) as response:
+            assert json.load(response)["release"] == after["release"]
+        status, body = post_package(notes="本次发布新的使用说明", mode="optional",
+                                    reviewed_build=str(preview["build"]), reviewed_sha=preview["sha256"])
+        assert status == 200 and preview["downloadURL"] in body
+        with urllib.request.urlopen(base + "/api.php", timeout=5) as response:
+            payload = json.load(response)
+            assert payload["release"]["downloadURL"] == preview["downloadURL"]
+            assert payload["about"]["history"][0]["build"] == old_build
+        print(f"Real TIPA {old_build} -> {preview['build']}: inspection, stale notes 422, unchanged mandate, new notes, archive and URL passed")
     print(f"Actual upgrade from build {old_build}: credentials, mandatory policy, avatar, package, history and publication date preserved")
 
 
@@ -521,6 +617,7 @@ def main():
             env.pop("IK_UPDATE_DB")
             with serve(site, tmp, env) as base:
                 check_browser_login(base, secret)
+                check_plugin(base)
                 with urllib.request.urlopen(base + "/api.php", timeout=6) as resp:
                     manifest = json.load(resp)
                 item = manifest["release"]

@@ -65,9 +65,14 @@ static BOOL checkUploadPreview(WebView *web, NSString *preview) {
     NSString *result = [web stringByEvaluatingJavaScriptFromString:
         @"(function(){const form=document.querySelector('.publish-grid'), box=form.elements.confirm_required;"
         "if(!box.required || box.checked || !document.querySelector('#impact').innerText.includes('构建 111'))return false;"
+        "const detail=form.querySelector('.inspection'), notes=form.elements.notes;"
+        "if(notes.value || !notes.required || !detail.innerText.includes('0.8.0') || "
+        "!detail.innerText.includes('download.php?file=') || form.elements.reviewed_sha.value.length!==64)return false;"
+        "form.elements.mode[0].click();if(notes.value || form.querySelector('.action').disabled)return false;"
+        "notes.value='我的新稿';form.elements.mode[1].click();"
         "box.click();const fields=new FormData(form);form.querySelector('.clear-file').click();"
         "return fields.get('reviewed_build')==='111' && fields.get('confirm_required')==='1' && "
-        "!box.checked && !new FormData(form).has('reviewed_build');})()"];
+        "notes.value==='我的新稿' && !box.checked && !new FormData(form).has('reviewed_build');})()"];
     return [result isEqualToString:@"true"];
 }
 
@@ -89,9 +94,12 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             @"(function(){const root=document.documentElement, nav=document.querySelectorAll('nav [aria-current=page]');"
             "if (nav.length !== (document.querySelector('.login') ? 0 : 1)) return 'navigation';"
             "const tabs=[...document.querySelectorAll('nav a')];"
-            "if(nav.length && root.clientWidth<540 && (tabs.map(a=>a.innerText.trim()).join('/')!=='发布/统计/头像/账号' || "
+            "if(nav.length && root.clientWidth<540 && (tabs.map(a=>a.innerText.trim()).join('/')!=='发布/统计/关于/账号' || "
             "tabs.some(a=>a.offsetWidth<44 || a.getBoundingClientRect().right>root.clientWidth))) return 'mobile tabs';"
             "if (root.scrollWidth > root.clientWidth) return 'overflow';"
+            "const online=document.querySelector('.online-link code');"
+            "if (online && (!online.textContent.includes('download.php?file=') || !document.querySelector('.copy-url').offsetHeight)) return 'online link';"
+            "if (document.querySelector('.portrait') && !document.querySelector('#content textarea[name=announcement]'))return 'about';"
             "const table=document.querySelector('.record-scroll');"
             "if (table){table.scrollLeft=1000; if((root.clientWidth<600 && !table.scrollLeft) || "
             "document.querySelectorAll('thead th').length!==6 || document.querySelectorAll('.daily-opens li').length!==14 || "
@@ -114,7 +122,11 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             if (width == 1100) name = @"后台发布-桌面.png";
         }
         if (width == 1100 && [tab isEqualToString:@"stats"] && !light) name = @"后台统计-深色.png";
-        if (name && !savePreview(web, [folder stringByAppendingPathComponent:name])) return NO;
+        if (light && [tab isEqualToString:@"avatar"] && width == 390) name = @"后台关于-手机.png";
+        if (name) {
+            [web setFrameSize:NSMakeSize(width, MAX(web.bounds.size.height, [[web stringByEvaluatingJavaScriptFromString:@"document.documentElement.scrollHeight"] doubleValue]))];
+            if (!savePreview(web, [folder stringByAppendingPathComponent:name])) return NO;
+        }
         if ([tab isEqualToString:@"publish"] || [tab isEqualToString:@"avatar"]) {
             NSString *picker = [web stringByEvaluatingJavaScriptFromString:
                 @"(function(){const input=document.querySelector('.picker input'), label=document.querySelector('.picker');"
@@ -128,7 +140,7 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
         if ([tab isEqualToString:@"publish"]) {
             if (!checkPolicy(web)) return NO;
             if (light && width == 390) {
-                [web setFrameSize:NSMakeSize(width, 1210)];
+                [web setFrameSize:NSMakeSize(width, 1440)];
                 if (!savePreview(web, [folder stringByAppendingPathComponent:@"必须更新-手机.png"])) return NO;
             }
             NSString *preview = !light && width == 1100 ? [folder stringByAppendingPathComponent:@"必须更新-深色.png"] : nil;
@@ -158,7 +170,7 @@ int main(int argc, const char **argv) {
         for (NSString *appearance in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
             app.appearance = [NSAppearance appearanceNamed:appearance];
             for (NSNumber *width in @[@320, @390, @699, @700, @800]) {
-                WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width.doubleValue, width.intValue < 700 ? 1100 : 900)
+                WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width.doubleValue, width.intValue < 700 ? 1460 : 1180)
                                                   frameName:nil groupName:nil];
                 web.appearance = app.appearance;
                 web.preferences.privateBrowsingEnabled = YES;
@@ -171,6 +183,8 @@ int main(int argc, const char **argv) {
                     "phrases.every(el=>el.getBoundingClientRect().height<=parseFloat(getComputedStyle(el).lineHeight)+2);"
                     "return {width:root.clientWidth,scroll:root.scrollWidth,height:box.height,bottom:box.bottom,"
                     "intact:intact,"
+                    "plugin:document.querySelector('#plugins a.plugin-download[href=\"plugin.php?id=qqmusic\"]').offsetHeight,"
+                    "pluginBottom:document.querySelector('.plugin-download').getBoundingClientRect().bottom,"
                     "qr:document.querySelector('.scan').offsetWidth>0,qrPixels:document.querySelector('.scan img').naturalWidth,"
                     "steps:document.querySelectorAll('.install-steps li').length,date:!!document.querySelector('.release-meta time'),"
                     "size:document.querySelector('[data-bytes]').dataset.bytes,oldTerms:/构建|可选更新/.test(document.body.innerText),"
@@ -181,7 +195,8 @@ int main(int argc, const char **argv) {
                 printf("WebKit %s: %s\n", width.stringValue.UTF8String, json.UTF8String);
                 if ([m[@"width"] intValue] != width.intValue || [m[@"scroll"] intValue] > width.intValue ||
                     [m[@"bottom"] doubleValue] > 700 || [m[@"height"] doubleValue] < 44 ||
-                    [m[@"buttons"] intValue] != 1 || ![m[@"image"] boolValue] || [m[@"admin"] boolValue] ||
+                    [m[@"buttons"] intValue] != 1 || [m[@"plugin"] intValue] < 44 || [m[@"pluginBottom"] intValue] > 700 ||
+                    ![m[@"image"] boolValue] || [m[@"admin"] boolValue] ||
                     [m[@"steps"] intValue] != 3 || ![m[@"intact"] boolValue] || ![m[@"date"] boolValue] || [m[@"size"] intValue] <= 0 ||
                     [m[@"qr"] boolValue] != (width.intValue >= 700) || [m[@"qrPixels"] intValue] < 132 || [m[@"oldTerms"] boolValue] ||
                     [m[@"dark"] boolValue] != [appearance isEqual:NSAppearanceNameDarkAqua]) return 4;
