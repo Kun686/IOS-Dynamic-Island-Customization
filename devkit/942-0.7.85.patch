@@ -1,0 +1,1143 @@
+--- a/update-site/releases.php
++++ b/update-site/releases.php
+@@ -5,7 +5,6 @@
+ const SITE_ORIGIN = 'https://sq.momowa.cn';
+ const DEFAULT_DEVICE_SUPPORT = '适用于 iPhone 14 Pro 等带灵动岛的机型，需安装 TrollStore。';
+ const DEFAULT_SYSTEM_SUPPORT = '支持 iOS 16.0 至 16.6.1，以及 iOS 17.0。';
+-const DEFAULT_AVATAR_URL = 'https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1';
+ 
+ function database_path(): string
+ {
+@@ -41,7 +40,7 @@
+         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
+         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
+     )');
+-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 4) {
++    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 5) {
+         $db->exec('BEGIN IMMEDIATE');
+         try {
+             // Two first requests can reach the version check before either acquires the lock.
+@@ -89,7 +88,13 @@
+                 if (is_int($seedDate) && $seedDate > 0) {
+                     $db->prepare('UPDATE release SET published_at=? WHERE id=1')->execute([$seedDate]);
+                 }
+-                $db->exec('PRAGMA user_version = 4');
++            }
++            if ($version < 5) {
++                // Keep the one valid pre-upgrade ?r= link until its package changes.
++                $db->exec('ALTER TABLE release ADD COLUMN legacy_revision INTEGER');
++                $db->prepare('UPDATE release SET legacy_revision=revision WHERE downloadURL <> (? || sha256)')
++                   ->execute([asset_url('package', '')]);
++                $db->exec('PRAGMA user_version = 5');
+             }
+             $db->exec('COMMIT');
+         } catch (Throwable $e) {
+@@ -114,12 +119,15 @@
+     $stmt->execute();
+ }
+ 
++function download_id(array $row): string
++{
++    // External packages may have no checksum. Do not expose a URL hash as a file checksum.
++    return $row['sha256'] !== '' ? $row['sha256'] : hash('sha256', $row['build'] . "\n" . $row['downloadURL']);
++}
++
+ function download_href(array $row): string
+ {
+-    if ($row['downloadURL'] === asset_url('package', $row['sha256'])) {
+-        return 'download.php?file=' . $row['sha256'];
+-    }
+-    return 'download.php?r=' . $row['revision'];
++    return 'download.php?file=' . download_id($row);
+ }
+ 
+ function package_size(PDO $db, array $row): ?int
+@@ -156,7 +164,7 @@
+ function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLink = false): void
+ {
+     $digest = $image === null ? null : hash('sha256', $image);
+-    // A converted QQ portrait keeps its editable source link alongside the PNG.
++    // Keep an editable source link alongside the stored image.
+     $url = $digest !== null && !$fromLink ? asset_url('avatar', $digest)
+         : (is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null);
+     if ($url === null || ($url !== '' && !valid_https_url($url))) {
+@@ -165,14 +173,19 @@
+     $revision = filter_var($input['avatar_revision'] ?? null, FILTER_VALIDATE_INT);
+     $db->exec('BEGIN IMMEDIATE');
+     try {
+-        $previous = about_profile($db);
+         $stmt = $db->prepare('UPDATE site SET avatar_url=?,avatar_revision=avatar_revision+1 WHERE id=1 AND avatar_revision=?');
+         $stmt->execute([$url, $revision === false ? -1 : $revision]);
+         if ($stmt->rowCount() !== 1) {
+             throw new DomainException('头像已在别处修改，请核对当前地址后重试。');
+         }
+         if ($image !== null) { store_asset($db, 'avatar', $digest, $image); }
+-        elseif ($url !== $previous['avatar_url']) { $db->exec("DELETE FROM assets WHERE kind='avatar'"); }
++        elseif ($url === '') { $db->exec("DELETE FROM assets WHERE kind='avatar'"); }
++        elseif (str_starts_with($url, asset_url('avatar', ''))) {
++            $active = about_profile($db)['avatar_digest'];
++            if (!$active || $url !== asset_url('avatar', $active)) {
++                throw new InvalidArgumentException('此本站头像地址已失效，请重新上传图片。');
++            }
++        }
+         $db->exec('COMMIT');
+     } catch (Throwable $e) {
+         $db->exec('ROLLBACK');
+@@ -182,7 +195,7 @@
+ 
+ function current_release(PDO $db): ?array
+ {
+-    $row = $db->query('SELECT revision, version, build, required, downloadURL, notes, sha256, published_at,
++    $row = $db->query('SELECT revision, legacy_revision, version, build, required, downloadURL, notes, sha256, published_at,
+                               device_support, system_support FROM release WHERE id = 1')
+               ->fetch(PDO::FETCH_ASSOC);
+     if ($row === false) {
+@@ -224,6 +237,7 @@
+ }
+ 
+ final class ConfirmBuild extends InvalidArgumentException {}
++final class InvalidReleaseNotes extends InvalidArgumentException {}
+ 
+ function publish(PDO $db, array $input, ?string $package = null): void
+ {
+@@ -235,6 +249,14 @@
+         if (($old['revision'] ?? 0) !== $revision) {
+             throw new DomainException('版本已在别处修改。请刷新页面后重新提交。');
+         }
++        if ($values[1] !== ($old['build'] ?? null)) {
++            // A browser posts textarea line breaks as CRLF, even for LF-only seed notes.
++            $compare = static fn(string $notes): string => trim(preg_replace('/\s+/u', ' ', $notes));
++            $notes = $compare($values[4]);
++            if ($notes === '' || $notes === $compare($old['notes'] ?? '')) {
++                throw new InvalidReleaseNotes('请填写新构建的更新说明，不能留空或沿用上一版。');
++            }
++        }
+         $gateway = parse_url($values[3]);
+         if (strtolower($gateway['host']) === 'sq.momowa.cn' && rawurldecode($gateway['path'] ?? '') === '/download.php'
+             && ($values[3] !== asset_url('package', $values[5]) ||
+@@ -269,10 +291,14 @@
+             $support[] = trim($text);
+         }
+         $publishedAt = $old && $old['build'] === $values[1] ? $old['published_at'] : time();
++        $legacy = $old['legacy_revision'] ?? null;
++        if ($legacy !== null && download_id($old) !== download_id([
++            'build' => $values[1], 'downloadURL' => $values[3], 'sha256' => $values[5],
++        ])) { $legacy = null; }
+         $stmt = $db->prepare('INSERT OR REPLACE INTO release
+-            (id,version,build,required,downloadURL,notes,sha256,revision,published_at,device_support,system_support)
+-            VALUES (1,?,?,?,?,?,?,?,?,?,?)');
+-        $stmt->execute([...$values, $revision + 1, $publishedAt, ...$support]);
++            (id,version,build,required,downloadURL,notes,sha256,revision,published_at,device_support,system_support,legacy_revision)
++            VALUES (1,?,?,?,?,?,?,?,?,?,?,?)');
++        $stmt->execute([...$values, $revision + 1, $publishedAt, ...$support, $legacy]);
+         if ($package !== null) { store_asset($db, 'package', $values[5], $package); }
+         elseif ($values[3] !== asset_url('package', $values[5])) { $db->exec("DELETE FROM assets WHERE kind='package'"); }
+         $db->exec('COMMIT');
+@@ -301,7 +327,7 @@
+     ?><!doctype html>
+ <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=107">
+-<?php if ($view === 'console'): ?><script src="admin.js?v=107" defer></script><?php endif ?>
++<?php if ($view === 'console'): ?><script src="admin.js?v=108" defer></script><?php endif ?>
+ </head><body>
+ <main class="<?=h($view)?>">
+ <?php
+--- a/update-site/public/admin.php
++++ b/update-site/public/admin.php
+@@ -27,18 +27,17 @@
+         switch ($action) {
+             case 'avatar':
+                 $file = uploaded_path('portrait', 2 * 1024 * 1024, ['png', 'jpeg', 'jpg', 'webp', 'avif']);
++                $result = 'saved';
+                 if ($file) {
+                     $image = file_get_contents($file);
+                     if ($image === false) { throw new InvalidArgumentException('读取头像失败，请重新上传。'); }
+                     save_avatar($db, $_POST, portrait_png($image));
+                 } else {
+                     $link = is_string($_POST['avatar_url'] ?? null) ? trim($_POST['avatar_url']) : '';
+-                    $converted = channel_portrait($link);
+-                    save_avatar($db, $_POST, $converted, fromLink: true);
+-                    if ($converted === null && is_channel_portrait($link)) {
+-                        $_SESSION['failed_conversion'] = (int)$_POST['avatar_revision'] + 1;
+-                    }
++                    [$image, $result] = linked_portrait($link);
++                    save_avatar($db, $_POST, $image, fromLink: true);
+                 }
++                $_SESSION['avatar_result'] = [(int)$_POST['avatar_revision'] + 1, $result];
+                 $next = 'tab=avatar&avatar=1';
+                 break;
+             case 'password':
+@@ -79,6 +78,7 @@
+ } catch (InvalidArgumentException | DomainException $e) {
+     http_response_code($e instanceof DomainException ? 409 : 422);
+     $error = $e->getMessage();
++    if ($e instanceof InvalidReleaseNotes) { unset($_POST['notes']); }
+     $profile = about_profile($db);
+     $confirmBuild = $e instanceof ConfirmBuild;
+     $current = current_release($db);
+@@ -92,6 +92,7 @@
+ $keepDraft = $method === 'POST' && $action === 'publish' && http_response_code() !== 409;
+ $needsFile = $keepDraft && (isset($_POST['expect_package']) || ($_FILES['package']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE);
+ $values = $keepDraft ? $_POST : ($current ?? []);
++$retryFile = $needsFile && isset($bytes) ? $_POST['sha256'] : '';
+ $field = static fn(string $key): string => h(is_scalar($values[$key] ?? null) ? (string)$values[$key] : '');
+ $required = $keepDraft ? ($values['mode'] ?? null) === 'required' : ($current['required'] ?? false);
+ ?>
+@@ -104,7 +105,7 @@
+ <input type="hidden" name="revision" value="<?=$current['revision'] ?? 0?>">
+ <?php if ($needsFile): ?><input type="hidden" name="expect_package" value="1"><?php endif ?>
+ <div class="panel stack">
+-<label class="upload">安装包<input type="file" name="package" accept=".tipa,.ipa" aria-label="选择安装包" <?=$needsFile ? 'required' : ''?>>
++<label class="upload">安装包<input type="file" name="package" accept=".tipa,.ipa" aria-label="选择安装包" data-retry="<?=h($retryFile)?>" <?=$needsFile ? 'required' : ''?>>
+ <small>TIPA 或 IPA，最大 16 MiB。<?=$current ? '留空沿用当前安装包。' : ''?>选择必须更新时会先上传一次，读取包内构建号。</small></label>
+ <details<?=$keepDraft && !$needsFile ? ' open' : ''?>><summary>版本信息与外部下载地址</summary>
+ <div class="stack"><div class="pair"><label>版本号<input name="version" value="<?=$field('version')?>" placeholder="0.7.85"></label>
+@@ -115,7 +116,7 @@
+ <?php if (($confirmBuild ?? false) || ($keepDraft && isset($values['confirm_build']))): ?>
+ <label>再次输入要发布的构建号<input type="number" name="confirm_build" min="1" max="2147483647" value="<?=$field('confirm_build')?>" required></label>
+ <?php endif ?>
+-<label>更新说明<textarea name="notes" rows="5" maxlength="8000" placeholder="会显示在下载页和 App 更新提示里"><?=$field('notes')?></textarea></label>
++<label>更新说明<textarea name="notes" rows="5" maxlength="8000" placeholder="发布新构建时，请填写与上一版不同的更新说明"><?=$field('notes')?></textarea></label>
+ <details<?=$keepDraft ? ' open' : ''?>><summary>适用设备与系统</summary><div class="stack">
+ <label>适用设备<input name="device_support" maxlength="200" value="<?=isset($values['device_support']) ? $field('device_support') : h($current['device_support'] ?? DEFAULT_DEVICE_SUPPORT)?>" required></label>
+ <label>支持的系统<input name="system_support" maxlength="200" value="<?=isset($values['system_support']) ? $field('system_support') : h($current['system_support'] ?? DEFAULT_SYSTEM_SUPPORT)?>" required></label>
+@@ -124,7 +125,7 @@
+ <div class="panel stack policy" data-required-build="<?=($current['required'] ?? false) ? $current['build'] : ''?>">
+ <input type="hidden" name="reviewed_build" disabled>
+ <fieldset><legend>更新方式</legend>
+-<label><input type="radio" name="mode" value="optional" <?=$required ? '' : 'checked'?>><span>可选更新<small>用户可稍后更新或跳过此版。</small></span></label>
++<label><input type="radio" name="mode" value="optional" <?=$required ? '' : 'checked'?>><span>可选更新<small>「跳过此版本」按构建号记录，只改说明不升构建号，已跳过的用户不会再收到提示。</small></span></label>
+ <label class="mandatory"><input type="radio" name="mode" value="required" <?=$required ? 'checked' : ''?>>
+ <span>必须更新<small>旧版用户更新后才能继续使用。</small>
+ <span id="impact" aria-live="polite">发布后，<strong>低于本次发布构建</strong>的用户打开 App 只能看到<span class="keep">更新页，</span>也无法重新启动<span class="keep">灵动岛。</span></span></span></label>
+@@ -137,16 +138,18 @@
+ <?php elseif ($tab === 'avatar'):
+     $url = $profile['avatar_url'];
+     $digest = $profile['avatar_digest'];
+-    $source = $url && $url !== DEFAULT_AVATAR_URL ? 'HTTPS 链接' : '随包默认头像';
+-    if ($digest) { $source = $url === asset_url('avatar', $digest) ? '本站上传' : 'QQ 链接已转为 PNG'; }
+-    $conversionFailed = ($_SESSION['failed_conversion'] ?? null) === (int)$profile['avatar_revision'];
+-    unset($_SESSION['failed_conversion']);
++    $source = $digest ? '本站存图' : '随包默认头像';
++    [$savedRevision, $result] = $_SESSION['avatar_result'] ?? [null, null];
++    unset($_SESSION['avatar_result']);
++    if ($savedRevision !== (int)$profile['avatar_revision']) { $result = null; }
+ ?>
+ <div class="narrow"><h1>关于页头像</h1>
+ <?php if (isset($error) && $action === 'avatar'): ?><p role="alert"><?=h($error)?></p>
+-<?php elseif ($conversionFailed): ?>
+-<p role="alert">链接已保存，但未能转存为 PNG。<?=$digest ? '已沿用这个链接上次转存的头像。' : '部分设备可能显示默认头像。'?>建议直接上传 PNG 或 JPEG。</p>
+-<?php elseif (isset($_GET['avatar'])): ?><p role="status">头像已保存，App 下次检查时生效。</p><?php endif ?>
++<?php elseif ($result === 'failed'): ?>
++<p role="alert">链接已保存，但未能获取有效图片。<?=$digest ? '已沿用上次保存的头像。' : '使用随包默认头像。'?>建议直接上传 PNG 或 JPEG。</p>
++<?php elseif ($result === 'original'): ?><p role="status">未能转为 PNG，本站已保存原图。App 下次检查时加载，若无法显示请上传 PNG 或 JPEG。</p>
++<?php elseif ($result === 'saved'): ?><p role="status">头像已保存，App 下次检查时生效。</p>
++<?php elseif (!$digest && $url): ?><p role="alert">该链接尚无本站存图，当前使用随包默认头像。请重新保存链接或直接上传图片。</p><?php endif ?>
+ <form method="post" enctype="multipart/form-data" class="panel stack">
+ <div class="portrait">
+ <?php if ($digest): ?><img src="avatar.php?file=<?=h($digest)?>" alt="当前头像" width="56" height="56"><?php endif ?>
+@@ -157,7 +160,7 @@
+ <label class="upload">上传头像<input type="file" name="portrait" accept="image/png,image/jpeg,image/webp,image/avif" aria-label="选择头像">
+ <small>推荐 PNG 或 JPEG，最大 2 MiB、边长 2048 像素。上传后居中裁切，优先使用上传的图片。</small></label>
+ <label>或使用 HTTPS 图片链接<input type="url" name="avatar_url" value="<?=h($url)?>" placeholder="https://…">
+-<small>请用可直接打开的图片地址。QQ 频道图片会尝试转存为 PNG。清空链接并保存可恢复默认头像。</small></label>
++<small>请填写可直接打开的公网 HTTPS 图片地址，最大 2 MiB。原图变化后请重新保存，清空链接并保存可恢复默认头像。</small></label>
+ <button class="action">保存头像</button>
+ </form></div>
+ <?php else: ?>
+--- a/update-site/public/admin.js
++++ b/update-site/public/admin.js
+@@ -41,6 +41,7 @@
+     const mode = publish.elements.namedItem('mode');
+     const build = publish.elements.namedItem('build');
+     const file = publish.elements.namedItem('package');
++    const notes = publish.elements.namedItem('notes');
+     const reviewed = publish.elements.namedItem('reviewed_build');
+     const confirmation = publish.elements.namedItem('confirm_required');
+     const threshold = policy.querySelector('#impact strong');
+@@ -102,7 +103,32 @@
+         radio.addEventListener('change', inspectPackage);
+     }
+     build.addEventListener('input', updatePolicy);
+-    file.addEventListener('change', inspectPackage);
++    // A rejected upload must be reselected. Only restore a draft for identical bytes.
++    async function restoreDraft(selected, expected, draft) {
++        if (!expected || !draft || selected.size > 16 * 1024 * 1024 || !window.crypto?.subtle) return;
++        try {
++            const hash = await crypto.subtle.digest('SHA-256', await selected.arrayBuffer());
++            const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
++            if (digest === expected && file.files[0] === selected && !notes.value) notes.value = draft;
++        } catch {
++            // Keep the field empty when the browser cannot verify the file.
++        }
++    }
++    let previousNotes = null;
++    file.addEventListener('change', () => {
++        const selected = file.files[0];
++        if (selected) {
++            previousNotes ??= notes.value;
++            const draft = notes.value;
++            notes.value = '';
++            restoreDraft(selected, file.dataset.retry, draft);
++            file.dataset.retry = '';
++        } else {
++            if (!notes.value && previousNotes !== null) notes.value = previousNotes;
++            previousNotes = null;
++        }
++        inspectPackage();
++    });
+     window.addEventListener('pageshow', inspectPackage);
+     inspectPackage();
+ }
+--- a/update-site/uploads.php
++++ b/update-site/uploads.php
+@@ -122,7 +122,9 @@
+ 
+ function portrait_png(string $bytes): string
+ {
+-    if (!function_exists('imagecreatetruecolor')) { throw new InvalidArgumentException('头像上传需要在主机启用 PHP GD 扩展。'); }
++    if (!function_exists('imagecreatetruecolor') || !function_exists('imagecreatefromstring') || !function_exists('imagepng')) {
++        throw new InvalidArgumentException('头像上传需要在主机启用 PHP GD 扩展。');
++    }
+     $info = @getimagesizefromstring($bytes);
+     if (!$info || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP, IMAGETYPE_AVIF], true)
+         || min($info[0], $info[1]) < 1 || max($info[0], $info[1]) > 2048) {
+@@ -148,24 +150,45 @@
+     }
+ }
+ 
+-// The QQ channel endpoint can return AVIF even for a URL without an extension.
+-// Only contact that fixed origin on an authenticated save. Other URLs stay direct.
+-function is_channel_portrait(string $url): bool
+-{
+-    return $url !== DEFAULT_AVATAR_URL && str_starts_with($url, 'https://channel.qpic.cn/psc?') && valid_https_url($url);
+-}
+-
+-function channel_portrait(string $url): ?string
+-{
+-    if (!is_channel_portrait($url) || !function_exists('curl_init') || !function_exists('imagecreatetruecolor')) {
++// A hotlink denial may be an HTML page with HTTP 200. Never serve it as an avatar.
++// Header inspection is independent of the codecs compiled into GD.
++function portrait_mime(string $bytes): ?string
++{
++    $info = @getimagesizefromstring($bytes);
++    if (!$info || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP, IMAGETYPE_AVIF, IMAGETYPE_GIF], true)) {
+         return null;
++    }
++    // PHP 8.1 may identify AVIF without reporting its dimensions.
++    if ($info[2] === IMAGETYPE_AVIF && !$info[0] && !$info[1]) { return 'image/avif'; }
++    if (min($info[0], $info[1]) < 1 || max($info[0], $info[1]) > 8192 || $info[0] * $info[1] > 16000000) {
++        return null;
++    }
++    return $info['mime'];
++}
++
++function fetch_portrait(string $url): ?string
++{
++    if (!valid_https_url($url) || !function_exists('curl_init') || !function_exists('gethostbynamel')) { return null; }
++    $host = strtolower(parse_url($url, PHP_URL_HOST));
++    if ((parse_url($url, PHP_URL_PORT) ?? 443) !== 443 || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
++        || !preg_match('/\.[a-z][a-z0-9-]*$/iD', $host)) { return null; }
++    // Pin a public address for this transfer. Do not follow redirects or consult a proxy.
++    $ip = @gethostbynamel($host)[0] ?? null;
++    $flags = defined('FILTER_FLAG_GLOBAL_RANGE') ? FILTER_FLAG_GLOBAL_RANGE : (FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
++    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | $flags) || (int)$ip >= 224) { return null; }
++    if (!defined('FILTER_FLAG_GLOBAL_RANGE')) {
++        // PHP 8.1's private/reserved flags omit shared, test and documentation ranges.
++        [$a, $b] = array_map('intval', explode('.', $ip));
++        if (($a === 100 && $b >= 64 && $b <= 127) || ($a === 198 && ($b === 18 || $b === 19)) ||
++            preg_match('/^(?:192\.0\.[02]|192\.88\.99|198\.51\.100|203\.0\.113)\./', $ip)) { return null; }
+     }
+     $bytes = '';
+     $request = curl_init($url);
+     if (!$request) { return null; }
+     $configured = curl_setopt_array($request, [
++        CURLOPT_RESOLVE => ["$host:443:$ip"], CURLOPT_PROXY => '',
+         CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 5,
+-        CURLOPT_HTTPHEADER => ['Accept: image/png, image/jpeg, image/webp;q=0.8'],
++        CURLOPT_HTTPHEADER => ['Accept: image/png, image/jpeg, image/webp;q=0.8, image/avif;q=0.8, image/gif;q=0.5'],
+         CURLOPT_WRITEFUNCTION => static function ($request, string $chunk) use (&$bytes): int {
+             if (strlen($bytes) + strlen($chunk) > 2 * 1024 * 1024) { return 0; }
+             $bytes .= $chunk;
+@@ -173,9 +196,18 @@
+         },
+     ]);
+     if (!$configured || !curl_exec($request) || curl_getinfo($request, CURLINFO_RESPONSE_CODE) !== 200) { return null; }
++    return portrait_mime($bytes) !== null ? $bytes : null;
++}
++
++function linked_portrait(string $url): array
++{
++    if ($url === '' || str_starts_with($url, asset_url('avatar', ''))) { return [null, 'saved']; }
++    $bytes = fetch_portrait($url);
++    if ($bytes === null) { return [null, 'failed']; }
+     try {
+-        return portrait_png($bytes);
++        return [portrait_png($bytes), 'saved'];
+     } catch (InvalidArgumentException | RuntimeException $e) {
+-        return null;
+-    }
+-}
++        // A missing GD codec does not prevent the app from decoding the original.
++        return [$bytes, 'original'];
++    }
++}
+--- a/update-site/public/avatar.php
++++ b/update-site/public/avatar.php
+@@ -1,6 +1,7 @@
+ <?php
+ declare(strict_types=1);
+ require dirname(__DIR__) . '/releases.php';
++require dirname(__DIR__) . '/uploads.php';
+ site_headers();
+ if (!in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true)) { header('Allow: GET, HEAD'); http_response_code(405); exit; }
+ $digest = $_GET['file'] ?? null;
+@@ -8,10 +9,10 @@
+ try {
+     $stmt = release_db()->prepare("SELECT content FROM assets WHERE kind='avatar' AND digest=?");
+     $stmt->execute([$digest]);
+-    $png = $stmt->fetchColumn();
+-    if ($png === false) { http_response_code(404); exit; }
+-    header('Content-Type: image/png');
++    $bytes = $stmt->fetchColumn();
++    if ($bytes === false || !($mime = portrait_mime($bytes))) { http_response_code(404); exit; }
++    header('Content-Type: ' . $mime);
+     header('Cache-Control: public, max-age=86400, immutable');
+-    header('Content-Length: ' . strlen($png));
+-    if ($_SERVER['REQUEST_METHOD'] === 'GET') { echo $png; }
++    header('Content-Length: ' . strlen($bytes));
++    if ($_SERVER['REQUEST_METHOD'] === 'GET') { echo $bytes; }
+ } catch (Throwable $e) { http_response_code(503); }
+--- a/update-site/public/api.php
++++ b/update-site/public/api.php
+@@ -8,17 +8,16 @@
+     $db = release_db();
+     $row = current_release($db);
+     if ($row !== null) {
+-        // External origins still go through the app's existing trusted-site fallback.
++        // Preserve the downloadURL contract for older clients.
+         if (strtolower(parse_url($row['downloadURL'], PHP_URL_HOST)) === 'sq.momowa.cn' &&
+             (parse_url($row['downloadURL'], PHP_URL_PORT) ?? 443) === 443) {
+             $row['downloadURL'] = SITE_ORIGIN . '/' . download_href($row);
+         }
+-        unset($row['revision'], $row['published_at'], $row['device_support'], $row['system_support']);
++        unset($row['revision'], $row['legacy_revision'], $row['published_at'], $row['device_support'], $row['system_support']);
+     }
+     record_app_open($db);
+     $profile = about_profile($db);
+-    $portrait = $profile['avatar_digest'] ? asset_url('avatar', $profile['avatar_digest'])
+-        : ($profile['avatar_url'] ?: DEFAULT_AVATAR_URL);
++    $portrait = $profile['avatar_digest'] ? asset_url('avatar', $profile['avatar_digest']) : null;
+     echo json_encode(['schema' => 1, 'appId' => APP_ID, 'release' => $row,
+         'avatarURL' => $portrait],
+         JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+--- a/update-site/public/download.php
++++ b/update-site/public/download.php
+@@ -9,7 +9,8 @@
+     $db = release_db();
+     $row = current_release($db);
+     $managed = $row && $row['downloadURL'] === asset_url('package', $row['sha256']);
+-    if (!$row || ($managed ? ($_GET['file'] ?? null) !== $row['sha256'] : ($_GET['r'] ?? null) !== (string)$row['revision'])) {
++    $legacy = !isset($_GET['file']) && isset($row['legacy_revision']) && ($_GET['r'] ?? null) === (string)$row['legacy_revision'];
++    if (!$row || (!$legacy && ($_GET['file'] ?? null) !== download_id($row))) {
+         http_response_code(410);
+         page_start('版本已变更');
+         exit('<h1>版本已变更</h1><p><a href="./">查看当前版本</a></p></main></body></html>');
+--- a/sources/IKStore.swift
++++ b/sources/IKStore.swift
+@@ -31,18 +31,10 @@
+ }
+ 
+ private final class IKUpdateRedirect: NSObject, URLSessionTaskDelegate {
+-    let allowImageRedirects: Bool
+-
+-    init(allowImageRedirects: Bool) { self.allowImageRedirects = allowImageRedirects }
+-
+     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+-        // Only standalone image requests may follow HTTPS redirects. The version request carries diagnostics.
+-        guard allowImageRedirects, let url = request.url, IKUpdateFeed.httpsURL(url.absoluteString) != nil else {
+-            completionHandler(nil)
+-            return
+-        }
+-        completionHandler(request)
++        // Neither diagnostics nor the avatar request should leave the pinned site.
++        completionHandler(nil)
+     }
+ }
+ 
+@@ -77,7 +69,7 @@
+     static let appID = "com.YiChen.LDDMH"
+     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+     static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? "https://sq.momowa.cn/api.php"
+-    static let defaultAvatarURL = URL(string: "https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1")!
++    static let defaultAvatarURL = Bundle.main.bundleURL.appendingPathComponent("Settings.bundle/AboutAvatar.png")
+     static let file = URL(fileURLWithPath: "/var/mobile/Library/Preferences/com.islandkit.updates.plist")
+     static let changed = "com.islandkit.updates/verified"
+ 
+@@ -95,12 +87,11 @@
+         return parts.url?.deletingLastPathComponent().appendingPathComponent("", isDirectory: true)
+     }
+ 
+-    static func downloadTarget(_ download: URL, address: String, extraHosts: [String]) -> URL? {
+-        guard let page = sitePage(address), let url = httpsURL(download.absoluteString),
+-              let host = url.host?.lowercased() else { return nil }
+-        if host == page.host?.lowercased(), (url.port ?? 443) == (page.port ?? 443) { return url }
+-        if (url.port ?? 443) == 443, extraHosts.contains(where: { $0.lowercased() == host }) { return url }
+-        return page
++    static func hostedAvatar(_ candidate: URL?) -> URL? {
++        guard let url = candidate, let endpoint = sitePage(bundledAddress)?.appendingPathComponent("avatar.php"),
++              let query = url.query, query.range(of: #"\Afile=[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
++              url.absoluteString == endpoint.absoluteString + "?" + query else { return nil }
++        return url
+     }
+ 
+     struct State: Codable {
+@@ -154,7 +145,7 @@
+         guard data.count <= 32_768, let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               fields["release"] != nil, let feed = try? JSONDecoder().decode(Feed.self, from: data),
+               feed.schema == 1, feed.appId == appID, feed.release?.valid != false else { throw IKUpdateError.response }
+-        return Manifest(release: feed.release, avatarURL: (fields["avatarURL"] as? String).flatMap(httpsURL))
++        return Manifest(release: feed.release, avatarURL: hostedAvatar((fields["avatarURL"] as? String).flatMap(httpsURL)))
+     }
+ 
+     @available(iOS 15.0, *)
+@@ -162,27 +153,30 @@
+         var request = URLRequest(url: endpoint)
+         request.setValue("application/json", forHTTPHeaderField: "Accept")
+         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+-        let data = try await read(request, limit: 32_768, image: false)
++        let data = try await read(request, limit: 32_768)
+         return try decode(data)
+     }
+ 
+     @available(iOS 15.0, *)
+     static func avatarData(_ url: URL) async throws -> Data {
+-        guard httpsURL(url.absoluteString) != nil else { throw IKUpdateError.response }
++        guard hostedAvatar(url) != nil else { throw IKUpdateError.response }
+         var request = URLRequest(url: url)
+-        request.setValue("image/jpeg, image/png, image/webp;q=0.8", forHTTPHeaderField: "Accept")
+-        return try await read(request, limit: 4 * 1024 * 1024, image: true)
++        request.setValue("image/*", forHTTPHeaderField: "Accept")
++        let bytes = try await read(request, limit: 4 * 1024 * 1024)
++        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
++        guard url.query == "file=" + digest else { throw IKUpdateError.response }
++        return bytes
+     }
+ 
+     @available(iOS 15.0, *)
+-    private static func read(_ request: URLRequest, limit: Int, image: Bool) async throws -> Data {
++    private static func read(_ request: URLRequest, limit: Int) async throws -> Data {
+         let config = URLSessionConfiguration.ephemeral
+         config.timeoutIntervalForRequest = 6
+         config.timeoutIntervalForResource = 8
+         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+         config.httpShouldSetCookies = false
+         config.urlCredentialStorage = nil
+-        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(allowImageRedirects: image), delegateQueue: nil)
++        let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
+         defer { session.invalidateAndCancel() }
+         let (bytes, response) = try await session.bytes(for: request)
+         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+@@ -234,7 +228,7 @@
+         let state = IKUpdateFeed.policy(pinned: pinned, file: file)
+         address = pinned
+         release = state.release
+-        avatarURL = state.avatarURL.flatMap { IKUpdateFeed.httpsURL($0.absoluteString) } ?? IKUpdateFeed.defaultAvatarURL
++        avatarURL = IKUpdateFeed.hostedAvatar(state.avatarURL) ?? IKUpdateFeed.defaultAvatarURL
+         skipped = state.skipped
+         checkedAt = state.observedAt
+         self.installed = build
+@@ -246,22 +240,19 @@
+ 
+     var newer: IKRelease? { release.flatMap { $0.build > installed ? $0 : nil } }
+     var required: Bool { release?.blocks(installed) == true }
+-    func downloadTarget(for release: IKRelease) -> URL? {
+-        IKUpdateFeed.downloadTarget(release.downloadURL, address: address,
+-            extraHosts: Bundle.main.object(forInfoDictionaryKey: "IKUpdateDownloadHosts") as? [String] ?? [])
+-    }
++    // A cached package can be replaced while the update notice is on screen.
++    var downloadPage: URL? { IKUpdateFeed.sitePage(address) }
+     func versionTransition(to release: IKRelease) -> String {
+         if installedVersion.isEmpty { return "构建 \(installed) → \(release.label)" }
+         if installedVersion == release.version { return "\(installedVersion)（\(installed)） → \(release.label)" }
+         return "\(installedVersion) → \(release.version)"
+     }
+ 
+-    func downloadOpened(_ opened: Bool, for release: IKRelease, target: URL) {
++    func downloadOpened(_ opened: Bool, for release: IKRelease) {
+         guard newer == release else { return }
+-        if !opened { downloadMessage = "无法打开下载链接，请重试。"; return }
+-        downloadMessage = target == release.downloadURL
+-            ? "已打开下载链接。请在浏览器中确认下载，完成后按上方步骤安装。"
+-            : "已打开下载页。请点「下载安装包」，完成后按上方步骤安装。"
++        downloadMessage = opened
++            ? "已打开下载页。请点「下载安装包」，完成后按上方步骤安装。"
++            : "无法打开下载页，请重试。"
+     }
+     private var shouldOffer: Bool {
+         guard let update = newer else { return false }
+@@ -323,7 +314,8 @@
+     }
+ 
+     private func saveCurrentPolicy() throws {
+-        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt, avatarURL: avatarURL)
++        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt,
++                                      avatarURL: avatarURL == IKUpdateFeed.defaultAvatarURL ? nil : avatarURL)
+         do { try PropertyListEncoder().encode(state).write(to: file, options: .atomic) }
+         catch { throw IKUpdateError.storage }
+     }
+--- a/sources/IKViews.swift
++++ b/sources/IKViews.swift
+@@ -1842,9 +1842,9 @@
+                     .fixedSize(horizontal: false, vertical: true)
+             } icon: { Image(systemName: "folder").accessibilityHidden(true) }
+                 .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 3)
+-            if let target = updates.downloadTarget(for: release) {
++            if let target = updates.downloadPage {
+                 Button {
+-                    openURL(target) { opened in updates.downloadOpened(opened, for: release, target: target) }
++                    openURL(target) { opened in updates.downloadOpened(opened, for: release) }
+                 } label: {
+                     Label("下载更新", systemImage: "arrow.down.circle").fontWeight(.semibold).frame(maxWidth: .infinity)
+                 }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+--- a/Resources/Info.plist
++++ b/Resources/Info.plist
+@@ -41,8 +41,6 @@
+ 	<string>107</string>
+ 	<key>IKUpdateManifestURL</key>
+ 	<string>https://sq.momowa.cn/api.php</string>
+-	<key>IKUpdateDownloadHosts</key>
+-	<array/>
+ 	<key>NSAppTransportSecurity</key>
+ 	<dict>
+ 		<key>NSAllowsLocalNetworking</key>
+--- a/devkit/test-update-site.py
++++ b/devkit/test-update-site.py
+@@ -47,7 +47,7 @@
+     return b"\r\n".join(lines), "multipart/form-data; boundary=" + boundary
+ 
+ 
+-def exercise(base, password, client, database):
++def exercise(base, password, client, database, legacy=None):
+     jar = http.cookiejar.CookieJar()
+     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+     auth = "Basic " + base64.b64encode(("admin:" + password).encode()).decode()
+@@ -74,13 +74,11 @@
+     def policy(build, required, avatar=None):
+         obj = json.loads(request("/api.php"))
+         assert obj.keys() == {"schema", "appId", "release", "avatarURL"} and obj["schema"] == 1 and obj["appId"] == "com.YiChen.LDDMH"
+-        if avatar is None:
+-            avatar = "https://channel.qpic.cn/psc?/channel/NaDwC23LjvXqrn3RH.9z8f1r0EnouqGA4ZMut5L64COmUSWdL*oj19e8mHtJCUvBGfEtWEHmzSW8VYywc3EU1ObQ8nC2Zfy2LGPCNA.kci0!/c=&bo=QAZDBkAGQwYWADA!&ek=1&t=8&tl=1"
+         assert obj["avatarURL"] == avatar
+         row = obj["release"]
+         assert (row is None if build == 0 else row["build"] == build and row["required"] is required and "revision" not in row)
+         if client:
+-            subprocess.run([client, base + "/api.php", str(build), "required" if required else "optional", avatar], check=True, timeout=12)
++            subprocess.run([client, base + "/api.php", str(build), "required" if required else "optional", avatar or ""], check=True, timeout=12)
+ 
+     def fields():
+         page = request("/admin.php", authenticated=True)
+@@ -92,6 +90,18 @@
+ 
+     def publish(data, expected=200):
+         return request("/admin.php", data, authenticated=True, expected=expected)
++
++    if legacy:
++        old = "download.php?r=4"
++        check_handoff(base, old, legacy["downloadURL"])
++        edit = dict(legacy, mode="optional", notes="只改说明")
++        publish(edit | fields())
++        check_handoff(base, old, legacy["downloadURL"])
++        publish(edit | fields() | {"downloadURL": "https://updates.example.test/b.tipa"})
++        request("/" + old, expected=410)
++        print("Upgrade: pre-upgrade revision survived a notes edit and expired on replacement")
++        with sqlite3.connect(database) as db:
++            db.execute("DELETE FROM release")
+ 
+     assert "尚未发布" in request("/")
+     assert "admin.php" not in request("/") and "管理员登录" in request("/admin.php?tab=stats")
+@@ -110,13 +120,14 @@
+     profile = dict(avatar_fields(), action="avatar", avatar_url=avatar)
+     publish(dict(profile, avatar_url="file:///tmp/avatar"), 422)
+     publish(dict(profile, csrf="invalid"), 403)
+-    assert "头像已保存" in publish(profile)
+-    policy(0, False, avatar)
++    assert "使用随包默认头像" in publish(profile)
++    policy(0, False)
+     publish(profile, 409)
+     publish(dict(avatar_fields(), action="avatar", avatar_url=""))
+     policy(0, False)
+     draft = dict(fields(), version="0.7.80", build="102", mode="optional",
+-                 downloadURL="https://downloads.example.test/app-102.tipa", notes="深色外观 & <新版>", sha256="ab" * 32)
++                 downloadURL="https://downloads.example.test/app-102.tipa", notes="深色外观 & <新版>\n第二行", sha256="ab" * 32)
++    assert "更新说明" in publish(dict(draft, notes=""), 422)
+     publish(dict(draft, csrf="invalid"), 403)
+     publish(dict(draft, downloadURL="http://downloads.example.test/app.tipa"), 422)
+     publish(dict(draft, build="0"), 422)
+@@ -126,6 +137,7 @@
+     assert "请勾选确认" in publish(dict(draft, mode="required"), 422)
+     assert json.loads(request("/api.php"))["release"] is None
+     assert "已发布" in publish(draft)
++    assert "「跳过此版本」按构建号记录" in request("/admin.php", authenticated=True)
+     policy(102, False)
+     page = request("/")
+     assert "&lt;新版&gt;" in page and draft["sha256"] in page
+@@ -153,14 +165,16 @@
+     assert "请勾选确认" in publish(mandatory | fields() | {"build": "103"}, 422)
+     policy(102, True)
+     publish(dict(avatar_fields(), action="avatar", avatar_url=avatar))
+-    policy(102, True, avatar)
++    policy(102, True)
+     publish(dict(avatar_fields(), action="avatar", avatar_url=""))
+     publish(dict(draft, **fields()) | {"build": "101"}, 422)
+     publish(dict(draft, **fields()))
+     policy(102, False)
+-    publish(dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required", "confirm_required": "1"})
++    new_build = dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required", "confirm_required": "1"}
++    assert "更新说明" in publish(new_build, 422)
++    publish(dict(new_build, notes="版本 103"))
+     policy(103, True)
+-    large = dict(draft, **fields()) | {"build": "1030", "version": "0.8.0"}
++    large = dict(draft, **fields()) | {"build": "1030", "version": "0.8.0", "notes": "版本 1030"}
+     assert "再次输入要发布的构建号" in publish(large, 422)
+     publish(dict(large, confirm_build="1030"))
+     correction = dict(draft, **fields())
+@@ -184,6 +198,20 @@
+     print("HTTP publisher: TLS guard, auth throttle and expiry, CSRF, conflicts, build correction, SHA-256, optional/required edits and 503 passed")
+ 
+ 
++def check_handoff(base, path, target, method="HEAD"):
++    class StopRedirect(urllib.request.HTTPRedirectHandler):
++        def redirect_request(self, req, fp, code, msg, headers, newurl):
++            return None
++
++    req = urllib.request.Request(base + "/" + path, method=method)
++    try:
++        urllib.request.build_opener(StopRedirect()).open(req, timeout=5)
++        raise AssertionError("missing file handoff")
++    except urllib.error.HTTPError as error:
++        with error:
++            assert error.status == 302 and error.headers["Location"] == target
++
++
+ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, client):
+     def manifest():
+         return json.loads(request("/api.php"))
+@@ -196,18 +224,20 @@
+     page = request("/")
+     assert page.count('class="action"') == 1 and "admin.php" not in page and "发布管理" not in page
+     assert page.index("本版更新") < page.index("如何安装") < page.index("SHA-256")
+-    external = re.search(r'href="(download.php\?r=\d+)"', page)[1]
+-
+-    class StopRedirect(urllib.request.HTTPRedirectHandler):
+-        def redirect_request(self, req, fp, code, msg, headers, newurl):
+-            return None
+-
+-    try:
+-        urllib.request.build_opener(StopRedirect()).open(base + "/" + external, timeout=5)
+-        raise AssertionError("missing file handoff")
+-    except urllib.error.HTTPError as error:
+-        with error:
+-            assert error.status == 302 and error.headers["Location"] == draft["downloadURL"]
++    external = "download.php?file=" + draft["sha256"]
++    assert f'href="{external}"' in page
++    request("/admin.php", draft | fields() | {"notes": "只改说明"}, authenticated=True)
++    check_handoff(base, external, draft["downloadURL"], "GET")
++    no_hash = dict(draft, sha256="")
++    request("/admin.php", no_hash | fields(), authenticated=True)
++    fallback = re.search(r'href="(download.php\?file=[a-f0-9]{64})"', request("/"))[1]
++    request("/admin.php", no_hash | fields() | {"notes": "校验值留空，修改说明"}, authenticated=True)
++    check_handoff(base, fallback, draft["downloadURL"])
++    request("/" + external, expected=410)
++    request("/admin.php", no_hash | fields() | {"downloadURL": "https://downloads.example.test/new.tipa"}, authenticated=True)
++    request("/" + fallback, expected=410)
++    request("/admin.php", draft | fields(), authenticated=True)
++    print("External downloads: with and without SHA-256, notes kept links live, package change returned 410")
+ 
+     def upload(data, f, expected=200):
+         return request("/admin.php", data, authenticated=True, files=f, expected=expected)
+@@ -217,12 +247,24 @@
+     upload(dict(first, csrf="bad"), {"package": ("test.tipa", pkg)}, 403)
+     upload(first, {"package": ("test.tipa", b"broken archive")}, 422)
+     upload(first, {"package": ("other.ipa", package_fixture(105, app_id="another.app"))}, 422)
+-    assert "已发布" in upload(first, {"package": ("test.tipa", pkg)})
++    before = manifest()
++    for notes in ["", " \r\n　", first["notes"], " " + first["notes"].replace("\n", "\r\n") + "　"]:
++        rejected = upload(dict(first, notes=notes), {"package": ("test.tipa", pkg)}, 422)
++        assert "新构建" in rejected and 'name="expect_package"' in rejected
++        assert re.search(r'<textarea name="notes"[^>]*></textarea>', rejected)
++        assert manifest() == before and fields()["revision"] == first["revision"]
++    assert "已发布" in upload(dict(first, notes="安装包 105"), {"package": ("test.tipa", pkg)})
+     data = manifest()["release"]
+     assert data["build"] == 105 and data["version"] == "0.8.0" and data["sha256"] == hashlib.sha256(pkg).hexdigest()
+     assert f'data-bytes="{len(pkg)}"' in request("/") and "<time datetime=" in request("/")
+     assert set(data) == {"version","build","required","sha256","downloadURL","notes"}
+     path = local(data["downloadURL"])
++    edit = data | fields() | {"mode": "optional", "notes": "仅修改说明"}
++    edit.pop("required")
++    assert "已发布" in upload(edit, {})
++    data = manifest()["release"]
++    assert data["notes"] == "仅修改说明" and local(data["downloadURL"]) == path
++    print("Release notes: blank, whitespace and stale notes rejected with 422, same-build edit kept the package")
+     assert request(path, binary=True, method="HEAD") == b""
+     assert request(path, binary=True, extra_headers={"User-Agent": "iPhone; CPU iPhone OS 16_6 like Mac OS X"}) == pkg
+     assert request(path, binary=True, expected=206, extra_headers={"Range": "bytes=10-19"}) == pkg[10:20]
+@@ -234,6 +276,8 @@
+     assert "再次输入" in upload(change, high, 422)
+     assert "再次输入" in upload(dict(change, confirm_required="1"), high, 422)
+     missing = upload(dict(change, confirm_build="305"), high, 422)
++    assert 'data-retry="' + hashlib.sha256(high["package"][1]).hexdigest() + '"' in missing
++    assert "核对构建</textarea>" in missing
+     assert "低于构建 305" in missing and 'name="expect_package"' in missing and 'name="confirm_build"' in missing
+     assert manifest()["release"] == data
+     upload(dict(change, confirm_build="305", confirm_required="1"), high)
+@@ -265,6 +309,9 @@
+     portrait = local(manifest()["avatarURL"])
+     assert request(portrait, binary=True).startswith(b"\x89PNG\r\n\x1a\n")
+     upload(avatar, {"portrait": ("other.png", png)}, 409)
++    self_link = dict(avatar_fields(), action="avatar", avatar_url=manifest()["avatarURL"])
++    assert "已失效" in upload(dict(self_link, avatar_url=self_link["avatar_url"] + "0"), {}, 422)
++    assert "头像已保存" in upload(self_link, {}) and local(manifest()["avatarURL"]) == portrait
+     # Simulate the response bytes at the QQ transport boundary without requesting an external URL.
+     channel = 'https://channel.qpic.cn/psc?local-fixture'
+     source = Path(__file__).resolve().parents[1]
+@@ -297,19 +344,43 @@
+     def save_link(link):
+         return request('/admin.php', avatar_fields() | {'action': 'avatar', 'avatar_url': link}, authenticated=True)
+ 
+-    # The test server runs without curl_init. Exercise both outcomes of a failed conversion.
+-    retained = save_link(channel)
+-    assert '未能转存为 PNG' in retained and '已沿用' in retained and local(manifest()['avatarURL']) == replacement
+-    other = channel + '-changed'
+-    failed = save_link(other)
+-    assert '部分设备可能显示默认头像' in failed and '建议直接上传 PNG 或 JPEG' in failed and manifest()['avatarURL'] == other
+-    remote = 'https://images.example.test/new.jpg?revision=2'
+-    assert '未能转存' not in save_link(remote)
+-    assert manifest()['avatarURL'] == remote
+-    request(replacement, expected=404)
+-    assert '未能转存' not in save_link('')
+-    assert '未能转存' not in save_link(manifest()['avatarURL'])
+-    print('QQ avatar: conversion failure notice, retained PNG, direct, default and ordinary HTTPS links passed')
++    response = database.parent / "portrait.bin"
++    for link in [channel, channel + "-changed"]:
++        failed = save_link(link)
++        assert "未能获取" in failed and "已沿用" in failed and local(manifest()["avatarURL"]) == replacement
++    response.write_bytes(b"<html>access denied</html>")
++    assert "已沿用" in save_link(channel) and local(manifest()["avatarURL"]) == replacement
++    response.write_bytes(png)
++    assert "头像已保存" in save_link("https://images.example.test/portrait")
++    assert request(local(manifest()["avatarURL"]), binary=True).startswith(b"\x89PNG")
++    assert "已沿用" in save_link("https://images.example.test/denied")
++    # Valid JPEGs larger than the GD conversion limit but within the app's decoder limits.
++    last = None
++    for color in ["red", "blue"]:
++        raw = subprocess.check_output(["php", "-r", """
++            $image = imagecreatetruecolor(2100, 80);
++            imagefilledrectangle($image, 0, 0, 2099, 79, $argv[1] === "red" ? 0xff0000 : 0xff);
++            imagejpeg($image);
++        """, color], timeout=5)
++        response.write_bytes(raw)
++        status = save_link(channel)
++        assert "已保存原图" in status and "已沿用" not in status
++        url = manifest()["avatarURL"]
++        assert url != last and local(url) == "/avatar.php?file=" + hashlib.sha256(raw).hexdigest()
++        with urllib.request.urlopen(base + local(url), timeout=5) as image:
++            assert image.headers.get_content_type() == "image/jpeg" and image.read() == raw
++        if client:
++            subprocess.run([client, base + "/api.php", "306", "required", url], check=True, timeout=12)
++        last = url
++    for link in ["https://private.example.test/p", "https://127.0.0.1/p", "https://images.example.test:444/p"]:
++        assert "已沿用" in save_link(link) and manifest()["avatarURL"] == last
++    response.write_bytes(raw + b"x" * (2 * 1024 * 1024))
++    assert "已沿用" in save_link(channel) and manifest()["avatarURL"] == last
++    response.unlink()
++    assert "已沿用" in save_link(channel) and manifest()["avatarURL"] == last
++    assert "头像已保存" in save_link("") and manifest()["avatarURL"] is None
++    request(local(last), expected=404)
++    print("Avatars: two raw JPEG digests and MIME passed, failed refresh retained the last asset, reset stayed local")
+     request(portrait, expected=404)
+     restored = draft | fields() | {"confirm_build": "102"}
+     request("/admin.php", restored, authenticated=True)
+@@ -362,16 +433,30 @@
+ 
+ 
+ @contextmanager
+-def serve(site, tmp, env, *, disable_curl=False):
++def serve(site, tmp, env, *, mock_portraits=False):
+     with socket.socket() as sock:
+         sock.bind(("127.0.0.1", 0))
+         port = sock.getsockname()[1]
+     addr = f"127.0.0.1:{port}"
+     router = tmp / "router.php"
+-    router.write_text("<?php if ($_SERVER['REQUEST_URI'] === '/test-redirect') { "
++    # Replace only the external transport. The HTTP publisher, byte validation and database stay real.
++    transport = """
++        function gethostbynamel($host) {
++            return [in_array($host, ['images.example.test','channel.qpic.cn']) ? '93.184.216.34' : '127.0.0.1'];
++        }
++        function curl_init($url) { return (object)['url'=>$url]; }
++        function curl_setopt_array($request, $options) { $request->options = $options; return true; }
++        function curl_exec($request) {
++            $bytes = @file_get_contents(__DIR__ . '/portrait.bin');
++            if ($bytes === false) { return false; }
++            return ($request->options[CURLOPT_WRITEFUNCTION])($request, $bytes) === strlen($bytes);
++        }
++        function curl_getinfo($request, $option) { return str_ends_with($request->url, '/denied') ? 403 : 200; }
++    """ if mock_portraits else ""
++    router.write_text("<?php " + transport + "if ($_SERVER['REQUEST_URI'] === '/test-redirect') { "
+                       "header('Location: /api.php', true, 302); return true; } return false;")
+     with (tmp / "php.log").open("ab") as log:
+-        options = ["-d", "disable_functions=curl_init"] if disable_curl else []
++        options = ["-d", "disable_functions=gethostbynamel,curl_init,curl_setopt_array,curl_exec,curl_getinfo"] if mock_portraits else []
+         server = subprocess.Popen(["php", *options, "-d", f"session.save_path={tmp}", "-S", addr, "-t", str(site / "public"), str(router)],
+                                   env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+         try:
+@@ -456,9 +541,10 @@
+         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+             after = json.load(response)
+             assert after["release"]["required"] and after["release"]["build"] == old_build
+-            assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/p.png")
++            assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"] is None
+         with sqlite3.connect(site / "data/releases.sqlite3") as db:
+-            assert db.execute("PRAGMA user_version").fetchone() == (4,)
++            assert db.execute("PRAGMA user_version").fetchone() == (5,)
++            assert db.execute("SELECT avatar_url FROM site").fetchone() == ("https://images.example.test/p.png",)
+             assert db.execute("SELECT published_at FROM release").fetchone() == (published,)
+             if old_build >= 104:
+                 assert db.execute("SELECT COUNT(*) FROM installations").fetchone() == (1,)
+@@ -582,14 +668,13 @@
+             db.execute("CREATE TABLE release (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, version TEXT NOT NULL,"
+                        "build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL)")
+             db.execute("INSERT INTO release VALUES (1, 4, '0.7.79', 101, 0, 'https://updates.example.test/a.tipa', 'previous')")
+-        with serve(root / "update-site", tmp, env, disable_curl=True) as base:
++        with serve(root / "update-site", tmp, env, mock_portraits=True) as base:
+             with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+                 row = json.load(response)["release"]
+                 assert row["build"] == 101 and row["notes"] == "previous" and row["sha256"] == ""
+             with sqlite3.connect(database) as db:
+                 assert db.execute("SELECT revision FROM release").fetchone() == (4,)
+-                db.execute("DELETE FROM release")
+-            exercise(base, password, sys.argv[1] if len(sys.argv) > 1 else None, database)
++            exercise(base, password, sys.argv[1] if len(sys.argv) > 1 else None, database, legacy=row)
+ 
+ 
+ if __name__ == "__main__":
+--- a/devkit/test-update-layout.m
++++ b/devkit/test-update-layout.m
+@@ -22,6 +22,14 @@
+ }
+ 
+ static BOOL checkPolicy(WebView *web) {
++    [web stringByEvaluatingJavaScriptFromString:
++        @"(function(){const form=document.querySelector('.publish-grid'), file=form.elements.package;"
++        "form.elements.notes.value='重试草稿';"
++        "file.dataset.retry='af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf';"
++        "const transfer=new DataTransfer();transfer.items.add(new File(['sample'],'retry.tipa'));"
++        "file.files=transfer.files;file.dispatchEvent(new Event('change'));})()"];
++    if (!waitForPage(web, @"document.querySelector('textarea').value==='重试草稿' && document.readyState")) return NO;
++    [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('.clear-file').click()"];
+     NSString *result = [web stringByEvaluatingJavaScriptFromString:
+         @"(function(){const form=document.querySelector('.publish-grid'), policy=form.querySelector('.policy');"
+         "const [optional, required]=policy.querySelectorAll('input[type=radio]'), box=form.elements.confirm_required;"
+@@ -37,14 +45,18 @@
+         "if(box.checked || !impact.innerText.includes('构建 800'))return 'changed build';"
+         "policy.dataset.requiredBuild=target;build.value=target;build.dispatchEvent(new Event('input'));"
+         "if(!box.disabled || box.offsetHeight)return 'existing policy';"
++        "const notes=form.elements.notes;notes.value='线上说明';"
+         "const transfer=new DataTransfer();transfer.items.add(new File(['sample'],'new.tipa'));"
+         "form.elements.package.files=transfer.files;form.elements.package.dispatchEvent(new Event('change'));"
++        "if(notes.value!=='')return 'stale notes';"
++        "notes.value='新说明';"
+         "if(!action.disabled || !box.disabled || impact.innerText.includes('构建 '+target)) return 'pending package';"
+         "form.querySelector('.clear-file').click();"
+         "if(action.disabled || box.checked || !box.disabled || !impact.innerText.includes('构建 '+target))return 'cleared file';"
+         "policy.dataset.requiredBuild='';optional.click();"
+         "if(!box.disabled || box.offsetHeight || label()!=='发布到更新站')return 'optional again';"
+         "required.click();box.click();optional.click();required.click();"
++        "if(notes.value!=='新说明')return 'draft lost';"
+         "if(box.checked || !box.required || document.documentElement.scrollWidth>document.documentElement.clientWidth)return 'mode reset';"
+         "return 'ok';})()"];
+     if (![result isEqualToString:@"ok"]) { NSLog(@"Policy: %@", result); return NO; }
+@@ -121,7 +133,8 @@
+                 "if(!input || !label.innerText.includes('未选择文件'))return false;"
+                 "const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array(2048)],'示例.png'));"
+                 "input.files=transfer.files;input.dispatchEvent(new Event('change'));"
+-                "if(!label.innerText.includes('示例.png · 2 KiB') || document.querySelector('.clear-file').offsetHeight < 44)return false;"
++        "if(input.name==='package' && input.form.elements.notes.value!=='')return false;"
++        "if(!label.innerText.includes('示例.png · 2 KiB') || document.querySelector('.clear-file').offsetHeight < 44)return false;"
+                 "document.querySelector('.clear-file').click();return input.files.length===0 && label.innerText.includes('未选择文件');})()"];
+             if (![picker isEqualToString:@"true"]) { NSLog(@"File selection failed for %@", tab); return NO; }
+         }
+@@ -143,7 +156,7 @@
+     [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('.signout').click()"];
+     if (!waitForPage(web, @"document.querySelector('.login') && document.readyState")) return NO;
+     [web close];
+-    printf("WebKit admin %ld %s: browser login, navigation, 5 pages, mandatory warning, package build 111, confirmation reset and expanded inputs passed\n",
++    printf("WebKit admin %ld %s: login, navigation, 5 pages, notes cleared, draft preserved, build 111, confirmation reset and expanded inputs passed\n",
+            (long)width, light ? "light" : "dark");
+     return YES;
+ }
+--- a/devkit/test-updates.swift
++++ b/devkit/test-updates.swift
+@@ -40,7 +40,7 @@
+             let manifest = try await IKUpdateFeed.fetch(URL(string: CommandLine.arguments[1])!)
+             let item = manifest.release
+             if CommandLine.arguments.count == 5 {
+-                precondition(manifest.avatarURL?.absoluteString == CommandLine.arguments[4])
++                precondition((manifest.avatarURL?.absoluteString ?? "") == CommandLine.arguments[4])
+             }
+             precondition((item?.build ?? 0) == Int(CommandLine.arguments[2]))
+             precondition((item?.required ?? false) == (CommandLine.arguments[3] == "required"))
+@@ -52,7 +52,7 @@
+         defer { try? FileManager.default.removeItem(at: dir) }
+         let file = dir.appendingPathComponent("policy.plist")
+         var result: IKRelease? = release(102, false)
+-        let picture = URL(string: "https://cdn.example.test/custom.jpg?param=first&next=second")!
++        let picture = URL(string: "https://sq.momowa.cn/avatar.php?file=" + String(repeating: "a", count: 64))!
+         var avatar: URL? = picture
+         var failure: Error?, calls = 0
+         var observedHeaders = [[String: String]]()
+@@ -75,6 +75,19 @@
+         }
+         let plist = NSDictionary(contentsOfFile: "Resources/Info.plist")!
+         precondition(plist["IKUpdateManifestURL"] as? String == "https://sq.momowa.cn/api.php")
++        let official = plist["IKUpdateManifestURL"] as! String
++        let direct = URL(string: "https://cdn.example.test/portrait.jpg")!
++        let legacyAvatar = IKUpdateFeed.State(endpoint: official, avatarURL: direct)
++        try PropertyListEncoder().encode(legacyAvatar).write(to: file)
++        let migrated = IKUpdateCenter(pinned: official, build: 101, defaults: defaults, file: file)
++        precondition(migrated.avatarURL == IKUpdateFeed.defaultAvatarURL && migrated.avatarURL.isFileURL)
++        for suffix in ["download.php?file=" + String(repeating: "a", count: 64), "download.php?r=7"] {
++            let cached = IKRelease(version: "0.8.0", build: 102, required: true,
++                                   downloadURL: URL(string: "https://sq.momowa.cn/" + suffix)!, notes: "旧缓存")
++            try PropertyListEncoder().encode(IKUpdateFeed.State(endpoint: official, release: cached)).write(to: file)
++            let offline = IKUpdateCenter(pinned: official, build: 101, defaults: defaults, file: file)
++            precondition(offline.required && offline.downloadPage?.absoluteString == "https://sq.momowa.cn/")
++        }
+         let other = IKUpdateFeed.State(endpoint: "https://old.example.test/api.php", release: release(999, true))
+         try PropertyListEncoder().encode(other).write(to: file)
+         let first = center()
+@@ -94,10 +107,10 @@
+         precondition(calls == 2 && first.offer)
+         let optional = first.newer!
+         precondition(first.versionTransition(to: optional) == "0.7.82 → 0.8.0")
+-        let site = first.downloadTarget(for: optional)!
+-        first.downloadOpened(false, for: optional, target: site)
++        precondition(first.downloadPage?.absoluteString == "https://updates.example.test/")
++        first.downloadOpened(false, for: optional)
+         precondition(first.downloadMessage?.contains("无法打开") == true)
+-        first.downloadOpened(true, for: optional, target: site)
++        first.downloadOpened(true, for: optional)
+         precondition(first.downloadMessage?.contains("已打开下载页") == true)
+         await first.check()
+         precondition(first.downloadMessage?.contains("已打开下载页") == true)
+@@ -111,6 +124,15 @@
+         let skipped = center()
+         await skipped.launch()
+         precondition(!skipped.offer && skipped.avatarURL == picture)
++        result = IKRelease(version: optional.version, build: optional.build, required: false,
++                           downloadURL: optional.downloadURL, notes: "仅修改说明")
++        await skipped.check()
++        precondition(!skipped.offer && skipped.newer?.notes == "仅修改说明")
++        result = release(103, false)
++        await skipped.check()
++        precondition(skipped.offer && skipped.newer?.build == 103)
++        result = optional
++        print("Cached downloads use the site page, skip survives notes edits and ends at the next build")
+         await skipped.check(manually: true)
+         precondition(observedHeaders.first?["X-IK-Installation"] != nil && observedHeaders.last?.isEmpty == true)
+         precondition(!skipped.offer && skipped.newer?.build == 102)
+@@ -168,7 +190,9 @@
+         let body = #"{"schema":1,"appId":"com.YiChen.LDDMH","release":null}"#
+         let empty = try IKUpdateFeed.decode(Data(body.utf8))
+         precondition(empty.release == nil && empty.avatarURL == nil)
+-        for value in ["http://insecure.test/a", "file:///tmp/a", "https://user@host.test/a"] {
++        for value in ["http://insecure.test/a", "file:///tmp/a", "https://user@host.test/a", direct.absoluteString,
++                      picture.absoluteString + "&extra=value", "https://sq.momowa.cn/avatar.php?file=bad",
++                      picture.absoluteString.replacingOccurrences(of: "sq.momowa.cn", with: "other.example.test")] {
+             let bytes = try JSONSerialization.data(withJSONObject: ["schema": 1, "appId": IKUpdateFeed.appID,
+                                                                       "release": NSNull(), "avatarURL": value])
+             let invalidAvatar = try IKUpdateFeed.decode(bytes)
+@@ -185,14 +209,8 @@
+         }
+         let feed = "https://updates.example.test/releases/api.php?channel=stable"
+         let home = URL(string: "https://updates.example.test/releases/")!
+-        for (url, hosts, direct) in [("https://updates.example.test/pkg", [], true),
+-                                     ("https://cdn.example.test/pkg", ["CDN.example.test"], true),
+-                                     ("https://cdn.example.test:444/pkg", ["cdn.example.test"], false),
+-                                     ("https://elsewhere.example.test/pkg", [], false)] {
+-            let candidate = URL(string: url)!
+-            precondition(IKUpdateFeed.downloadTarget(candidate, address: feed, extraHosts: hosts) == (direct ? candidate : home))
+-        }
+-        print("Malformed manifests, HTTPS validation, exact download origins and trusted site fallback passed")
++        precondition(IKUpdateFeed.sitePage(feed) == home && IKUpdateFeed.sitePage("http://example.test/api.php") == nil)
++        print("Malformed manifests, HTTPS validation and pinned download page passed")
+     }
+ 
+ }
+--- a/devkit/test-bead-settings.swift
++++ b/devkit/test-bead-settings.swift
+@@ -134,8 +134,9 @@
+             pdf.closePDF()
+         }
+         guard let text = PDFDocument(data: data as Data)?.string else { throw CocoaError(.fileReadCorruptFile) }
+-        // PDFKit can extract 用 as the visually identical Kangxi radical ⽤.
+-        return text.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
++        // PDFKit can extract 用 as ⽤ and 页 as ⻚. Only the former normalizes with NFKC.
++        return text.precomposedStringWithCompatibilityMapping.replacingOccurrences(of: "⻚", with: "页")
++            .filter { !$0.isWhitespace }
+     }
+ 
+     @MainActor static func checkDisplayControls(store: Store, fixture: URL, running: HUDRunStatus, stopped: HUDRunStatus) throws {
+@@ -243,10 +244,10 @@
+                 try bytes.write(to: URL(fileURLWithPath: folder).appendingPathComponent(required ? "强制更新.png" : "可选更新.png"))
+             }
+             let offer = policy.newer!
+-            policy.downloadOpened(true, for: offer, target: offer.downloadURL)
++            policy.downloadOpened(true, for: offer)
+             let reopened = try renderedText(IKUpdateNotice(updates: policy).frame(width: 320)
+                 .environment(\.dynamicTypeSize, .accessibility1).fixedSize(horizontal: false, vertical: true))
+-            precondition(reopened.contains("已打开下载链接") && reopened.contains("TrollStore"))
++            precondition(reopened.contains("已打开下载页") && reopened.contains("下载安装包") && reopened.contains("TrollStore"))
+             if !required {
+                 await policy.check(manually: true)
+                 let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.79 (101)") }.frame(width: 390))
+--- a/update-site/README.md
++++ b/update-site/README.md
+@@ -5,7 +5,7 @@
+ 1. 准备支持 HTTPS 的 PHP 8.1+ 主机，启用 PDO SQLite、session、ZIP、DOM、iconv 和 GD。解压 `更新站部署包_0.7.85.zip`。把 `sq.momowa.cn` 的运行目录设为 **`update-site/public/`**，让 PHP 能写入它旁边的 `update-site/data/`。
+ 2. 打开首页即可下载。在 `https://sq.momowa.cn/admin.php` 用账号 `admin` 和配套的 `更新站管理员_0.7.85.txt` 登录。凭据文件由站主私存。新站首次访问会校验包内安装文件，并预置 0.7.85（107）为可选更新。登录后可在「账号」修改密码。
+ 3. 打开 `https://sq.momowa.cn/api.php`，应直接返回版本 JSON。下载一次后在后台打开「下载与使用」，可看到对应记录。App 内置该接口，需使用最终 HTTPS 地址直接响应。
+-4. 升级已有站点时先备份整个私有数据目录（或 `IK_UPDATE_DB` 指向的 SQLite 文件）及原 PHP 文件。保留数据库、已有文件和原 `public/downloads/`，覆盖站点程序。原管理员密码、已发布版本、强制策略和头像会自动沿用。需要切换到本版时，可在后台上传本次 TIPA。新版 TXT 只对应全新部署。回滚时一起恢复原程序和备份数据库。
++4. 升级前备份整个私有数据目录（或 `IK_UPDATE_DB` 指向的 SQLite 文件）及原站点程序。保留数据库、已有文件和原 `public/downloads/`，覆盖站点程序。首次请求自动将数据库升级至版本 5，保留原账号、发布策略、安装包和已存头像。只有外链、尚未存图的站点需在后台重新保存头像链接。新版 TXT 只对应全新部署。回滚时一起恢复原程序和备份数据库。
+ 
+ 宝塔可将文件解压到站点目录，在「网站 → sq.momowa.cn → 网站目录」选解压后的 `update-site`，运行目录选 `/public`。在「SSL」启用证书和 HTTPS，在 PHP 设置启用上列扩展。让 PHP 对私有 `data/` 有读写权限，并允许 `open_basedir` 读取其上一级的 PHP 文件。下载入口按需从私有数据库发送文件。
+ 
+@@ -21,12 +21,13 @@
+ ## 发布和头像
+ 
+ - 在「发布版本」选择 TIPA 或 IPA，填写更新说明和「可选更新／必须更新」，然后发布。后台核对应用标识和主程序，从 Info.plist 读取版本及构建，自动计算 SHA-256。单包上限 16 MiB。主机上传限制较小时，可调整 PHP 的 `upload_max_filesize=16M`、`post_max_size=20M`，以及代理的请求体大小。部署包附带的本版约 1.2 MB。
++- 选新包会清空说明。首次发布或更换构建时必须填写新说明，仅改空格或换行会被拒绝。同构建可以单独改说明。「跳过此版本」按构建号记录，只改说明不会再次提醒已跳过可选更新的用户。
+ - 首次强制发布、把可选改为必须、强制发布另一个构建时，勾选「我已确认旧版用户需要更新」再点「发布并要求更新」。收到新策略后，低于该构建的用户打开 App 只能进入更新页，也无法重新启动灵动岛。已运行的岛继续工作。只编辑当前强制版本的说明时可直接保存。
+ - 选择「必须更新」和新文件后，浏览器会先向本站上传一次安装包，后台只读取包内构建号供确认。正式发布时再次上传并核对构建号，发现差异会退回表单。预读超时或失败时页面会提示核对文件，发布仍以实际安装包为准。
+ - 已有 HTTPS 文件时，可展开链接选项，填写实际包内版本、构建和下载地址，校验值选填。只改说明或强制策略可以沿用已有文件。构建号调低或一次跳升至少 100 时会要求再次输入目标值。并发编辑会提示重新核对。
+ - 在「关于页头像」上传 PNG、JPEG，或填写可直接访问的 HTTPS 图片链接。上传图片最大 2 MiB、边长 2048 像素，后台居中裁切，生成最长 256 像素的正方形 PNG。GD 支持时还可上传 WebP 和 AVIF。清空链接并保存即可恢复随包默认图。
+-- 已有 QQ 频道链接可在升级后重新保存一次。主机启用 PHP cURL 且 GD 支持源格式时，保存 `https://channel.qpic.cn/psc?` 开头的自定义链接会尝试转存一份 PNG。成功后显示缩略图并保留原地址，原图有变化时再次保存即可刷新。请求限 5 秒、2 MiB，直接访问固定主机。转存失败时后台会提示是否沿用了该链接之前的图片。缺少存图时会保留直链，可改为上传 PNG 或 JPEG。
+-- App「关于」优先显示同一地址上次成功加载的头像，随后在后台刷新。系统缓存目录最多保存三个地址对应的缩略图，系统可清理缓存。普通 HTTPS 图片上限为 4 MiB、1600 万像素、最长边 8192 像素。断网、无法解码、全黑或透明时沿用同址缓存，缺少缓存时显示随包头像。
++- 保存外链时，站点通过 PHP cURL 抓取图片，需可直达的公网 HTTPS 域名、IPv4 和 443 端口。请求不跟随重定向，传输上限 5 秒、2 MiB。优先转为 PNG，格式可识别但无法转换时保存原图。抓取失败或收到 HTML 时保留上一张。原图变化后请重新保存链接。
++- 版本接口只给出本站 `avatar.php?file=<SHA-256>`，没有存图时 `avatarURL` 为 `null`，使用随包头像。App 校验图片摘要，缓存最近三个地址的缩略图。图片解码上限为 4 MiB、1600 万像素、最长边 8192 像素。无法显示时建议上传 PNG 或 JPEG。
+ - 发布表单可编辑「适用设备」和「支持的系统」。首页只在强制更新时突出提示。新构建按发布时间显示北京时间日期，预置版本取部署包的生成时间。编辑当前构建会保留原日期。旧数据库没有发布日期的记录会省略日期。文件大小按本站实际托管的字节数计算。
+ - 宽度达到 700 点时，下载卡显示指向官方首页的静态二维码。用户可在 iPhone 上下载，通过「文件」和 TrollStore 覆盖安装。文件校验值和隐私说明位于「更多信息」。
+ 
+@@ -46,7 +47,9 @@
+ 
+ ## App 检查更新
+ 
+-冷启动、真正从后台重新打开和关于页手动检查会请求版本接口。正在运行的岛继续工作。新开岛读取本机已知策略。已收到更高构建的强制更新时，设置显示更新页并限制新开岛；网络出错时沿用已知策略。可选更新支持「以后再说」「跳过此版本」。接口保持 schema 1，外部下载源沿用 App 的域名校验，通过本站下载页交接。
++冷启动、真正从后台重新打开和关于页手动检查会请求版本接口。正在运行的岛继续工作。新开岛读取本机已知策略。已收到更高构建的强制更新时，设置显示更新页并限制新开岛。网络出错时沿用已知策略。可选更新支持「以后再说」「跳过此版本」。接口保持 schema 1。
++
++「下载更新」打开 `https://sq.momowa.cn/`，再点「下载安装包」。本站和外链的下载入口都按文件 SHA-256 识别，升级时仍有效的旧外链入口也会保留到换包。外链未填校验值时按构建号和地址识别。相同地址原地换包时请更新校验值或构建号，否则站点无法区分两份文件。
+ 
+ ## 源码部署和打包
+ 
