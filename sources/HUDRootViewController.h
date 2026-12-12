@@ -10,6 +10,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface HUDRootViewController: UIViewController
+@property (nonatomic, copy, nullable) void (^landscapeChanged)(BOOL landscape);
 + (BOOL)passthroughMode;
 - (void)resetLoopTimer;
 - (void)stopLoopTimer;

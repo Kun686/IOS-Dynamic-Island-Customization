@@ -23,7 +23,7 @@ struct ActivateHUDIntent: AppIntent {
     )
 
     func perform() async throws -> some IntentResult {
-        if !IsHUDEnabled() {
+        if !IsHUDEnabled() && !IKUpdateAccess.cachedRequirement {
             SetHUDEnabled(true)
             return .result(value: true)
         }

@@ -1,0 +1,1 @@
+{"artist":"自编测试","lyrics":["手机本机第一句","第二句随进度出现","第三句用来测试跳转","跳转后的第四句","最后一句"],"timing":[{"characters":[["手",0,300],["机",300,1000],["本",null,null],["机",null,null],["第",null,null],["一",null,null],["句",null,null]],"groups":[{"end_ms":2400,"first_character":2,"start_ms":1000,"text":"本机"}]},null,null,null,null],"title":"手机联动测试"}

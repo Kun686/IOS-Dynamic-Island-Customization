@@ -12,12 +12,27 @@
 
 #import "IOKit+SPI.h"
 #import "HUDHelper.h"
+#import "IKHUDRunState.h"
+#import "IKHUDUpdateGate.h"
+#import "TrollSpeed-Swift.h"
 #import "TSEventFetcher.h"
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"
 #import "UIApplication+Private.h"
 
 #define PID_PATH "/var/mobile/Library/Caches/ch.xxtou.hudapp.pid"
+
+static NSString *HUDPIDPath(void) {
+#if TARGET_OS_SIMULATOR
+    return [[[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject path] stringByAppendingPathComponent:@"ch.xxtou.hudapp.pid"];
+#else
+    return JBROOT_PATH_NSSTRING(@"" PID_PATH);
+#endif
+}
+
+IKHUDRunState IKReadHUDRunState(void) {
+    return IKHUDRunStateAtPath(HUDPIDPath().fileSystemRepresentation);
+}
 
 static __used
 NSString *mDeviceModel(void) {
@@ -70,14 +85,9 @@ void _HUDEventCallback(void *target, void *refcon, IOHIDServiceRef service, IOHI
         /* I don't like this. It's too hacky, but it works. */
         {
             dispatch_async(dispatch_get_main_queue(), ^(void) {
-                static UIWindow *keyWindow = nil;
-                static dispatch_once_t onceToken;
-                dispatch_once(&onceToken, ^{
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    keyWindow = [[app windows] firstObject];
-#pragma clang diagnostic pop
-                });
+                // Only the original portrait window ever owns gestures.
+                UIWindow *keyWindow = app.delegate.window;
+                if (!keyWindow) return;
 
                 UIView *keyView = [keyWindow hitTest:[rep location] withEvent:nil];
 
@@ -109,15 +119,16 @@ int main(int argc, char *argv[])
             return UIApplicationMain(argc, argv, @"MainApplication", @"MainApplicationDelegate");
         }
 
-        NSString *pidPath;
-#if !TARGET_OS_SIMULATOR
-        pidPath = JBROOT_PATH_NSSTRING(@"" PID_PATH);
-#else
-        pidPath = [[[[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject path] stringByAppendingPathComponent:@"ch.xxtou.hudapp.pid"];
-#endif
+        NSString *pidPath = HUDPIDPath();
 
         if (strcmp(argv[1], "-hud") == 0)
         {
+            if (@available(iOS 15.0, *)) {
+                BOOL supervised = getppid() == 1 &&
+                    access(JBROOT_PATH_CSTRING("/Library/LaunchDaemons/ch.xxtou.hudservices.plist"), F_OK) == 0;
+                if (!IKMayStartHUD(supervised, IKUpdateAccess.changeNotification.UTF8String, NOTIFY_DISMISSAL_HUD,
+                                   ^BOOL { return IKUpdateAccess.cachedRequirement; })) return EXIT_SUCCESS;
+            }
             pid_t pid = getpid();
             pid_t pgid = getgid();
             (void)pgid;
@@ -184,17 +195,12 @@ int main(int argc, char *argv[])
         }
         else if (strcmp(argv[1], "-check") == 0)
         {
-            NSString *pidString = [NSString stringWithContentsOfFile:pidPath
-                                                            encoding:NSUTF8StringEncoding
-                                                               error:nil];
-
-            if (pidString)
-            {
-                pid_t pid = (pid_t)[pidString intValue];
-                int killed = kill(pid, 0);
-                return (killed == 0 ? EXIT_FAILURE : EXIT_SUCCESS);
-            }
-            else return EXIT_SUCCESS;  // No PID file, so HUD is not running
+            return IKHUDRunStateAtPath(pidPath.fileSystemRepresentation) == IKHUDRunStateRunning ? EXIT_FAILURE : EXIT_SUCCESS;
+        }
+        else if (strcmp(argv[1], "-ik-data") == 0)
+        {
+            // 设置 App 以 root 身份启动这一步：把悬浮进程（root）建的数据目录改回 mobile 可写
+            return IKRepairDataDirectory() ? EXIT_SUCCESS : EXIT_FAILURE;
         }
     }
 }

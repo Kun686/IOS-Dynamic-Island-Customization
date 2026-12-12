@@ -111,7 +111,8 @@ static void __TSEventFetcherCallback(void *info)
   BOOL newState = !oldState;
   if (newState)
   {
-    if (phase == UITouchPhaseEnded || phase == UITouchPhaseCancelled)
+    // Never start a HUD gesture on a pass-through touch or a move from another app.
+    if (!view || !window.userInteractionEnabled || phase != UITouchPhaseBegan)
       return deleted;
     touch = [[UITouch alloc] initAtPoint:coordinate inWindow:window onView:view];
     [_livingTouchAry addObject:touch];
@@ -120,6 +121,7 @@ static void __TSEventFetcherCallback(void *info)
   }
   else
   {
+    if (!window.userInteractionEnabled) phase = UITouchPhaseCancelled;
     if (touch.phase == UITouchPhaseBegan && phase == UITouchPhaseMoved)
       return deleted;
     [touch setLocationInWindow:coordinate];

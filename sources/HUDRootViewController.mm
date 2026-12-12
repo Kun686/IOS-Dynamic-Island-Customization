@@ -13,7 +13,9 @@
 #import <Foundation/Foundation.h>
 
 #import "HUDPresetPosition.h"
+#import "IKFrameRate.h"
 #import "HUDRootViewController.h"
+#import "HUDMainWindow.h"
 #import "HUDBackdropLabel.h"
 #import "IKController.h"
 
@@ -57,7 +59,8 @@ static void LaunchServicesApplicationStateChanged
 
     for (LSApplicationProxy *app in [[objc_getClass("LSApplicationWorkspace") defaultWorkspace] allApplications])
     {
-        if ([app.applicationIdentifier isEqualToString:@"ch.xxtou.hudapp"])
+        // 用自己的包标识判断（0.6.7 起是 com.YiChen.LDDMH）：写死旧标识的话，装卸任何 App 都会让悬浮进程以为自己被卸载了
+        if ([app.applicationIdentifier isEqualToString:(NSBundle.mainBundle.bundleIdentifier ?: @"com.YiChen.LDDMH")])
         {
             isAppInstalled = YES;
             break;
@@ -84,13 +87,11 @@ static void SpringBoardLockStatusChanged
     {
         mach_port_t sbsPort = SBSSpringBoardServerPort();
 
-        if (sbsPort == MACH_PORT_NULL)
-            return;
+        BOOL isLocked = YES, isPasscodeSet = NO;
+        if (sbsPort != MACH_PORT_NULL)
+            SBGetScreenLockStatus(sbsPort, &isLocked, &isPasscodeSet);
 
-        BOOL isLocked;
-        BOOL isPasscodeSet;
-        SBGetScreenLockStatus(sbsPort, &isLocked, &isPasscodeSet);
-
+        [IKController.shared setPreviewScreenLocked:isLocked];
         if (!isLocked)
         {
             needsBaselineReset = YES;
@@ -907,6 +908,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     _islandContainer.backgroundColor = [UIColor clearColor];
     _islandContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_islandContainer];
+    SpringBoardLockStatusChanged(NULL, (__bridge void *)self, CFSTR(NOTIFY_UI_LOCKSTATE), NULL, NULL);
     [[IKController shared] attachToContainerView:_islandContainer];
 
 #if ISLANDKIT_DISABLE_SPEED_HUD
@@ -917,7 +919,23 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    // Defer the initial window swap until UIKit has finished making the portrait window key.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.view.window.hidden) return;
+        UIInterfaceOrientation active = [self->_orientationObserver respondsToSelector:@selector(activeInterfaceOrientation)]
+            ? (UIInterfaceOrientation)[self->_orientationObserver activeInterfaceOrientation] : UIInterfaceOrientationUnknown;
+        if (active != UIInterfaceOrientationUnknown && active != IKController.shared.orientation) {
+            [self updateOrientation:active animateWithDuration:0];
+        } else {
+            [self updateWindowTouchMode:IKController.shared.orientation];
+        }
+    });
     notify_post(NOTIFY_LAUNCHED_HUD);
+}
+
+- (void)updateWindowTouchMode:(UIInterfaceOrientation)orientation {
+    // 未启用 HUD 自转时，窗口的 bounds 和 _orientation 都可能仍是竖屏。
+    if (self.landscapeChanged) self.landscapeChanged(UIInterfaceOrientationIsLandscape(orientation));
 }
 
 - (void)resetLoopTimer
@@ -1220,7 +1238,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animation.removedOnCompletion = YES;
     animation.fillMode = kCAFillModeForwards;
     animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [_lockedView.layer addAnimation:animation forKey:@"opacity"];
+    IKAddTransition(_lockedView.layer, animation, @"opacity");
 
     [_speedLabel.layer removeAllAnimations];
     CABasicAnimation *animationReverse = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -1232,7 +1250,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     animationReverse.removedOnCompletion = YES;
     animationReverse.fillMode = kCAFillModeForwards;
     animationReverse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [_speedLabel.layer addAnimation:animationReverse forKey:@"opacity"];
+    IKAddTransition(_speedLabel.layer, animationReverse, @"opacity");
 }
 
 - (void)panGestureRecognized:(UIPanGestureRecognizer *)sender
@@ -1338,7 +1356,10 @@ static inline CGRect orientationBounds(UIInterfaceOrientation orientation, CGRec
 {
     BOOL usesRotation = [self usesRotation];
 
-    // IslandKit：只在竖屏显示岛
+    // IslandKit：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
+    if (orientation == UIInterfaceOrientationUnknown && IKController.shared.orientation != UIInterfaceOrientationUnknown) return;
+    [self updateWindowTouchMode:orientation];
+    [IKController shared].orientation = orientation;
     [IKController shared].suspended = !(orientation == UIInterfaceOrientationPortrait || orientation == UIInterfaceOrientationUnknown);
     [[IKController shared] refresh];
 
