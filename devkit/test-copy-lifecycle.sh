@@ -5,7 +5,7 @@ out=.build/copy-lifecycle
 mkdir -p "$out/modules"
 # Only the two Swift declarations referenced by the production app delegate
 # are needed by the headless lifecycle fixture.
-cat > "$out/TrollSpeed-Swift.h" <<'HEADER'
+cat > "$out/IslandKit-Swift.h" <<'HEADER'
 #import <UIKit/UIKit.h>
 @protocol TSSettingsControllerDelegate <NSObject>
 @end

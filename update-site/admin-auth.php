@@ -114,7 +114,7 @@ function require_publisher(PDO $db, bool $secure): void
     page_start('管理员登录', 'login');
     ?>
 <section class="panel">
-<img src="icon.png" width="64" height="64" alt="灵动岛美化">
+<img src="icon.png" width="64" height="64" alt="灵动岛">
 <h1>管理员登录</h1>
 <?php if ($user !== null): ?><p role="alert">账号或密码有误。</p><?php endif ?>
 <form method="post">

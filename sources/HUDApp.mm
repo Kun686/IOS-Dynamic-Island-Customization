@@ -14,7 +14,7 @@
 #import "HUDHelper.h"
 #import "IKHUDRunState.h"
 #import "IKHUDUpdateGate.h"
-#import "TrollSpeed-Swift.h"
+#import "IslandKit-Swift.h"
 #import "TSEventFetcher.h"
 #import "BackboardServices.h"
 #import "AXEventRepresentation.h"

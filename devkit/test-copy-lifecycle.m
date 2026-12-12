@@ -19,8 +19,9 @@ static NSString *fixtureRoot;
 + (UIViewController *)makeSettingsViewController { return [UIViewController new]; }
 + (void)prepareSettingsSurface:(UIView *)surface page:(UIViewController *)page {}
 @end
-BOOL IsHUDEnabled(void) { return NO; }
-void SetHUDEnabled(BOOL enabled) {}
+static BOOL running = NO;
+BOOL IsHUDEnabled(void) { return running; }
+void SetHUDEnabled(BOOL enabled) { running = enabled; }
 
 @interface IKLifecycleApplication : NSObject
 @property(nonatomic) UIApplicationState applicationState;
@@ -46,6 +47,15 @@ int main(void) { @autoreleasepool {
     UIApplication *app = (id)state;
     id<UIApplicationDelegate> delegate = [MainApplicationDelegate new];
     @try {
+        BOOL (^openURL)(NSString *) = ^BOOL(NSString *address) {
+            return [delegate application:app openURL:[NSURL URLWithString:address] options:@{}];
+        };
+        require(openURL(@"islandkit://on") && running, @"start from the new scheme");
+        require(openURL(@"islandkit://off") && !running, @"stop from the new scheme");
+        require(openURL(@"islandkit://toggle") && running, @"toggle from the new scheme");
+        require(!openURL(@"trollspeed://off") && !openURL(@"islandkit://unknown") && running, @"ignore retired or unknown commands");
+        running = NO;
+        puts("URL scheme: islandkit on/off/toggle, retired scheme and unknown action passed");
         for (NSUInteger visit = 0; visit < 3; visit++) {
             if (visit == 1) {
                 require([NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil],

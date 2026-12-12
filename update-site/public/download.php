@@ -56,7 +56,9 @@ try {
     if ($range !== '') { http_response_code(206); header("Content-Range: bytes $start-$end/$size"); }
     header('Accept-Ranges: bytes');
     header('Content-Type: application/octet-stream');
-    header('Content-Disposition: attachment; filename="IslandKit-' . $row['version'] . '-' . $row['build'] . '.tipa"');
+    $filename = rawurlencode('灵动岛_' . $row['version'] . '.tipa');
+    header('Content-Disposition: attachment; filename="IslandKit-' . $row['version'] . '-' . $row['build'] .
+        ".tipa\"; filename*=UTF-8''" . $filename);
     header("Content-Length: $length");
     if ($method === 'GET') { echo $bytes; }
 } catch (Throwable $e) { http_response_code(503); echo '下载暂不可用，请稍后重试。'; }

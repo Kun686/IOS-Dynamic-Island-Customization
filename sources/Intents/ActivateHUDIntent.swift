@@ -10,10 +10,10 @@ import AppIntents
 
 @available(iOS 16, *)
 struct ActivateHUDIntent: AppIntent {
-    static let title: LocalizedStringResource = "Open HUD"
+    static let title: LocalizedStringResource = "Start 灵动岛"
 
     static let description = IntentDescription(
-        "Activate the network speed HUD.",
+        "Show the 灵动岛 overlay.",
         categoryName: "Utility",
         searchKeywords: [
             "activate",

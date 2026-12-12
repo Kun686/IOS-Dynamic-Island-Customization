@@ -2775,7 +2775,7 @@ int main(void) { @autoreleasepool {
           !CGRectIsEmpty(glass.nativeCapsule), "the physical cutout has a sampling exclusion without a painted black pill");
     island.hasNativeActivity = YES;
     [island layoutIfNeeded];
-#if __has_include("TrollSpeed-Swift.h")
+#if __has_include("IslandKit-Swift.h")
     UITextField *shield = (id)occluder.subviews.firstObject;
     if (shield) {
         check([shield isKindOfClass:UITextField.class] && shield.secureTextEntry &&

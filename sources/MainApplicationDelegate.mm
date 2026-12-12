@@ -9,7 +9,7 @@
 #import "MainApplication.h"
 #import "RootViewController.h"
 #import "HUDHelper.h"
-#import "TrollSpeed-Swift.h"
+#import "IslandKit-Swift.h"
 
 @implementation MainApplicationDelegate {
     RootViewController *_rootViewController;
@@ -24,7 +24,7 @@
 
 - (BOOL)application:(UIApplication *)application openURL:(nonnull NSURL *)url options:(nonnull NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options
 {
-    if ([url.scheme isEqualToString:@"trollspeed"]) {
+    if ([url.scheme isEqualToString:@"islandkit"]) {
         if ([url.host isEqualToString:@"toggle"]) {
             [self setupAndNotifyToggleHUDAfterLaunchWithAction:nil];
             return YES;

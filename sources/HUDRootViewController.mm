@@ -21,7 +21,7 @@
 
 // IslandKit：不再显示网速悬浮窗，只借用这个 HUD 进程承载灵动岛
 #define ISLANDKIT_DISABLE_SPEED_HUD 1
-#import "TrollSpeed-Swift.h"
+#import "IslandKit-Swift.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -766,7 +766,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
       isJailbroken = [[NSFileManager defaultManager]
-          fileExistsAtPath:JBROOT_PATH_NSSTRING(@"/Library/PreferenceBundles/TrollSpeedPrefs.bundle")];
+          fileExistsAtPath:JBROOT_PATH_NSSTRING(@"/Library/LaunchDaemons/ch.xxtou.hudservices.plist")];
     });
     if (!isJailbroken) {
         return nil;

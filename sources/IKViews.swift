@@ -2168,7 +2168,7 @@ struct IKAboutUpdateInfo: View {
             .frame(width: 56, height: 56).clipShape(Circle()).accessibilityHidden(true)
             .task(id: updates.checkedAt) { await refreshAvatar() }
             VStack(alignment: .leading, spacing: 3) {
-                Text("灵动岛美化").font(.headline)
+                Text("灵动岛").font(.headline)
                 Text(verbatim: version).font(.subheadline).foregroundStyle(.secondary)
                 if portraitFailed { Text("头像暂未刷新，请重新检查更新。").font(.caption).foregroundStyle(.secondary) }
             }
@@ -2383,11 +2383,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "减少横屏通知对游戏触控的干扰。",
-        "刷新关于页头像，支持联动插件更新。",
-        "支持口令或授权码激活。",
+        "应用和安装包统一使用「灵动岛」名称。",
+        "覆盖安装保留原有设置。",
+        "手动配置的启动链接请改用 islandkit://on。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.87", "减少横屏通知对触控的干扰，支持联动插件更新和授权码激活"),
         ("0.7.86", "新增联动插件下载、可配置的关于页，修正更新说明串版"),
         ("0.7.85", "修复头像变黑，断网时保留上次头像，优化下载页的机型说明"),
         ("0.7.84", "更新提示可直接选择稍后或跳过，改善头像显示，打开 App 时自动发送使用诊断"),

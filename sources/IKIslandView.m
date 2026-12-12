@@ -2,8 +2,8 @@
 #import "IKFrameRate.h"
 #import "IKIslandView.h"
 #import "HUDMainWindow.h"
-#if __has_include("TrollSpeed-Swift.h")
-#import "TrollSpeed-Swift.h"
+#if __has_include("IslandKit-Swift.h")
+#import "IslandKit-Swift.h"
 #endif
 
 static void IKGlassTextShadow(UILabel *label, BOOL glass) {
@@ -1433,7 +1433,7 @@ static UIFont *IKLyricFont(CGFloat size, UIFontWeight weight, NSInteger style) {
         self.nativeCover = [UIView new];
         self.nativeCover.hidden = YES;
         self.nativeCover.clipsToBounds = YES;
-#if __has_include("TrollSpeed-Swift.h")
+#if __has_include("IslandKit-Swift.h")
         UIView *ink = [UIView new];
         ink.backgroundColor = UIColor.blackColor;
         ink.userInteractionEnabled = NO;

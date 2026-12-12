@@ -222,15 +222,15 @@ struct BeadSettingsCapture {
         let address = "https://updates.example.test/api.php"
         precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 108, version: "0.7.86", file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.87", build: 109, required: required,
+            let policy = IKUpdateCenter(pinned: address, build: 109, version: "0.7.87", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.88", build: 110, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("0.7.86→0.7.87"), text.contains("TrollStore"), text.contains("保留设置"),
-                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("联动插件"), text.contains("跳过此版本") == !required,
+            guard text.contains("0.7.87→0.7.88"), text.contains("TrollStore"), text.contains("保留设置"),
+                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("统一使用"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
@@ -251,9 +251,9 @@ struct BeadSettingsCapture {
             precondition(reopened.contains("已打开下载页") && reopened.contains("TrollStore"))
             if !required {
                 await policy.check(manually: true)
-                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.86 (108)") }.frame(width: 390))
-                precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") &&
-                             about.contains("查看新版详情") && !about.contains("下载更新") && !about.contains("联动插件"))
+                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.87 (109)") }.frame(width: 390))
+                precondition(about.contains("灵动岛") && !about.contains("灵动岛美化") && !policy.offer && !about.contains("更新接口") && about.contains("检查更新") &&
+                             about.contains("查看新版详情") && !about.contains("下载更新") && !about.contains("统一使用"))
             }
         }
         let longNotes = (1...30).map { "第 \($0) 条更新说明" }.joined(separator: "\n")

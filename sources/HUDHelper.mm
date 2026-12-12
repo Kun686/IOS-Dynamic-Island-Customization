@@ -14,7 +14,7 @@
 #import <mach-o/dyld.h>
 
 #import "HUDHelper.h"
-#import "TrollSpeed-Swift.h"
+#import "IslandKit-Swift.h"
 #import "IKPrefs.h"
 #import "NSUserDefaults+Private.h"
 

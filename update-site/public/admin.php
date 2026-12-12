@@ -166,8 +166,8 @@ $required = $keepDraft ? ($values['mode'] ?? null) === 'required' : ($manage && 
 <?php if ($manage): ?></details><?php endif ?>
 <p class="inspection" role="status" hidden></p>
 <details<?=$keepDraft && !$needsFile ? ' open' : ''?>><summary>版本信息与外部下载地址</summary>
-<div class="stack"><small>上传后自动填写包内信息。外链发布预填下一版本和构建号，请与实际安装包核对。</small><div class="pair"><label>版本号<input name="version" value="<?=$field('version')?>" placeholder="0.7.87"></label>
-<label>构建号<input type="number" name="build" min="1" max="2147483647" value="<?=$field('build')?>" placeholder="109"></label></div>
+<div class="stack"><small>上传后自动填写包内信息。外链发布预填下一版本和构建号，请与实际安装包核对。</small><div class="pair"><label>版本号<input name="version" value="<?=$field('version')?>" placeholder="0.7.88"></label>
+<label>构建号<input type="number" name="build" min="1" max="2147483647" value="<?=$field('build')?>" placeholder="110"></label></div>
 <label>安装包下载地址<input type="url" name="downloadURL" placeholder="https://…" value="<?=$field('downloadURL')?>"></label>
 <label>安装包 SHA-256（选填）<input name="sha256" value="<?=$field('sha256')?>" pattern="[0-9a-fA-F]{64}" maxlength="64"></label>
 </div></details>

@@ -1,4 +1,4 @@
-# 灵动岛美化（IOS Dynamic Island Customization）
+# 灵动岛
 
 给带灵动岛的 iPhone 用的美化工具。**主包可通过巨魔（TrollStore）免越狱安装。** 播放器插件有单独的运行条件，见下方“要求”。
 
@@ -31,7 +31,7 @@
 
 ## 安装
 
-从源码编译：需要 macOS、[Theos](https://theos.dev)、iOS 16.5 SDK 和 Swift 工具链。
+从源码编译需要 macOS、Python 3、`ldid` 和 Swift 工具链。使用 [Theos](https://theos.dev) 时需准备 iOS 16.5 SDK。
 
 ```
 FINALPACKAGE=1 make package
@@ -44,7 +44,9 @@ sh build.sh
 IK_PLAYER_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk" sh players/build.sh
 ```
 
-主包为 `packages/灵动岛美化_0.7.66.tipa`，包标识 `com.YiChen.LDDMH`。本版将放大胶囊的在播句居中，QQ 音乐暂时停报时可按系统进度继续显示同曲歌词。[歌词居中与连续播放验收](devkit/验收-0.7.66.md)
+主包为 `packages/灵动岛_0.7.88.tipa`。解压后主程序为 `Payload/灵动岛.app/灵动岛`。应用标识仍为 `com.YiChen.LDDMH`，从 0.7.87 升级可直接覆盖安装。手动配置的启动、停止和切换链接分别改用 `islandkit://on`、`islandkit://off` 和 `islandkit://toggle`。发布前请先[升级更新站](update-site/README.md)。[本版验收](devkit/验收-0.7.88.md)
+
+0.7.66 将放大胶囊的在播句居中，QQ 音乐暂时停报时可按系统进度继续显示同曲歌词。[歌词居中与连续播放验收](devkit/验收-0.7.66.md)
 
 0.7.65 增加了间奏预告和跟手上推竖屏通知。[歌词与手势验收](devkit/验收-0.7.65.md)
 

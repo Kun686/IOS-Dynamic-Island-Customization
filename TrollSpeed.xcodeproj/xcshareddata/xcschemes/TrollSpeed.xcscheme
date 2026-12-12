@@ -15,7 +15,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "CC711D002B5BF550007235A6"
-               BuildableName = "TrollSpeed.app"
+               BuildableName = "灵动岛.app"
                BlueprintName = "TrollSpeed"
                ReferencedContainer = "container:TrollSpeed.xcodeproj">
             </BuildableReference>
@@ -43,7 +43,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CC711D002B5BF550007235A6"
-            BuildableName = "TrollSpeed.app"
+            BuildableName = "灵动岛.app"
             BlueprintName = "TrollSpeed"
             ReferencedContainer = "container:TrollSpeed.xcodeproj">
          </BuildableReference>
@@ -59,7 +59,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "CC711D002B5BF550007235A6"
-            BuildableName = "TrollSpeed.app"
+            BuildableName = "灵动岛.app"
             BlueprintName = "TrollSpeed"
             ReferencedContainer = "container:TrollSpeed.xcodeproj">
          </BuildableReference>

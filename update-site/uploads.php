@@ -86,10 +86,27 @@ function package_metadata(string $path): array
     $archive = new ZipArchive();
     if ($archive->open($path, ZipArchive::RDONLY) !== true) { throw new InvalidArgumentException('无法读取安装包 ZIP。'); }
     try {
-        $folder = 'Payload/TrollSpeed.app/';
+        // The old and new releases have the same application ID. Only accept
+        // one top-level application and the executable belonging to that app.
+        $name = null;
+        $plists = $binaries = 0;
+        for ($i = 0; $i < $archive->numFiles; $i++) {
+            $path = $archive->getNameIndex($i);
+            if (!is_string($path) || !preg_match('~\APayload/([^/]+)\.app/(.*)\z~s', $path, $part)) { continue; }
+            if (!in_array($part[1], ['灵动岛', 'TrollSpeed'], true) || ($name !== null && $name !== $part[1])) {
+                throw new InvalidArgumentException('请上传只含一个灵动岛应用的安装包。');
+            }
+            $name = $part[1];
+            if ($part[2] === 'Info.plist') { $plists++; }
+            if ($part[2] === $name) { $binaries++; }
+        }
+        if ($plists !== 1 || $binaries !== 1) {
+            throw new InvalidArgumentException('安装包中的应用信息或主程序缺失或重复。');
+        }
+        $folder = 'Payload/' . $name . '.app/';
         $entry = $archive->statName($folder . 'Info.plist');
         if (!$entry || $entry['size'] < 8 || $entry['size'] > 262144) {
-            throw new InvalidArgumentException('请选择灵动岛美化的完整安装包。');
+            throw new InvalidArgumentException('请选择灵动岛的完整安装包。');
         }
         $plist = $archive->getFromIndex($entry['index'], 262144);
         if ($plist === false || strlen($plist) !== $entry['size']) { throw new InvalidArgumentException('无法读取安装包信息。'); }
@@ -110,9 +127,9 @@ function package_metadata(string $path): array
             }
         }
         $binary = $fields['CFBundleExecutable'] ?? '';
-        if (($fields['CFBundleIdentifier'] ?? '') !== APP_ID || !preg_match('/^[a-zA-Z0-9_-]+$/D', $binary) ||
+        if (($fields['CFBundleIdentifier'] ?? '') !== APP_ID || $binary !== $name ||
             ($archive->statName($folder . $binary)['size'] ?? 0) < 1) {
-            throw new InvalidArgumentException('应用标识或主程序不匹配，请选择灵动岛美化安装包。');
+            throw new InvalidArgumentException('应用标识或主程序不匹配，请选择灵动岛安装包。');
         }
         return ['version' => $fields['CFBundleShortVersionString'] ?? '', 'build' => $fields['CFBundleVersion'] ?? ''];
     } finally {

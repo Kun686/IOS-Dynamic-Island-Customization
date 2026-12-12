@@ -5,7 +5,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import secrets
 import subprocess
@@ -13,11 +12,13 @@ import tempfile
 import time
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+from tipa import verify
+
 
 def package(app, output):
     payload = app.read_bytes()
     with ZipFile(BytesIO(payload)) as archive:
-        info = plistlib.loads(archive.read("Payload/TrollSpeed.app/Info.plist"))
+        info = verify(archive)
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
     if (info["CFBundleIdentifier"] != "com.YiChen.LDDMH" or info["IKUpdateManifestURL"] != "https://sq.momowa.cn/api.php"
             or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,2}", version)
@@ -29,7 +30,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "减少横屏通知对游戏触控的干扰。\n刷新关于页头像，支持联动插件更新。\n支持口令或授权码激活。", "sha256": digest}
+               "notes": "应用和安装包统一使用「灵动岛」名称。\n覆盖安装保留原有设置。\n手动配置的启动链接请改用 islandkit://on。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'accessHash'=>password_hash($data['passphrase'], PASSWORD_DEFAULT), 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""

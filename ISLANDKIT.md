@@ -17,7 +17,9 @@
 | `sources/IK*.h/.m`、`MediaRemote.h` | 新增：岛的绘制、状态机、音乐信息、通知来源、配置 |
 | `sources/IK*.swift` | 新增：SwiftUI 界面 |
 
-0.6.7 起包标识是 `com.YiChen.LDDMH`，安装包名为 `灵动岛美化_<版本号>.tipa`（`build.sh` 从 `Resources/Info.plist` 的 `CFBundleShortVersionString` 取版本号）。巨魔把它当成新 App，不会覆盖旧的 `ch.xxtou.hudapp`；装新版前先停掉并卸载旧版。悬浮进程检查“自己还装着没有”时改用 `NSBundle.mainBundle.bundleIdentifier`，不再写死旧标识。配置文件路径和数据目录没变。
+0.6.7 起包标识是 `com.YiChen.LDDMH`，可覆盖安装同标识的旧版。更早使用 `ch.xxtou.hudapp` 的版本需先停掉并卸载。悬浮进程通过 `NSBundle.mainBundle.bundleIdentifier` 检查安装状态。配置文件路径和数据目录没变。
+
+0.7.88 起安装包名为 `灵动岛_<版本号>.tipa`，目录和主程序为 `Payload/灵动岛.app/灵动岛`，Swift 模块为 `IslandKit`。版本号来自应用的 `CFBundleShortVersionString`。Xcode 和 Theos 均通过 `devkit/tipa.py` 打包并校验文件名、内容、应用信息和执行权限。
 把 `HUDRootViewController.mm` 顶部的 `ISLANDKIT_DISABLE_SPEED_HUD` 改成 0 可以恢复网速悬浮窗用于对比调试。
 
 ## 模块

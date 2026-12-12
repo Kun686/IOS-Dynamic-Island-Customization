@@ -14,7 +14,7 @@
 #import "RootViewController.h"
 #import "UIApplication+Private.h"
 #import "HUDRootViewController.h"
-#import "TrollSpeed-Swift.h"
+#import "IslandKit-Swift.h"
 
 #define HUD_TRANSITION_DURATION 0.25
 
@@ -585,7 +585,7 @@ static const CGFloat _gAuthorLabelBottomConstraintConstantRegular = -80.f;
     __weak typeof(self) weakSelf = self;
     [UIView transitionWithView:self.backgroundView duration:HUD_TRANSITION_DURATION options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        [strongSelf->_mainButton setTitle:(strongSelf->_isRemoteHUDActive ? NSLocalizedString(@"Exit HUD", nil) : NSLocalizedString(@"Open HUD", nil)) forState:UIControlStateNormal];
+        [strongSelf->_mainButton setTitle:(strongSelf->_isRemoteHUDActive ? NSLocalizedString(@"Stop 灵动岛", nil) : NSLocalizedString(@"Start 灵动岛", nil)) forState:UIControlStateNormal];
         [strongSelf->_authorLabel setAttributedText:(strongSelf->_isRemoteHUDActive ? hintAttributedString : creditsAttributedString)];
     } completion:nil];
 }
@@ -629,7 +629,7 @@ static const CGFloat _gAuthorLabelBottomConstraintConstantRegular = -80.f;
     if (_isRemoteHUDActive) {
         return;
     }
-    NSString *repoURLString = @"https://trollspeed.app";
+    NSString *repoURLString = @"https://sq.momowa.cn/";
     NSURL *repoURL = [NSURL URLWithString:repoURLString];
     [[UIApplication sharedApplication] openURL:repoURL options:@{} completionHandler:nil];
 }

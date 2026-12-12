@@ -11,9 +11,10 @@ import sys
 import time
 
 
+APP_PROCESSES = ("灵动岛", "TrollSpeed")
 PROCESSES = ("SpringBoard", "usernotificationsd", "intents_helper", "intentsd", "assistantd",
-             "siriactionsd", "suggestd", "INImageService", "UserNotificationsUIThumbnailPro", "TrollSpeed")
-DETAIL_PROCESSES = {"intents_helper", "INImageService", "intentsd", "TrollSpeed"}
+             "siriactionsd", "suggestd", "INImageService", "UserNotificationsUIThumbnailPro", *APP_PROCESSES)
+DETAIL_PROCESSES = {"intents_helper", "INImageService", "intentsd", *APP_PROCESSES}
 HEADER = re.compile(r"^\s*(?:[A-Za-z]{3}\s+\d{1,2}\s+|\d{4}-\d\d-\d\d[T ])?"
                     r"(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?)\s+(?:[\w.-]+\s+)?("
                     + "|".join(PROCESSES) + r")(?:\([^)]*\))?\[(\d{1,12})\](?:\s+<\w+>)?:?\s*")
@@ -89,7 +90,7 @@ def image_detail(body):
 
 
 def redact(line):
-    """Produce one local record. Only image events from the four render/service processes get prose."""
+    """Produce one local record. Only image events from the listed render/service processes get prose."""
     header = HEADER.match(line)
     if not header:
         return None
@@ -97,7 +98,7 @@ def redact(line):
     body = line[header.end():].strip()
     marker_text = re.sub(r"^\[[\w.:-]{1,96}\]\s*", "", body)
     if marker_text.startswith("IKAvatar "):
-        if process == "TrollSpeed" and (REQUEST.fullmatch(marker_text) or RESULT.fullmatch(marker_text)):
+        if process in APP_PROCESSES and (REQUEST.fullmatch(marker_text) or RESULT.fullmatch(marker_text)):
             return f"{stamp} {process} {marker_text[9:]} pid={pid}"
         return None
     detail = process in DETAIL_PROCESSES

@@ -22,14 +22,18 @@ import urllib.request
 from zipfile import ZipFile
 
 
-def package_fixture(build, *, xml=False, app_id="com.YiChen.LDDMH"):
-    info = dict(CFBundleIdentifier=app_id, CFBundleExecutable="TrollSpeed",
+def package_fixture(build, *, xml=False, app_id="com.YiChen.LDDMH", name="灵动岛", binary=None,
+                    executable=b"fixture", extra_app=False):
+    info = dict(CFBundleIdentifier=app_id, CFBundleExecutable=binary or name,
                 CFBundleVersion=str(build), CFBundleShortVersionString="0.8.0")
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
-        archive.writestr("Payload/TrollSpeed.app/Info.plist",
+        archive.writestr(f"Payload/{name}.app/Info.plist",
                          plistlib.dumps(info, fmt=plistlib.FMT_XML if xml else plistlib.FMT_BINARY))
-        archive.writestr("Payload/TrollSpeed.app/TrollSpeed", b"fixture")
+        if executable is not None:
+            archive.writestr(f"Payload/{name}.app/{name}", executable)
+        if extra_app:
+            archive.writestr("Payload/Other.app/Info.plist", plistlib.dumps(info))
     return buffer.getvalue()
 
 
@@ -371,6 +375,16 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     upload(dict(first, csrf="bad"), {"package": ("test.tipa", pkg)}, 403)
     upload(first, {"package": ("test.tipa", b"broken archive")}, 422)
     upload(first, {"package": ("other.ipa", package_fixture(105, app_id="another.app"))}, 422)
+    inspect = dict(action="inspect_package", csrf=first["csrf"])
+    for name in ("灵动岛", "TrollSpeed"):
+        for xml in (True, False):
+            preview = upload(inspect, {"package": ("test.tipa", package_fixture(104, xml=xml, name=name))})
+            assert json.loads(preview)["build"] == 104
+    for bad in (package_fixture(105, executable=None), package_fixture(105, executable=b""),
+                package_fixture(105, binary="Other"), package_fixture(105, binary="../灵动岛"),
+                package_fixture(105, extra_app=True), package_fixture(105, name="Other")):
+        upload(inspect, {"package": ("bad.tipa", bad)}, 422)
+    print("App identity: Chinese and legacy bundles, binary/XML, missing or empty executable, wrong path and ambiguous bundle checks passed")
     for copied in ["", "   \r\n", first["notes"], " \r\n" + first["notes"].replace(" ", "　") + "\u200b"]:
         rejected = upload(dict(first, notes=copied), {"package": ("test.tipa", pkg)}, 422)
         assert '请填写本次更新说明' in rejected and 'name="expect_package"' in rejected
@@ -627,12 +641,15 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105, 106, 107, 108)
+            assert old_build in (103, 104, 105, 106, 107, 108, 109)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
+        if old_build == 109:
+            old_phrase = re.search(r"^初始使用口令 (\S+)$", Path(old_login).read_text(), re.M)[1]
+            assert activate(base, old_phrase)["allowed"]
         if old_build >= 104:
             usage = {"X-IK-Installation": "98d008fd-6b86-418c-ba12-b8ae2ffa3acf","X-IK-Model":"iPhone15,3",
                      "X-IK-Version":"0.7.82","X-IK-Build":"104","X-IK-iOS":"16.6"}
@@ -646,6 +663,8 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
             assert after["access"]["enabled"] and not after["access"]["allowed"]
+            if old_build == 109:
+                assert activate(base, old_phrase)["allowed"]
             assert after["release"]["required"] and after["release"]["build"] == old_build
             assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/about-default.png")
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
@@ -669,8 +688,8 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
             html = response.read().decode()
         form = {k: re.search(f'name="{k}" value="([^"]+)"', html)[1] for k in ["csrf", "revision"]}
 
-        def post_package(**kwargs):
-            data, content_type = multipart(form | kwargs, {"package": ("actual.tipa", next_package)})
+        def post_package(file=next_package, **kwargs):
+            data, content_type = multipart(form | kwargs, {"package": ("actual.tipa", file)})
             req = urllib.request.Request(admin, data, auth | {"Content-Type":content_type})
             try:
                 with browser.open(req, timeout=8) as response:
@@ -679,6 +698,9 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
                 with exc:
                     return exc.status, exc.read().decode()
 
+        if old_build == 109:
+            status, payload = post_package(action="inspect_package", file=stored)
+            assert status == 200 and json.loads(payload)["build"] == old_build
         status, payload = post_package(action="inspect_package")
         preview = json.loads(payload)
         assert status == 200 and preview["bytes"] == len(next_package)
@@ -758,7 +780,12 @@ def main():
                 parsed = urllib.parse.urlsplit(item["downloadURL"])
                 assert parsed.scheme == "https" and parsed.netloc == "sq.momowa.cn"
                 with urllib.request.urlopen(base + parsed.path + "?" + parsed.query, timeout=6) as resp:
+                    name = "灵动岛_" + version + ".tipa"
+                    assert "filename*=UTF-8''" + urllib.parse.quote(name) in resp.headers["Content-Disposition"]
                     package = resp.read()
+                    with ZipFile(BytesIO(package)) as delivered:
+                        from tipa import verify
+                        assert verify(delivered)["CFBundleVersion"] == str(build)
                     assert hashlib.sha256(package).hexdigest() == item["sha256"]
                 with sqlite3.connect(site / "data/releases.sqlite3") as db:
                     assert db.execute("SELECT downloads FROM totals").fetchone() == (1,)

@@ -468,7 +468,7 @@ function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=109">
+<title><?=h($title)?> · 灵动岛</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=109">
 <?php if ($view === 'console'): ?><script src="admin.js?v=109" defer></script><?php endif ?>
 </head><body>
 <main class="<?=h($view)?>">
@@ -481,7 +481,7 @@ function console_start(string $tab): void
     $short = ['publish'=>'发布', 'plugins'=>'插件', 'access'=>'授权', 'stats'=>'统计', 'avatar'=>'关于', 'account'=>'账号'];
     page_start($tabs[$tab], 'console');
 ?>
-<header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛美化</a>
+<header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛</a>
 <a class="visit" href="./" target="_blank" rel="noopener">查看下载页 <span aria-hidden="true">↗</span></a></header>
 <nav aria-label="后台功能">
 <?php foreach ($tabs as $key => $label): ?>

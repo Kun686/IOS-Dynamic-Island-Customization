@@ -15,6 +15,10 @@ redact = module["redact"]
 
 
 class CaptureTests(unittest.TestCase):
+    def test_renamed_app(self):
+        self.assertEqual(redact("23:10:11 灵动岛[543] <Notice>: IKAvatar request=42 app=wechat"),
+                         "23:10:11 灵动岛 request=42 app=wechat pid=543")
+
     def test_intents_error_only(self):
         line = 'Dec  1 19:20:26 intents_helper(Intents)[65] <Error>: INImageService failed to retrieve image "/private/secret" Error Domain=IntentsErrorDomain Code=6004'
         event = redact(line)
@@ -35,7 +39,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_unknown_wording_survives_only_for_image_processes(self):
         reason = "image lease belonged to an earlier session"
-        for proc in ("intents_helper", "INImageService", "intentsd", "TrollSpeed"):
+        for proc in ("intents_helper", "INImageService", "intentsd", "TrollSpeed", "灵动岛"):
             with self.subTest(proc=proc):
                 self.assertIn(reason, redact(f"19:20:28 {proc}[19] <Error>: INRemoteImageProxy: {reason}"))
                 self.assertIsNone(redact(f"19:20:28 {proc}[19] <Info>: private conversation"))

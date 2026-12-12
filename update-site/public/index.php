@@ -17,7 +17,7 @@ try {
 page_start('版本下载');
 ?>
 <div class="identity"><img src="icon.png" width="68" height="68" alt="">
-<div><h1>灵动岛美化</h1><p>在灵动岛上看歌词、通知和验证码。</p></div></div>
+<div><h1>灵动岛</h1><p>在灵动岛上看歌词、通知和验证码。</p></div></div>
 <?php if (isset($error)): ?><section><h2>暂时无法读取版本</h2><p><a href="./">重新加载</a></p></section>
 <?php elseif (!$row): ?><section><h2>尚未发布版本</h2><p>有新版时可以在这里下载。</p></section>
 <?php else: ?>
@@ -36,7 +36,7 @@ page_start('版本下载');
 <?php if ($protected): ?><small>首次使用需输入发布者提供的口令或授权码。</small><?php endif ?>
 <?php if (strtolower(parse_url($row['downloadURL'], PHP_URL_HOST)) !== 'sq.momowa.cn'): ?>
 <small>文件来源 <?=h(parse_url($row['downloadURL'], PHP_URL_HOST))?></small><?php endif ?>
-</div><figure class="scan"><img src="download-qr.png" alt="灵动岛美化官方下载页二维码" width="132" height="132">
+</div><figure class="scan"><img src="download-qr.png" alt="灵动岛官方下载页二维码" width="132" height="132">
 <figcaption>用 iPhone 扫码打开本页</figcaption></figure></div>
 <?php endif ?>
 <?php if (!empty($plugins)): ?>
