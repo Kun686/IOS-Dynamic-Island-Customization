@@ -205,6 +205,70 @@ struct UpdateTests {
             let result = try IKUpdateFeed.decode(bytes)
             precondition(result.about == (content is String ? nil : about))
         }
+        let storeFile = dir.appendingPathComponent("grant.plist")
+        let locked = IKAccessPolicy(enabled: true, allowed: false, expires: 0, account: "示例", keyword: "测试", help: "说明", qr: nil)
+        let granted = IKAccessPolicy(enabled: true, allowed: true, expires: 0, account: "", keyword: "", help: "", qr: nil)
+        let expiry = IKAccessPolicy(enabled: true, allowed: true, expires: 100, account: "", keyword: "", help: "", qr: hash)
+        precondition(!expiry.blocks(at: Date(timeIntervalSince1970: 101)))
+        precondition(expiry.blocks(at: Date(timeIntervalSince1970: 100 + 3 * 86400)))
+        let plugin = IKPluginRelease(id: "newplayer", name: "测试", version: "1.2.0", notes: "更新", sha256: hash)
+        var accessResult: IKAccessPolicy? = locked
+        var offline = false
+        var token = ""
+        func secured() -> IKUpdateCenter {
+            IKUpdateCenter(build: 109, version: "0.7.87", defaults: defaults, file: storeFile, fetch: { _, headers in
+                if offline { throw IKUpdateError.response }
+                if !token.isEmpty { precondition(headers["X-IK-Grant"] == token) }
+                return IKUpdateFeed.Manifest(release: nil, access: accessResult, plugins: [plugin])
+            })
+        }
+        let app = secured()
+        func blocksHUD() -> Bool {
+            IKUpdateFeed.policy(pinned: IKUpdateFeed.bundledAddress, file: storeFile).blocksStart(installed: 109)
+        }
+        precondition(blocksHUD())
+        precondition(app.firstCheckPending)
+        await app.launch()
+        precondition(!app.firstCheckPending && app.needsAuthorization && secured().needsAuthorization && blocksHUD())
+        precondition(app.plugins.first?.download?.absoluteString == "https://sq.momowa.cn/plugin.php?id=newplayer")
+        await app.authorize("123456") { key, input in
+            precondition(input["code"] == "123456" && IKUpdateFeed.digestIsValid(key))
+            token = key
+            throw IKUpdateError.refused
+        }
+        precondition(app.needsAuthorization && app.authorizationMessage != nil)
+        await app.authorize("  sample-code  ") { key, input in
+            precondition(key == token && input["code"] == "sample-code" && input["installation"] != nil)
+            return granted
+        }
+        precondition(!app.needsAuthorization && !secured().needsAuthorization && !blocksHUD())
+        let shared = try Data(contentsOf: storeFile)
+        precondition(shared.range(of: Data(token.utf8)) == nil && shared.range(of: Data("sample-code".utf8)) == nil)
+        offline = true
+        await app.check()
+        precondition(!app.needsAuthorization)
+        offline = false
+        await app.check(manually: true)
+        precondition(app.needsAuthorization && blocksHUD())
+        offline = true
+        await app.check()
+        precondition(app.needsAuthorization && blocksHUD())
+        offline = false
+        accessResult = nil
+        await app.check()
+        precondition(app.needsAuthorization)
+        accessResult = IKAccessPolicy(enabled: false, allowed: true, expires: 0, account: "", keyword: "", help: "", qr: nil)
+        await app.check()
+        precondition(!app.needsAuthorization)
+        let validExtras = try JSONSerialization.data(withJSONObject: ["schema":1,"appId":IKUpdateFeed.appID,"release":NSNull(),
+            "access":try JSONSerialization.jsonObject(with: JSONEncoder().encode(locked)),
+            "plugins":try JSONSerialization.jsonObject(with: JSONEncoder().encode([plugin]))])
+        let decoded = try IKUpdateFeed.decode(validExtras)
+        precondition(decoded.access == locked && decoded.plugins == [plugin])
+        let malicious = String(decoding: validExtras, as: UTF8.self).replacingOccurrences(of: "newplayer", with: "foo?other")
+        let filtered = try IKUpdateFeed.decode(Data(malicious.utf8))
+        precondition(filtered.plugins == nil && filtered.access == locked)
+        print("Swift access: grant, denial, no secrets in shared cache, offline grace, revocation, disable and plugin routes passed")
         print("Fixed download page, QQ DEB, portrait origin, cached About, malformed optional content and manual details passed")
     }
 

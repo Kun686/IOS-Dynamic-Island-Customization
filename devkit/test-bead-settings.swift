@@ -222,14 +222,14 @@ struct BeadSettingsCapture {
         let address = "https://updates.example.test/api.php"
         precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 107, version: "0.7.85", file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.86", build: 108, required: required,
+            let policy = IKUpdateCenter(pinned: address, build: 108, version: "0.7.86", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.87", build: 109, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("0.7.85→0.7.86"), text.contains("TrollStore"), text.contains("保留设置"),
+            guard text.contains("0.7.86→0.7.87"), text.contains("TrollStore"), text.contains("保留设置"),
                   text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("联动插件"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
@@ -251,7 +251,7 @@ struct BeadSettingsCapture {
             precondition(reopened.contains("已打开下载页") && reopened.contains("TrollStore"))
             if !required {
                 await policy.check(manually: true)
-                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.85 (107)") }.frame(width: 390))
+                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.86 (108)") }.frame(width: 390))
                 precondition(!policy.offer && !about.contains("更新接口") && about.contains("检查更新") &&
                              about.contains("查看新版详情") && !about.contains("下载更新") && !about.contains("联动插件"))
             }

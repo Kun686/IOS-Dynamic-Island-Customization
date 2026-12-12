@@ -11,6 +11,14 @@ function database_path(): string
     return getenv('IK_UPDATE_DB') ?: __DIR__ . '/data/releases.sqlite3';
 }
 
+function secure_request(): bool
+{
+    return in_array(strtolower((string)($_SERVER['HTTPS'] ?? '')), ['on', '1'], true) ||
+        (PHP_SAPI === 'cli-server' && in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1','::1'], true)
+        && in_array($_SERVER['SERVER_NAME'] ?? '', ['localhost','127.0.0.1','::1','[::1]'], true)
+        && preg_match('/^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/iD', $_SERVER['HTTP_HOST'] ?? ''));
+}
+
 function deployment_defaults(): array
 {
     $file = __DIR__ . '/deployment.php';
@@ -40,7 +48,7 @@ function release_db(): PDO
         id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, version TEXT NOT NULL,
         build INTEGER NOT NULL, required INTEGER NOT NULL, downloadURL TEXT NOT NULL, notes TEXT NOT NULL
     )');
-    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 5) {
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 6) {
         $db->exec('BEGIN IMMEDIATE');
         try {
             // Two first requests can reach the version check before either acquires the lock.
@@ -95,6 +103,31 @@ function release_db(): PDO
                     ALTER TABLE release ADD COLUMN file_revision INTEGER;
                     UPDATE release SET file_revision=revision;
                     PRAGMA user_version = 5");
+            }
+            if ($version < 6) {
+                $db->exec("ALTER TABLE site ADD COLUMN portrait_attempt INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE site ADD COLUMN release_epoch INTEGER NOT NULL DEFAULT 0;
+                    CREATE TABLE saved_releases(build INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, package BLOB);
+                    CREATE TABLE plugins(id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL,
+                        help TEXT NOT NULL, notes TEXT NOT NULL, digest TEXT NOT NULL, content BLOB NOT NULL,
+                        published INTEGER NOT NULL, revision INTEGER NOT NULL);
+                    CREATE TABLE access_config(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+                        account TEXT NOT NULL DEFAULT '', keyword TEXT NOT NULL DEFAULT '', help TEXT NOT NULL DEFAULT '',
+                        revision INTEGER NOT NULL DEFAULT 0);
+                    INSERT INTO access_config(id) VALUES(1);
+                    CREATE TABLE access_codes(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, lookup TEXT UNIQUE,
+                        secret TEXT, slots INTEGER NOT NULL, days INTEGER NOT NULL, created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE grants(installation TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, code_id INTEGER NOT NULL,
+                        model TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL);
+                    CREATE INDEX grant_code ON grants(code_id);
+                    CREATE TABLE access_failures(address TEXT PRIMARY KEY, failures INTEGER NOT NULL, expires INTEGER NOT NULL);
+                    PRAGMA user_version = 6");
+                $hash = deployment_defaults()['accessHash'] ?? null;
+                if ($hash) {
+                    $db->prepare("INSERT INTO access_codes(id,label,secret,slots,days,created) VALUES(1,'初始口令',?,50,0,?)")
+                       ->execute([$hash, time()]);
+                    $db->exec('UPDATE access_config SET enabled=1');
+                }
             }
             $db->exec('COMMIT');
         } catch (Throwable $e) {
@@ -202,10 +235,71 @@ function archive_release(PDO $db, array $old, int $targetBuild): void
 {
     $profile = about_profile($db);
     $about = about_content($profile);
-    $history = array_filter($about['history'], static fn($item) => !in_array($item['build'], [$old['build'], $targetBuild], true));
-    array_unshift($history, array_intersect_key($old, array_flip(['build', 'version', 'notes'])));
+    $history = array_values(array_filter($about['history'], static fn($item) => $item['build'] < $targetBuild && $item['build'] !== $old['build']));
+    if ($old['build'] < $targetBuild) {
+        array_unshift($history, array_intersect_key($old, array_flip(['build', 'version', 'notes'])));
+        $db->prepare("INSERT OR REPLACE INTO saved_releases(build,snapshot,package) VALUES(?,?,
+            (SELECT content FROM assets WHERE kind='package' AND digest=?))")->execute([
+                $old['build'], json_encode($old, JSON_THROW_ON_ERROR), $old['sha256']]);
+    }
     $about['history'] = array_slice($history, 0, 5);
+    $db->prepare('DELETE FROM saved_releases WHERE build>=?')->execute([$targetBuild]);
+    $db->exec('DELETE FROM saved_releases WHERE build NOT IN (SELECT build FROM saved_releases ORDER BY build DESC LIMIT 5)');
     write_about($db, $about, (int)$profile['about_revision']);
+}
+
+function publication_revision(PDO $db, ?array $release): int
+{
+    return $release['revision'] ?? (int)$db->query('SELECT release_epoch FROM site WHERE id=1')->fetchColumn();
+}
+
+function previous_release(PDO $db): ?array
+{
+    $snapshot = $db->query('SELECT snapshot FROM saved_releases ORDER BY build DESC LIMIT 1')->fetchColumn();
+    return $snapshot ? json_decode($snapshot, true, 16, JSON_THROW_ON_ERROR) : null;
+}
+
+function withdraw_release(PDO $db, array $form): void
+{
+    if (($form['confirm_withdraw'] ?? '') !== '1') { throw new InvalidArgumentException('请确认要撤回当前版本。'); }
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $row = current_release($db);
+        if (!$row || ($form['revision'] ?? '') !== (string)$row['revision']) {
+            throw new DomainException('线上版本已变更，请刷新后重新核对。');
+        }
+        $next = previous_release($db);
+        $revision = $row['revision'] + 1;
+        $db->prepare('UPDATE site SET release_epoch=? WHERE id=1')->execute([$revision]);
+        $db->exec("DELETE FROM assets WHERE kind='package'");
+        $db->exec('DELETE FROM release WHERE id=1');
+        if ($next) {
+            $profile = about_profile($db);
+            $about = about_content($profile);
+            foreach ($about['history'] as $item) {
+                if ($item['build'] === $next['build']) { $next['notes'] = $item['notes']; }
+            }
+            $about['history'] = array_values(array_filter($about['history'], static fn($item) => $item['build'] < $next['build']));
+            write_about($db, $about, (int)$profile['about_revision']);
+            if ($next['downloadURL'] === asset_url('package', $next['sha256'])) {
+                $get = $db->prepare('SELECT package FROM saved_releases WHERE build=?');
+                $get->execute([$next['build']]);
+                $bytes = $get->fetchColumn();
+                if (!$bytes || hash('sha256', $bytes) !== $next['sha256']) {
+                    throw new InvalidArgumentException('上版安装包校验失败，已取消撤回。');
+                }
+                store_asset($db, 'package', $next['sha256'], $bytes);
+            }
+            $db->prepare('INSERT INTO release(id,revision,version,build,required,downloadURL,notes,sha256,published_at,device_support,system_support,file_revision)
+                VALUES(1,?,?,?,?,?,?,?,?,?,?,?)')->execute([$revision,$next['version'],$next['build'],(int)$next['required'],
+                    $next['downloadURL'],$next['notes'],$next['sha256'],$next['published_at'],$next['device_support'],$next['system_support'],$next['file_revision']]);
+            $db->prepare('DELETE FROM saved_releases WHERE build=?')->execute([$next['build']]);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        throw $e;
+    }
 }
 
 function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLink = false): void
@@ -292,7 +386,7 @@ function publish(PDO $db, array $input, ?string $package = null): void
     $db->exec('BEGIN IMMEDIATE');
     try {
         $old = current_release($db);
-        if (($old['revision'] ?? 0) !== $revision) {
+        if (publication_revision($db, $old) !== $revision) {
             throw new DomainException('版本已在别处修改。请刷新页面后重新提交。');
         }
         $gateway = parse_url($values[3]);
@@ -374,8 +468,8 @@ function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=108">
-<?php if ($view === 'console'): ?><script src="admin.js?v=108" defer></script><?php endif ?>
+<title><?=h($title)?> · 灵动岛美化</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=109">
+<?php if ($view === 'console'): ?><script src="admin.js?v=109" defer></script><?php endif ?>
 </head><body>
 <main class="<?=h($view)?>">
 <?php
@@ -383,8 +477,8 @@ function page_start(string $title, string $view = 'download-page'): void
 
 function console_start(string $tab): void
 {
-    $tabs = ['publish'=>'发布版本', 'stats'=>'下载与使用', 'avatar'=>'关于页', 'account'=>'账号'];
-    $short = ['publish'=>'发布', 'stats'=>'统计', 'avatar'=>'关于', 'account'=>'账号'];
+    $tabs = ['publish'=>'发布版本', 'plugins'=>'播放器插件', 'access'=>'使用授权', 'stats'=>'下载与使用', 'avatar'=>'关于页', 'account'=>'账号'];
+    $short = ['publish'=>'发布', 'plugins'=>'插件', 'access'=>'授权', 'stats'=>'统计', 'avatar'=>'关于', 'account'=>'账号'];
     page_start($tabs[$tab], 'console');
 ?>
 <header class="masthead"><a class="brand" href="admin.php"><img src="icon.png" width="38" height="38" alt="">灵动岛美化</a>

@@ -11,6 +11,7 @@
 #import "HUDHelper.h"
 #import "HUDMainWindow.h"
 #import "HUDRootViewController.h"
+#import "IKController.h"
 #import "IKPrefs.h"
 
 #import "SBSAccessibilityWindowHostingController.h"
@@ -19,6 +20,7 @@
 @interface HUDMainApplicationDelegate ()
 - (void)applyWindowLevel:(BOOL)force;
 - (void)scheduleWindowLevelRegistrationRetries;
+- (void)displayLandscape:(BOOL)landscape;
 @end
 
 static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
@@ -31,6 +33,8 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
 
 @implementation HUDMainApplicationDelegate {
     HUDRootViewController *_rootViewController;
+    HUDLandscapeWindow *_displayWindow;
+    BOOL _landscape;
     SBSAccessibilityWindowHostingController *_windowHostingController;
     unsigned int _registeredContextID;
     double _registeredWindowLevel;
@@ -57,6 +61,8 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     });
 
     _rootViewController = [[HUDRootViewController alloc] init];
+    __weak HUDMainApplicationDelegate *owner = self;
+    _rootViewController.landscapeChanged = ^(BOOL landscape) { [owner displayLandscape:landscape]; };
 
     self.window = [[HUDMainWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     [self.window setRootViewController:_rootViewController];
@@ -77,10 +83,38 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     return YES;
 }
 
+- (void)displayLandscape:(BOOL)landscape {
+    if (_landscape == landscape || !self.window) return;
+    _landscape = landscape;
+    // Never register an interactive context for flying notifications. Keep the
+    // portrait controller alive so orientation and lock events keep arriving.
+    if (landscape && !_displayWindow) {
+        _displayWindow = [[HUDLandscapeWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        _displayWindow.rootViewController = [UIViewController new];
+        UIView *canvas = _displayWindow.rootViewController.view;
+        canvas.backgroundColor = UIColor.clearColor;
+        canvas.userInteractionEnabled = NO;
+        canvas.accessibilityElementsHidden = YES;
+        _displayWindow.backgroundColor = UIColor.clearColor;
+        _displayWindow.landscapePassthrough = YES;
+        IKController.shared.landscapeContainer = canvas;
+    }
+    self.window.userInteractionEnabled = !landscape;
+    self.window.hidden = landscape;
+    _displayWindow.hidden = !landscape;
+    if (!landscape) [self.window makeKeyAndVisible];
+    [self applyWindowLevel:YES];
+    UIWindow *visible = landscape ? _displayWindow : self.window;
+    if ([visible _contextId] == 0) {
+        [self scheduleWindowLevelRegistrationRetries];
+    }
+}
+
 - (void)applyWindowLevel:(BOOL)force {
     if (!self.window) return;
+    UIWindow *visible = _landscape ? _displayWindow : self.window;
     double windowLevel = [IKPrefs windowLevelFromFile];
-    [self.window setWindowLevel:windowLevel];
+    [visible setWindowLevel:windowLevel];
 
     SEL selector = NSSelectorFromString(@"registerWindowWithContextID:atLevel:");
     if (!_windowHostingController || ![_windowHostingController respondsToSelector:selector]) {
@@ -90,7 +124,7 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-    unsigned int contextId = [self.window _contextId];
+    unsigned int contextId = [visible _contextId];
     if (contextId == 0) {
         [IKPrefs log:@"windowLevel context unavailable"];
         return;
@@ -101,6 +135,7 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     SEL unregisterSelector = NSSelectorFromString(@"unregisterWindowWithContextID:");
     BOOL changed = !_hasRegisteredWindow || _registeredContextID != contextId || fabs(_registeredWindowLevel - windowLevel) >= 0.5;
     if (!force && !changed) return;
+    if (_landscape) IKLayerTreeAcceptsTouches(visible.layer, NO);
     if (_hasRegisteredWindow && [_windowHostingController respondsToSelector:unregisterSelector]) {
         NSMethodSignature *unregisterSignature = [NSMethodSignature signatureWithObjCTypes:"v@:I"];
         NSInvocation *unregisterInvocation = [NSInvocation invocationWithMethodSignature:unregisterSignature];
@@ -120,6 +155,7 @@ static void IKWindowPrefsChanged(CFNotificationCenterRef center, void *observer,
     _registeredContextID = contextId;
     _registeredWindowLevel = windowLevel;
     _hasRegisteredWindow = YES;
+    if (changed) [IKPrefs log:[NSString stringWithFormat:@"touch displayOnly=%d", _landscape]];
 #pragma clang diagnostic pop
     if (changed) [IKPrefs log:[NSString stringWithFormat:@"windowLevel applied=%.0f context=%u", windowLevel, contextId]];
 }

@@ -66,7 +66,7 @@ static BOOL checkUploadPreview(WebView *web, NSString *preview) {
         @"(function(){const form=document.querySelector('.publish-grid'), box=form.elements.confirm_required;"
         "if(!box.required || box.checked || !document.querySelector('#impact').innerText.includes('构建 111'))return false;"
         "const detail=form.querySelector('.inspection'), notes=form.elements.notes;"
-        "if(notes.value || !notes.required || !detail.innerText.includes('0.8.0') || "
+        "if(form.elements.version.value!=='0.8.0' || form.elements.build.value!=='111' || !form.elements.version.readOnly || notes.value || !notes.required || !detail.innerText.includes('0.8.0') || "
         "!detail.innerText.includes('download.php?file=') || form.elements.reviewed_sha.value.length!==64)return false;"
         "form.elements.mode[0].click();if(notes.value || form.querySelector('.action').disabled)return false;"
         "notes.value='我的新稿';form.elements.mode[1].click();"
@@ -79,12 +79,13 @@ static BOOL checkUploadPreview(WebView *web, NSString *preview) {
 static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance, NSInteger width) {
     BOOL light = [appearance.name isEqual:NSAppearanceNameAqua];
     NSDictionary *fields = @{@"login": @".login input[type=password]", @"publish": @"input[name=package]",
+                             @"access": @"input[name=enabled]", @"plugins": @"input[name=deb]", @"publish&view=manage": @"input[name=confirm_withdraw]",
                              @"stats": @".record-scroll table", @"avatar": @"input[name=avatar_url]", @"account": @".signout"};
     WebView *web = [[WebView alloc] initWithFrame:NSMakeRect(0, 0, width, width < 600 ? 1100 : 844)
                                           frameName:nil groupName:nil];
     web.appearance = appearance;
     web.preferences.privateBrowsingEnabled = YES;
-    for (NSString *tab in @[@"login", @"publish", @"avatar", @"stats", @"account"]) {
+    for (NSString *tab in @[@"login", @"publish", @"publish&view=manage", @"access", @"plugins", @"avatar", @"stats", @"account"]) {
         BOOL login = [tab isEqualToString:@"login"];
         NSString *page = [@"admin.php?tab=" stringByAppendingString:tab];
         NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:page relativeToURL:url]];
@@ -94,17 +95,17 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             @"(function(){const root=document.documentElement, nav=document.querySelectorAll('nav [aria-current=page]');"
             "if (nav.length !== (document.querySelector('.login') ? 0 : 1)) return 'navigation';"
             "const tabs=[...document.querySelectorAll('nav a')];"
-            "if(nav.length && root.clientWidth<540 && (tabs.map(a=>a.innerText.trim()).join('/')!=='发布/统计/关于/账号' || "
+            "if(nav.length && root.clientWidth<540 && (tabs.map(a=>a.innerText.trim()).join('/')!=='发布/插件/授权/统计/关于/账号' || "
             "tabs.some(a=>a.offsetWidth<44 || a.getBoundingClientRect().right>root.clientWidth))) return 'mobile tabs';"
             "if (root.scrollWidth > root.clientWidth) return 'overflow';"
-            "const online=document.querySelector('.online-link code');"
-            "if (online && (!online.textContent.includes('download.php?file=') || !document.querySelector('.copy-url').offsetHeight)) return 'online link';"
+            "const online=document.querySelectorAll('.links code');"
+            "if (online.length && (online.length!==2 || !online[1].textContent.includes('download.php?file=') || online[0].textContent!=='https://sq.momowa.cn/' || document.querySelectorAll('.copy-url:not([hidden])').length!==2)) return 'online link';"
             "if (document.querySelector('.portrait') && !document.querySelector('#content textarea[name=announcement]'))return 'about';"
             "const table=document.querySelector('.record-scroll');"
             "if (table){table.scrollLeft=1000; if((root.clientWidth<600 && !table.scrollLeft) || "
             "document.querySelectorAll('thead th').length!==6 || document.querySelectorAll('.daily-opens li').length!==14 || "
             "!document.querySelector('.daily-opens rect[height=\\\"60\\\"]')) return 'table or bars'; table.scrollLeft=0;}"
-            "if ([...document.querySelectorAll('button:not([hidden]), nav a')].some(el=>el.offsetHeight < 44)) return 'touch target';"
+            "if ([...document.querySelectorAll('button:not([hidden]), nav a')].some(el=>el.getClientRects().length && el.offsetHeight < 44)) return 'touch target';"
             "return 'ok';})()"];
         if (![check isEqualToString:@"ok"]) { NSLog(@"%@ %ld: %@", tab, (long)width, check); return NO; }
         if (login) {
@@ -117,6 +118,12 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
             }
         }
         NSString *name = nil;
+        if (light && width == 390 && [tab isEqualToString:@"publish&view=manage"]) name = @"编辑与撤回.png";
+        if (light && width == 390 && [tab isEqualToString:@"access"]) name = @"授权管理.png";
+        if (light && width == 390 && [tab isEqualToString:@"plugins"]) {
+            [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('details').open=true"];
+            name = @"插件更新.png";
+        }
         if (light && [tab isEqualToString:@"publish"]) {
             if (width == 390) name = @"后台发布-手机.png";
             if (width == 1100) name = @"后台发布-桌面.png";
@@ -155,7 +162,7 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
     [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('.signout').click()"];
     if (!waitForPage(web, @"document.querySelector('.login') && document.readyState")) return NO;
     [web close];
-    printf("WebKit admin %ld %s: browser login, navigation, 5 pages, mandatory warning, package build 111, confirmation reset and expanded inputs passed\n",
+    printf("WebKit admin %ld %s: browser login, navigation, 8 pages, mandatory warning, package build 111, confirmation reset and expanded inputs passed\n",
            (long)width, light ? "light" : "dark");
     return YES;
 }

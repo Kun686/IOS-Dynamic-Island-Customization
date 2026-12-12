@@ -215,6 +215,8 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
     [controller setPreviewScreenLocked:NO];
     check(!beads(controller), "unlock does not replay a code");
+    IKTouchHost *hud = [[IKTouchHost alloc] initWithFrame:root.bounds];
+    controller.landscapeContainer = hud;
     controller.orientation = UIInterfaceOrientationLandscapeRight;
     controller.suspended = YES;
     prefs.landscapeFly = NO;
@@ -226,14 +228,19 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     NSUInteger flight = deliver(sms, @"普通", nil, @"横幅");
     IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
     check(flight >= IKFlyTokenBase && stage.topInset >= 60, "landscape flights pass below the beads");
+    check(stage.superview == hud && beads(controller).superview == hud && !beads(controller).userInteractionEnabled,
+          "only the noninteractive landscape host receives overlays");
     UIView *screen = [[UIView alloc] initWithFrame:root.bounds];
     UIView *game = [[UIView alloc] initWithFrame:root.bounds];
-    IKTouchHost *hud = [[IKTouchHost alloc] initWithFrame:root.bounds];
     [screen addSubview:game];
     [screen addSubview:hud];
     IKTouchLayer *testLayer = (IKTouchLayer *)hud.layer;
     testLayer.receivedHitTesting = YES;
+    IKTouchLayer *child = [IKTouchLayer layer];
+    child.receivedHitTesting = YES;
+    [testLayer addSublayer:child];
     IKApplyWindowPassthrough(hud, YES);
+    check(!child.receivedHitTesting, "landscape also excludes child layers from server hit testing");
     check(!testLayer.receivedHitTesting && !hud.userInteractionEnabled && ![hud hitTest:hit withEvent:nil],
           "window declines new touches while visible in landscape");
     for (NSNumber *direction in @[@(UIInterfaceOrientationLandscapeRight), @(UIInterfaceOrientationLandscapeLeft)]) {
@@ -269,6 +276,7 @@ static void verifyCodeNotifications(IKController *controller, IKIslandView *isla
     [controller setPreviewScreenLocked:NO];
     controller.orientation = UIInterfaceOrientationPortrait;
     controller.suspended = NO;
+    controller.landscapeContainer = nil;
     [controller setValue:@NO forKey:@"screenRecording"];
     prefs.beadSources = [NSSet setWithObject:sms.lowercaseString];
     check(deliver(mail, @"Mail", nil, @"验证码 001234") && !beads(controller), "disabled mail source uses the ordinary route");

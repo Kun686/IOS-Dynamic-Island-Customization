@@ -919,16 +919,23 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
-    [self updateWindowTouchMode:IKController.shared.orientation];
+    // Defer the initial window swap until UIKit has finished making the portrait window key.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.view.window.hidden) return;
+        UIInterfaceOrientation active = [self->_orientationObserver respondsToSelector:@selector(activeInterfaceOrientation)]
+            ? (UIInterfaceOrientation)[self->_orientationObserver activeInterfaceOrientation] : UIInterfaceOrientationUnknown;
+        if (active != UIInterfaceOrientationUnknown && active != IKController.shared.orientation) {
+            [self updateOrientation:active animateWithDuration:0];
+        } else {
+            [self updateWindowTouchMode:IKController.shared.orientation];
+        }
+    });
     notify_post(NOTIFY_LAUNCHED_HUD);
 }
 
 - (void)updateWindowTouchMode:(UIInterfaceOrientation)orientation {
     // 未启用 HUD 自转时，窗口的 bounds 和 _orientation 都可能仍是竖屏。
-    HUDMainWindow *window = (HUDMainWindow *)self.viewIfLoaded.window;
-    if ([window isKindOfClass:HUDMainWindow.class]) {
-        window.landscapePassthrough = UIInterfaceOrientationIsLandscape(orientation);
-    }
+    if (self.landscapeChanged) self.landscapeChanged(UIInterfaceOrientationIsLandscape(orientation));
 }
 
 - (void)resetLoopTimer
@@ -1350,8 +1357,9 @@ static inline CGRect orientationBounds(UIInterfaceOrientation orientation, CGRec
     BOOL usesRotation = [self usesRotation];
 
     // IslandKit：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
-    [IKController shared].orientation = orientation;
+    if (orientation == UIInterfaceOrientationUnknown && IKController.shared.orientation != UIInterfaceOrientationUnknown) return;
     [self updateWindowTouchMode:orientation];
+    [IKController shared].orientation = orientation;
     [IKController shared].suspended = !(orientation == UIInterfaceOrientationPortrait || orientation == UIInterfaceOrientationUnknown);
     [[IKController shared] refresh];
 

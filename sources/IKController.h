@@ -32,6 +32,7 @@ static const NSUInteger IKFlyTokenBase = (NSUInteger)1 << 40;
 @property (nonatomic) BOOL suspended;
 // 屏幕方向，由宿主在方向变化时设置。横屏时岛不显示；打开了“横屏时消息飞过屏幕”的话，通知改成从屏幕上方飞过
 @property (nonatomic) UIInterfaceOrientation orientation;
+@property (nonatomic, weak) UIView *landscapeContainer;
 - (void)refresh;
 
 // 可见胶囊和珠子接收触摸，其余区域继续走系统事件路径。

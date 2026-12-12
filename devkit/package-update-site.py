@@ -24,22 +24,23 @@ def package(app, output):
             or not re.fullmatch(r"[1-9][0-9]{0,9}", build) or int(build) > 2147483647):
         raise ValueError("安装包的应用标识、官方接口或版本无效")
     secret = secrets.token_urlsafe(30)
+    passphrase = secrets.token_hex(8).upper()
     digest = hashlib.sha256(payload).hexdigest()
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "横屏通知不再拦住游戏操作。\n歌词设置可下载 QQ 音乐联动插件。\n修复更新说明串版和头像不同步。", "sha256": digest}
+               "notes": "减少横屏通知对游戏触控的干扰。\n刷新关于页头像，支持联动插件更新。\n支持口令或授权码激活。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
-             echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
-    config = subprocess.run(["php", "-r", php], input=json.dumps({"password": secret, "release": release}),
+             echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'accessHash'=>password_hash($data['passphrase'], PASSWORD_DEFAULT), 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
+    config = subprocess.run(["php", "-r", php], input=json.dumps({"password": secret, "passphrase": passphrase, "release": release}),
                             text=True, capture_output=True, check=True, timeout=10).stdout
     output.mkdir(parents=True, exist_ok=True)
     site = Path(__file__).resolve().parents[1] / "update-site"
     plugins = json.loads(subprocess.check_output(["php", "-r", "require 'plugins.php'; echo json_encode(PLAYER_PLUGINS);"],
                                                 cwd=site, timeout=10))
     files = ["README.md", "releases.php", "admin-auth.php", "uploads.php", "activity.php", "activity-report.php",
-             "plugins.php", "public/plugin.php", "public/about-default.png",
+             "access.php", "access-panel.php", "public/authorize.php", "plugin-panel.php", "plugins.php", "public/plugin.php", "public/about-default.png",
              "data/.htaccess", "public/admin.php", "public/admin.js", "public/api.php", "public/download.php", "public/avatar.php",
              "public/index.php", "public/style.css", "public/icon.png", "public/download-qr.png"]
     for plugin in plugins.values():
@@ -51,7 +52,10 @@ def package(app, output):
         login = Path(work) / f"更新站管理员_{version}.txt"
         zipped = Path(work) / f"更新站部署包_{version}.zip"
         login.write_text(f"管理页 https://sq.momowa.cn/admin.php\n账号 admin\n密码 {secret}\n"
-                         "仅全新部署使用；升级现有站点沿用原管理员密码。仅站主留存此文件，上传网站时只上传 ZIP。\n", encoding="utf-8")
+                         "管理员密码仅全新部署使用。升级现有站点沿用原管理员密码。\n"
+                         f"初始使用口令 {passphrase}\n"
+                         "全新部署或首次升级到授权版时生效，最多绑定 50 台，永久有效。后台「授权」可管理。再次覆盖不重置。\n"
+                         "仅站主留存此文件，上传网站时只上传 ZIP。不要向用户发送整份文件或管理员密码。\n", encoding="utf-8")
         login.chmod(0o600)
         with ZipFile(zipped, "x", compression=ZIP_DEFLATED) as archive:
             for name in files:

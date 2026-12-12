@@ -1,6 +1,7 @@
 #import "IKCoverLayout.h"
 #import "IKFrameRate.h"
 #import "IKIslandView.h"
+#import "HUDMainWindow.h"
 #if __has_include("TrollSpeed-Swift.h")
 #import "TrollSpeed-Swift.h"
 #endif
@@ -4321,6 +4322,7 @@ static CABasicAnimation *IKFlySwing(NSString *keyPath, id from, id to, NSTimeInt
     item.center = CGPointMake(to, self.topInset + IKFlyTop + lane * (IKFlyHeight + IKFlyLaneGap) + IKFlyHeight / 2);
     [item applyGlass:self.liquidGlass tintPercent:self.glassTintPercent];
     [self addSubview:item];
+    IKLayerTreeAcceptsTouches(item.layer, NO);
     [self.items addObject:item];
     CABasicAnimation *fly = [CABasicAnimation animationWithKeyPath:@"position.x"];
     fly.fromValue = @(from);

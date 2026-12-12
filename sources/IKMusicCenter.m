@@ -1950,7 +1950,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|lyric bridge app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=[a-z-]{1,24} errno=\\d{1,3} playing=[01]"
         "|lyric import app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) stage=(?:bookmark|resolve|read|parse)"
         "|interaction tap state=[0-5] notif=[01]|interaction longPress state=(?:compact|lyric|hang)|record yield reason=(?:tap|longPress|dot)|notif fly orientation=[0-4] lane=(?:[0-2](?: from=queue)?|queued dropped=[0-9]{1,3})|notif fly skipped reason=emptyStage"
-        "|touch passthrough=[01] supported=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
+        "|touch passthrough=[01] supported=[01]|touch displayOnly=[01]|player files unreadable errno=\\d{1,3}|windowLevel applied=\\d{1,12} context=\\d{1,12}"
         "|glass material=((?:classic|mesh|meshConfigured|sampledMesh|displacementConfigured|rimResample|surfaceResample|thermalSurface|nativeClear|reduced|thermal|thermalRim|unavailable)(?: reason=(?:mapFilter|mapKeysMissing|mapInputs|mapSetup|mapAllocation|mapApply|mapReadback|rimParameters|maskSubtract|thermalSerious|thermalCritical))?(?: parameters=readback visual=unverified)?)"
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"

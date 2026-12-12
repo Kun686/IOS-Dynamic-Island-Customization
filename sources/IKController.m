@@ -1,4 +1,5 @@
 #import "IKController.h"
+#import "HUDMainWindow.h"
 #import "IKIslandView.h"
 #import "IKCoverLayout.h"
 #import "IKPrefs.h"
@@ -562,8 +563,14 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     self.beads.occupiedIsland = landscape ? CGRectZero : [self occupiedIslandForCode];
     self.beads.islandBottom = bottom;
     self.beads.islandCenterX = outlet;
-    [self.beads layoutInContainer:self.container orientation:self.orientation];
-    [self.container bringSubviewToFront:self.beads];
+    UIView *host = landscape && self.landscapeContainer ? self.landscapeContainer : self.container;
+    if (self.beads.superview != host) [host addSubview:self.beads];
+    [self.beads layoutInContainer:host orientation:self.orientation];
+    [host bringSubviewToFront:self.beads];
+    if (self.beads.userInteractionEnabled == landscape) {
+        self.beads.userInteractionEnabled = !landscape;
+        IKLayerTreeAcceptsTouches(self.beads.layer, !landscape);
+    }
 }
 
 - (void)showBeadDelivery:(IKBeadDelivery *)delivery {
@@ -597,7 +604,9 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
         if ([owner canDisplayBeads:next]) [owner showBeadDelivery:next];
         else [owner update];
     };
-    [self.container addSubview:self.beads];
+    UIView *host = UIInterfaceOrientationIsLandscape(self.orientation) && self.landscapeContainer ?
+        self.landscapeContainer : self.container;
+    [host addSubview:self.beads];
     [self update];
     [self.beads start];
 }
@@ -655,7 +664,6 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (!self.flyStage) {
         self.flyStage = [IKFlyByStage new];
         self.flyItems = [NSMapTable strongToWeakObjectsMapTable];
-        [self.container addSubview:self.flyStage];
         __weak typeof(self) weak = self;
         // 排队的横幅真正起飞时补一行日志：只有 lane=queued 的话，导出里看不出它后来有没有出现
         self.flyStage.queuedItemLaunched = ^(IKFlyByItem *item) {
@@ -668,7 +676,12 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                                                               object:weak userInfo:@{@"token":@(item.token)}];
         };
     }
-    [self.flyStage layoutInContainer:self.container orientation:self.orientation];
+    UIView *host = self.landscapeContainer ?: self.container;
+    if (self.flyStage.superview != host) {
+        [host addSubview:self.flyStage];
+        IKLayerTreeAcceptsTouches(self.flyStage.layer, NO);
+    }
+    [self.flyStage layoutInContainer:host orientation:self.orientation];
     [self refreshBeadGeometry];
     IKPrefs *p = [IKPrefs shared];
     // 飞过整个屏幕用的时间：比岛上的停留时长多 2 秒（要从一头走到另一头），5 到 12 秒

@@ -38,11 +38,10 @@ for (const input of document.querySelectorAll('.upload input[type=file]')) {
     refresh();
 }
 
-const copy = document.querySelector('.copy-url');
-if (copy) {
+for (const copy of document.querySelectorAll('.copy-url')) {
     copy.hidden = false;
     copy.addEventListener('click', async () => {
-        const link = document.querySelector('.online-link code');
+        const link = copy.closest('.online-link').querySelector('code');
         try {
             await navigator.clipboard.writeText(link.textContent);
             copy.textContent = '已复制';
@@ -75,6 +74,8 @@ if (publish) {
     const progress = publish.querySelector('.inspection');
     const submit = policy.querySelector('.action');
     let inspection = null;
+    const metadata = ['version', 'build', 'downloadURL', 'sha256'].map(name => publish.elements.namedItem(name));
+    let beforeUpload = null;
 
     function updatePolicy() {
         const mandatory = mode.value === 'required';
@@ -109,6 +110,14 @@ if (publish) {
         reviewed.value = '';
         digest.value = '';
         progress.hidden = true;
+        if (!beforeUpload && file.files.length) beforeUpload = metadata.map(input => input.value);
+        if (beforeUpload) {
+            metadata.forEach((input, index) => {
+                input.value = file.files.length ? '' : beforeUpload[index];
+                input.readOnly = !!file.files.length;
+            });
+            if (!file.files.length) beforeUpload = null;
+        }
         if (file.files.length) {
             const data = new FormData();
             data.set('action', 'inspect_package');
@@ -125,6 +134,7 @@ if (publish) {
                 inspection = null;
                 const item = request.response;
                 if (request.status === 200 && Number.isInteger(item?.build) && item.build > 0 && item.sha256) {
+                    metadata.forEach(input => { input.value = item[input.name]; });
                     reviewed.value = String(item.build);
                     digest.value = item.sha256;
                     progress.textContent = item.version + ' · 构建 ' + item.build + ' · ' +

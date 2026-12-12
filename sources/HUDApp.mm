@@ -85,14 +85,9 @@ void _HUDEventCallback(void *target, void *refcon, IOHIDServiceRef service, IOHI
         /* I don't like this. It's too hacky, but it works. */
         {
             dispatch_async(dispatch_get_main_queue(), ^(void) {
-                static UIWindow *keyWindow = nil;
-                static dispatch_once_t onceToken;
-                dispatch_once(&onceToken, ^{
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    keyWindow = [[app windows] firstObject];
-#pragma clang diagnostic pop
-                });
+                // Only the original portrait window ever owns gestures.
+                UIWindow *keyWindow = app.delegate.window;
+                if (!keyWindow) return;
 
                 UIView *keyView = [keyWindow hitTest:[rep location] withEvent:nil];
 

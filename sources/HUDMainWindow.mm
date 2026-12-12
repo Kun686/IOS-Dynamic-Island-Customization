@@ -12,13 +12,7 @@
 void IKApplyWindowPassthrough(UIView *host, BOOL passthrough) {
     // 横幅是另一进程的可见图层。除了 UIKit，还要让窗口服务器跳过整个窗口。
     host.userInteractionEnabled = !passthrough;
-    SEL setter = NSSelectorFromString(@"setAllowsHitTesting:");
-    CALayer *layer = host.layer;
-    BOOL supported = [layer respondsToSelector:setter];
-    if (supported) {
-        auto setHitTesting = (void (*)(id, SEL, BOOL))[layer methodForSelector:setter];
-        setHitTesting(layer, setter, !passthrough);
-    }
+    BOOL supported = IKLayerTreeAcceptsTouches(host.layer, !passthrough);
     [IKPrefs log:[NSString stringWithFormat:@"touch passthrough=%d supported=%d", passthrough, supported]];
 }
 
@@ -43,4 +37,11 @@ void IKApplyWindowPassthrough(UIView *host, BOOL passthrough) {
     return [controller touchTargetAtPoint:point fromView:self];
 }
 
+@end
+
+// The window server can ask this before UIKit has finished initWithFrame:.
+@implementation HUDLandscapeWindow
+- (BOOL)_ignoresHitTest { return YES; }
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event { return NO; }
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event { return nil; }
 @end

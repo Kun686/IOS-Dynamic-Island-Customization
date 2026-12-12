@@ -40,11 +40,50 @@ struct IKAboutContent: Codable, Equatable {
     }
 }
 
+struct IKAccessPolicy: Codable, Equatable {
+    let enabled: Bool
+    let allowed: Bool
+    let expires: Int
+    let account: String
+    let keyword: String
+    let help: String
+    let qr: String?
+
+    var valid: Bool {
+        (0...253402300799).contains(expires) && account.count <= 64 && keyword.count <= 64 &&
+        help.count <= 400 && (qr.map(IKUpdateFeed.digestIsValid) ?? true)
+    }
+    // Only a previously verified, time-limited grant gets a grace period.
+    // A fresh denial always supersedes the local copy, including during grace.
+    func blocks(at date: Date = Date()) -> Bool {
+        enabled && (!allowed || (expires > 0 && date.timeIntervalSince1970 >= Double(expires) + 3 * 86400))
+    }
+}
+
+struct IKPluginRelease: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let version: String
+    let notes: String
+    let sha256: String
+
+    var download: URL? {
+        guard id.range(of: #"\A[a-z][a-z0-9_-]{1,31}\z"#, options: .regularExpression) != nil,
+              version.range(of: #"\A[0-9]{1,5}(\.[0-9]{1,5}){0,3}\z"#, options: .regularExpression) != nil,
+              !name.isEmpty, name.count <= 40, notes.count <= 200, IKUpdateFeed.digestIsValid(sha256),
+              let page = IKUpdateFeed.sitePage(IKUpdateFeed.bundledAddress) else { return nil }
+        return URL(string: "plugin.php?id=" + id, relativeTo: page)?.absoluteURL
+    }
+}
+
 enum IKUpdateError: LocalizedError {
-    case response, storage
+    case response, storage, refused, limited, throttle
     var errorDescription: String? {
         switch self {
         case .response: return "更新站返回的版本信息无效。请稍后重试。"
+        case .refused: return "口令或授权码无效，请核对后重试。"
+        case .limited: return "名额已满、授权过期或绑定已变更，请联系管理员。"
+        case .throttle: return "尝试次数过多，请在 5 分钟后重试。"
         case .storage: return "更新设置未能保存。请重试。"
         }
     }
@@ -85,6 +124,9 @@ enum IKUsageDiagnostics {
 }
 
 enum IKUpdateFeed {
+    static func digestIsValid(_ value: String) -> Bool {
+        value.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+    }
     static let appID = "com.YiChen.LDDMH"
     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
     static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? "https://sq.momowa.cn/api.php"
@@ -123,6 +165,16 @@ enum IKUpdateFeed {
         var observedAt: Date? = nil
         var avatarURL: URL? = nil
         var about: IKAboutContent? = nil
+        var access: IKAccessPolicy? = nil
+        var plugins: [IKPluginRelease]? = nil
+        var attemptedAccessCheck: Bool? = nil
+
+        func blocksStart(installed: Int) -> Bool {
+            if release?.blocks(installed) == true { return true }
+            // A shortcut must not race the first request. Previously allowed
+            // devices do not need a new network request to start the HUD.
+            return access?.blocks() ?? (attemptedAccessCheck != true)
+        }
     }
 
     static func observation(after previous: Date?) -> Date {
@@ -158,6 +210,8 @@ enum IKUpdateFeed {
         var release: IKRelease?
         var avatarURL: URL? = nil
         var about: IKAboutContent? = nil
+        var access: IKAccessPolicy? = nil
+        var plugins: [IKPluginRelease]? = nil
     }
 
     static func decode(_ data: Data) throws -> Manifest {
@@ -172,8 +226,17 @@ enum IKUpdateFeed {
         // Optional content must not invalidate a valid update policy.
         struct Extras: Decodable { let about: IKAboutContent? }
         let about = try? JSONDecoder().decode(Extras.self, from: data).about
+        struct Access: Decodable { let access: IKAccessPolicy? }
+        struct Plugins: Decodable { let plugins: [IKPluginRelease]? }
+        let access = try? JSONDecoder().decode(Access.self, from: data).access
+        let plugins = try? JSONDecoder().decode(Plugins.self, from: data).plugins
+        let validPlugins = plugins.flatMap { items in
+            items.count <= 12 && Set(items.map(\.id)).count == items.count &&
+                items.allSatisfy { $0.download != nil } ? items : nil
+        }
         return Manifest(release: feed.release, avatarURL: (fields["avatarURL"] as? String).flatMap(httpsURL),
-                        about: about?.valid == true ? about : nil)
+                        about: about?.valid == true ? about : nil, access: access?.valid == true ? access : nil,
+                        plugins: validPlugins)
     }
 
     @available(iOS 15.0, *)
@@ -194,7 +257,43 @@ enum IKUpdateFeed {
     }
 
     @available(iOS 15.0, *)
-    private static func read(_ request: URLRequest, limit: Int) async throws -> Data {
+    static func currentPortrait() async throws -> (URL, Data)? {
+        guard let page = sitePage(bundledAddress),
+              let url = URL(string: "avatar.php?current=" + UUID().uuidString, relativeTo: page)?.absoluteURL
+        else { throw IKUpdateError.response }
+        let data = try await read(URLRequest(url: url), limit: 4 * 1024 * 1024, currentPortrait: true)
+        if data.isEmpty { return nil } // Explicit 204, never inferred from a failed download.
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard let target = URL(string: "avatar.php?file=" + hash, relativeTo: page)?.absoluteURL else { throw IKUpdateError.response }
+        return (target, data)
+    }
+
+    @available(iOS 15.0, *)
+    static func qrData(_ digest: String) async throws -> Data {
+        guard digestIsValid(digest), let page = sitePage(bundledAddress),
+              let url = URL(string: "avatar.php?qr=1&file=" + digest, relativeTo: page)?.absoluteURL else { throw IKUpdateError.response }
+        let data = try await read(URLRequest(url: url), limit: 2 * 1024 * 1024)
+        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest else { throw IKUpdateError.response }
+        return data
+    }
+
+    @available(iOS 15.0, *)
+    static func authorize(token: String, input: [String: String]) async throws -> IKAccessPolicy {
+        guard let page = sitePage(bundledAddress) else { throw IKUpdateError.response }
+        var request = URLRequest(url: page.appendingPathComponent("authorize.php"))
+        request.httpMethod = "POST"
+        request.setValue(token, forHTTPHeaderField: "X-IK-Grant")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        let data = try await read(request, limit: 8192, activation: true)
+        let policy = try JSONDecoder().decode(IKAccessPolicy.self, from: data)
+        guard policy.valid, policy.allowed else { throw IKUpdateError.response }
+        return policy
+    }
+
+    @available(iOS 15.0, *)
+    private static func read(_ request: URLRequest, limit: Int, currentPortrait: Bool = false,
+                             activation: Bool = false) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
@@ -204,12 +303,23 @@ enum IKUpdateFeed {
         let session = URLSession(configuration: config, delegate: IKUpdateRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+        guard let http = response as? HTTPURLResponse else { throw IKUpdateError.response }
+        if currentPortrait && http.statusCode == 204 { return Data() }
+        if activation {
+            if http.statusCode == 422 { throw IKUpdateError.refused }
+            if http.statusCode == 409 { throw IKUpdateError.limited }
+            if http.statusCode == 429 { throw IKUpdateError.throttle }
+        }
+        guard http.statusCode == 200,
               response.expectedContentLength <= limit else { throw IKUpdateError.response }
         var data = Data()
         for try await byte in bytes {
             guard data.count < limit else { throw IKUpdateError.response }
             data.append(byte)
+        }
+        if currentPortrait {
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard !data.isEmpty, http.value(forHTTPHeaderField: "X-IK-Avatar") == digest else { throw IKUpdateError.response }
         }
         return data
     }
@@ -219,8 +329,8 @@ enum IKUpdateFeed {
 final class IKUpdateAccess: NSObject {
     @objc static var changeNotification: String { IKUpdateFeed.changed }
     @objc static var cachedRequirement: Bool {
-        IKUpdateFeed.policy(pinned: IKUpdateFeed.bundledAddress, file: IKUpdateFeed.file)
-            .release?.blocks(IKUpdateFeed.installed) == true
+        let state = IKUpdateFeed.policy(pinned: IKUpdateFeed.bundledAddress, file: IKUpdateFeed.file)
+        return state.blocksStart(installed: IKUpdateFeed.installed)
     }
 }
 
@@ -232,6 +342,11 @@ final class IKUpdateCenter: ObservableObject {
     @Published private(set) var release: IKRelease?
     @Published private(set) var avatarURL: URL
     @Published private(set) var about: IKAboutContent
+    @Published private(set) var access: IKAccessPolicy?
+    @Published private(set) var plugins: [IKPluginRelease]
+    @Published private(set) var authorizing = false
+    @Published private(set) var authorizationMessage: String?
+    @Published private(set) var firstCheckPending: Bool
     @Published private(set) var checking = false
     @Published private(set) var offer = false
     @Published private(set) var message: String?
@@ -256,6 +371,9 @@ final class IKUpdateCenter: ObservableObject {
         release = state.release
         avatarURL = IKUpdateFeed.localPortrait(state.avatarURL, address: pinned) ?? IKUpdateFeed.defaultAvatarURL
         about = state.about.flatMap { $0.valid ? $0 : nil } ?? .fallback
+        access = state.access
+        firstCheckPending = state.access == nil && state.attemptedAccessCheck != true && !pinned.isEmpty
+        plugins = state.plugins ?? []
         skipped = state.skipped
         checkedAt = state.observedAt
         self.installed = build
@@ -263,6 +381,42 @@ final class IKUpdateCenter: ObservableObject {
         self.defaults = defaults
         self.file = file
         self.fetch = fetch
+    }
+
+    private static let grantKey = "IKInstallationGrant"
+    var needsAuthorization: Bool { access?.blocks() == true }
+
+    func rememberPortrait(_ url: URL) {
+        guard url != avatarURL, url == IKUpdateFeed.defaultAvatarURL || IKUpdateFeed.localPortrait(url, address: address) != nil else { return }
+        avatarURL = url
+        try? saveCurrentPolicy()
+    }
+
+    func authorize(_ raw: String, submit: (String, [String: String]) async throws -> IKAccessPolicy = IKUpdateFeed.authorize) async {
+        guard !checking, !authorizing, access?.enabled == true else { return }
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (6...72).contains(code.utf8.count) else { authorizationMessage = "请填写完整的口令或授权码。"; return }
+        let token = defaults.string(forKey: Self.grantKey) ??
+            (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        // Persist before sending, so a lost response can be recovered by the next check.
+        defaults.set(token, forKey: Self.grantKey)
+        let headers = IKUsageDiagnostics.headers(defaults: defaults, version: installedVersion, build: installed)
+        guard let id = headers["X-IK-Installation"], let model = headers["X-IK-Model"] else { return }
+        let input = ["installation": id, "model": model, "code": code]
+        authorizing = true
+        authorizationMessage = nil
+        defer { authorizing = false }
+        do {
+            let result = try await submit(token, input)
+            guard result.valid, result.allowed else { throw IKUpdateError.refused }
+            let old = access
+            access = result
+            do { try saveCurrentPolicy() }
+            catch { access = old; throw error }
+            if file == IKUpdateFeed.file { IKUpdateFeed.signalChange() }
+        } catch {
+            authorizationMessage = (error as? IKUpdateError)?.localizedDescription ?? "暂时无法验证，请检查网络后重试。"
+        }
     }
 
     var newer: IKRelease? { release.flatMap { $0.build > installed ? $0 : nil } }
@@ -319,7 +473,9 @@ final class IKUpdateCenter: ObservableObject {
     }
 
     func check(manually: Bool = false) async {
+        guard !authorizing else { return }
         if checking { manual = manual || manually; return }
+        defer { firstCheckPending = false }
         guard let url = IKUpdateFeed.httpsURL(address), installed > 0 else {
             message = IKUpdateError.response.localizedDescription
             return
@@ -329,8 +485,12 @@ final class IKUpdateCenter: ObservableObject {
         message = nil
         defer { checking = false; manual = false }
         do {
-            let headers = manually ? [:] : IKUsageDiagnostics.headers(defaults: defaults, version: installedVersion, build: installed)
+            var headers = manually ? [:] : IKUsageDiagnostics.headers(defaults: defaults, version: installedVersion, build: installed)
+            if let token = defaults.string(forKey: Self.grantKey), IKUpdateFeed.digestIsValid(token),
+               address == IKUpdateFeed.bundledAddress { headers["X-IK-Grant"] = token }
             let manifest = try await fetch(url, headers)
+            if let latest = manifest.access, latest.valid { access = latest; authorizationMessage = nil }
+            if let list = manifest.plugins { plugins = list }
             if release != manifest.release { downloadMessage = nil }
             release = manifest.release
             avatarURL = IKUpdateFeed.localPortrait(manifest.avatarURL, address: address) ?? IKUpdateFeed.defaultAvatarURL
@@ -345,11 +505,20 @@ final class IKUpdateCenter: ObservableObject {
             }
         } catch {
             message = (error as? IKUpdateError)?.localizedDescription ?? "无法取得版本信息，请检查网络后重试。"
+            if firstCheckPending && access == nil {
+                // No known restriction and the site is unavailable. Unblock
+                // the same offline path for shortcuts as for the settings UI.
+                do {
+                    try saveCurrentPolicy()
+                    if file == IKUpdateFeed.file { IKUpdateFeed.signalChange() }
+                } catch { message = IKUpdateError.storage.localizedDescription }
+            }
         }
     }
 
     private func saveCurrentPolicy() throws {
-        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt, avatarURL: avatarURL, about: about)
+        let state = IKUpdateFeed.State(endpoint: address, release: release, skipped: skipped, observedAt: checkedAt, avatarURL: avatarURL, about: about,
+                                       access: access, plugins: plugins, attemptedAccessCheck: true)
         do { try PropertyListEncoder().encode(state).write(to: file, options: .atomic) }
         catch { throw IKUpdateError.storage }
     }

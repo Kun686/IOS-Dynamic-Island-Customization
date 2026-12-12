@@ -23,7 +23,9 @@ struct ToggleHUDIntent: AppIntent {
     )
 
     func perform() async throws -> some IntentResult {
-        SetHUDEnabled(!IsHUDEnabled())
+        let starting = !IsHUDEnabled()
+        if starting && IKUpdateAccess.cachedRequirement { return .result(value: false) }
+        SetHUDEnabled(starting)
         return .result(value: true)
     }
 }

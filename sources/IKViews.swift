@@ -81,7 +81,15 @@ struct IKSettingsLifecycle: ViewModifier {
                 ScrollView { IKUpdateNotice(updates: updates) }
                     .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             } else {
-                content
+                Group {
+                    if updates.firstCheckPending {
+                        ProgressView("正在检查使用权限…")
+                    } else if updates.needsAuthorization {
+                        NavigationStack { IKAuthorizationView(updates: updates) }
+                    } else {
+                        content
+                    }
+                }
                     .sheet(isPresented: Binding(get: { updates.offer && !updates.required }, set: {
                         if !$0 { updates.later() }
                     }), onDismiss: { updateHeight = .large }) {
@@ -656,7 +664,7 @@ struct NotifyView: View {
             } header: {
                 Text("显示")
             } footer: {
-                Text("横屏消息从右向左飞过，点按和滑动仍交给当前应用。设为点按收回的验证码在横屏时会于 8 秒后收回。横幅不透明度为 0% 时整条消息不可见。")
+                Text("横屏消息从右向左飞过，点按和滑动仍交给当前应用。设为点按收回的验证码在横屏时会于 8 秒后收回。横幅不透明度为 0% 时整条消息不可见。若仍弹出系统横幅，请在系统设置的「通知」中关闭对应 App 的「横幅」，保留「通知中心」。")
             }
 
             Section {
@@ -1368,11 +1376,7 @@ struct LyricView: View {
             ForEach(pluginStatus, id: \.self) { line in
                 Text(line).font(.footnote).foregroundStyle(.secondary)
             }
-            if let plugin = IKUpdateFeed.qqPluginURL {
-                Link(destination: plugin) {
-                    Label("下载 QQ 音乐联动插件（DEB）", systemImage: "arrow.down.circle")
-                }
-            }
+            IKPluginDownloads()
             IKSettingsToggle("从播放器内部读取整首歌词（实验）", isOn: $store.s.hostLyrics)
                 .onChange(of: store.s.hostLyrics) { on in
                     // 每次打开都换一个编号：插件因为崩溃保护自动停用过的话，看到新编号会再试一次
@@ -1381,7 +1385,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("在「文件」→「下载」找到 QMLyricProbe 的 .deb 文件。注入 QQ 音乐后，在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
+            Text("在「文件」→「下载」找到 .deb 文件。更新前先移除旧插件。QQ 音乐用户可用 TrollFools 选择对应的播放器和 DEB，再在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
         }
     }
 
@@ -1909,6 +1913,150 @@ struct IKUpdateNotice: View {
     }
 }
 
+@available(iOS 16.0, *)
+struct IKAuthorizationView: View {
+    @ObservedObject var updates: IKUpdateCenter
+    var renewing = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+    @State private var qr: UIImage?
+    @State private var copied = ""
+
+    private func copyRow(_ title: String, _ value: String) -> some View {
+        Button {
+            UIPasteboard.general.string = value
+            copied = title
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Text(verbatim: value).multilineTextAlignment(.trailing)
+                Image(systemName: copied == title ? "checkmark" : "doc.on.doc")
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("口令或授权码", text: $code)
+                    .textContentType(.oneTimeCode)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.done).onSubmit { activate() }
+                Button { activate() } label: {
+                    Text(updates.authorizing ? "正在验证…" : "验证并使用").frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(updates.checking || updates.authorizing || code.isEmpty)
+            } footer: {
+                if let failure = updates.authorizationMessage ?? updates.message {
+                    Text(failure).foregroundStyle(.red)
+                } else {
+                    Text(renewing ? "验证新码后将替换原绑定。再次输入同一码不会延长有效期。" : "首次使用需要验证。验证时会绑定此安装，记录机型和授权时间。")
+                }
+            }
+            if let access = updates.access {
+                Section("如何获取") {
+                    if !access.account.isEmpty { copyRow("公众号", access.account) }
+                    if !access.keyword.isEmpty { copyRow("回复关键词", access.keyword) }
+                    if !access.help.isEmpty {
+                        Text(verbatim: access.help)
+                    } else if !access.account.isEmpty && !access.keyword.isEmpty {
+                        Text("在微信关注公众号，回复上方关键词获取口令。点按名称或关键词即可复制。")
+                    } else {
+                        Text("请向发布者获取使用口令或授权码。")
+                    }
+                    if let digest = access.qr {
+                        Group {
+                            if let qr {
+                                Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+                                    .frame(maxWidth: 192).accessibilityLabel("公众号二维码")
+                            } else {
+                                Text("可复制公众号名称到微信搜索。").font(.footnote)
+                            }
+                        }.frame(maxWidth: .infinity)
+                            .task(id: digest) {
+                                qr = nil
+                                if let bytes = try? await IKUpdateFeed.qrData(digest), !Task.isCancelled {
+                                    qr = UIImage(data: bytes)
+                                }
+                            }
+                    }
+                }
+            }
+            Section {
+                Button(updates.checking ? "正在检查…" : "重新检查授权和更新") {
+                    Task { await updates.check(manually: true) }
+                }.disabled(updates.checking || updates.authorizing)
+                if !renewing { NavigationLink("关于与检查更新") { AboutView() } }
+            }
+        }.navigationTitle("使用授权")
+    }
+
+    private func activate() {
+        guard !updates.checking, !updates.authorizing, !code.isEmpty else { return }
+        let input = code
+        Task {
+            await updates.authorize(input)
+            if updates.authorizationMessage == nil {
+                code = ""
+                if renewing { dismiss() }
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct IKPluginDownloads: View {
+    @EnvironmentObject private var updates: IKUpdateCenter
+
+    var body: some View {
+        if updates.plugins.isEmpty, let plugin = IKUpdateFeed.qqPluginURL {
+            Link(destination: plugin) {
+                Label("下载 QQ 音乐联动插件（DEB）", systemImage: "arrow.down.circle")
+            }
+        }
+        ForEach(updates.plugins) { plugin in
+            IKPluginDownloadRow(plugin: plugin)
+        }
+        if let page = IKUpdateFeed.pluginsPage {
+            Link("插件安装说明", destination: page)
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct IKPluginDownloadRow: View {
+    let plugin: IKPluginRelease
+    @Environment(\.openURL) private var openURL
+    @AppStorage private var lastOpened: String
+
+    init(plugin: IKPluginRelease) {
+        self.plugin = plugin
+        _lastOpened = AppStorage(wrappedValue: "", "IKPluginOpened." + plugin.id)
+    }
+
+    var body: some View {
+        if let url = plugin.download {
+            Button {
+                openURL(url) { opened in
+                    if opened { lastOpened = plugin.sha256 }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label {
+                        Text(verbatim: "\(plugin.name) · \(plugin.version) · 下载 DEB")
+                    } icon: { Image(systemName: "arrow.down.circle") }
+                    if !lastOpened.isEmpty && lastOpened != plugin.sha256 {
+                        Text("上次打开下载链接后有更新").font(.caption.bold())
+                    }
+                    Text(verbatim: plugin.notes).font(.footnote).foregroundStyle(.secondary)
+                }.padding(.vertical, 3)
+            }
+        }
+    }
+}
+
 // Store only the small, checked PNGs. A link can carry a signature in its query.
 @available(iOS 16.0, *)
 actor IKAboutPortraitCache {
@@ -1963,6 +2111,7 @@ struct IKAboutUpdateInfo: View {
     @ObservedObject var updates: IKUpdateCenter
     let version: String
     @State private var portrait: (url: URL, image: UIImage)?
+    @State private var portraitFailed = false
     static let bundledAvatar = Bundle.main.url(forResource: "AboutAvatar", withExtension: "png",
                                                subdirectory: "Settings.bundle").flatMap { UIImage(contentsOfFile: $0.path) }
 
@@ -1973,18 +2122,38 @@ struct IKAboutUpdateInfo: View {
 
     private func refreshAvatar() async {
         let url = updates.avatarURL
-        guard url != IKUpdateFeed.defaultAvatarURL else { portrait = nil; return }
-        // The site changes the URL for every new image. A matching hash is immutable.
-        guard portrait?.url != url else { return }
         let cache = IKAboutPortraitCache.shared
+        portraitFailed = false
         if let bytes = await cache.cached(url), let image = UIImage(data: bytes) {
             guard !Task.isCancelled, url == updates.avatarURL else { return }
             portrait = (url, image)
-            return
         }
-        guard let png = await cache.refresh(url), !Task.isCancelled, url == updates.avatarURL,
-              let image = UIImage(data: png) else { return }
-        portrait = (url, image)
+        guard updates.address == IKUpdateFeed.bundledAddress, !Task.isCancelled else { return }
+        do {
+            let current = try await IKUpdateFeed.currentPortrait()
+            guard !Task.isCancelled, url == updates.avatarURL else { return }
+            guard let (latest, data) = current else {
+                updates.rememberPortrait(IKUpdateFeed.defaultAvatarURL)
+                portrait = nil
+                return
+            }
+            if latest == portrait?.url { return }
+            guard let png = await cache.refresh(latest, fetch: { _ in data }),
+                  let image = UIImage(data: png) else { throw IKUpdateError.response }
+            guard !Task.isCancelled, url == updates.avatarURL else { return }
+            updates.rememberPortrait(latest)
+            portrait = (latest, image)
+        } catch {
+            // Older sites only provide the immutable file URL in the manifest.
+            guard !Task.isCancelled, url == updates.avatarURL else { return }
+            if url != IKUpdateFeed.defaultAvatarURL, portrait?.url != url,
+               let png = await cache.refresh(url), let image = UIImage(data: png),
+               !Task.isCancelled, url == updates.avatarURL {
+                portrait = (url, image)
+            } else if !Task.isCancelled {
+                portraitFailed = true
+            }
+        }
     }
 
     var body: some View {
@@ -2001,6 +2170,7 @@ struct IKAboutUpdateInfo: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("灵动岛美化").font(.headline)
                 Text(verbatim: version).font(.subheadline).foregroundStyle(.secondary)
+                if portraitFailed { Text("头像暂未刷新，请重新检查更新。").font(.caption).foregroundStyle(.secondary) }
             }
         }.padding(.vertical, 6)
         if !updates.address.isEmpty {
@@ -2086,6 +2256,19 @@ struct AboutView: View {
                 }
             }
 
+            if let access = updates.access, access.enabled {
+                Section("使用授权") {
+                    LabeledContent("状态", value: updates.needsAuthorization ? "需要验证" : access.expires == 0 ? "永久有效" : "已授权")
+                    if access.expires > 0 {
+                        LabeledContent("有效期至") { Text(Date(timeIntervalSince1970: Double(access.expires)), style: .date) }
+                    }
+                    if !updates.needsAuthorization {
+                        NavigationLink("更换授权码") { IKAuthorizationView(updates: updates, renewing: true) }
+                    }
+                }
+            } else if updates.access == nil {
+                Section("使用授权") { Text("尚未取得授权设置，请检查网络和更新站版本。").font(.footnote).foregroundStyle(.secondary) }
+            }
             Section {
                 if let page = updates.downloadPage { Link("版本下载页", destination: page) }
                 if let plugins = IKUpdateFeed.pluginsPage { Link("播放器联动插件", destination: plugins) }
@@ -2200,11 +2383,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "横屏通知不再拦住游戏操作。",
-        "歌词设置可下载 QQ 音乐联动插件。",
-        "修复更新说明串版和头像不同步。",
+        "减少横屏通知对游戏触控的干扰。",
+        "刷新关于页头像，支持联动插件更新。",
+        "支持口令或授权码激活。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.86", "新增联动插件下载、可配置的关于页，修正更新说明串版"),
         ("0.7.85", "修复头像变黑，断网时保留上次头像，优化下载页的机型说明"),
         ("0.7.84", "更新提示可直接选择稍后或跳过，改善头像显示，打开 App 时自动发送使用诊断"),
         ("0.7.83", "更新提示增加安装步骤，电脑下载页可扫码，关于页可复制诊断编号"),
