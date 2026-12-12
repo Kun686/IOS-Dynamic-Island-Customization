@@ -154,11 +154,21 @@ $required = $keepDraft ? ($values['mode'] ?? null) === 'required' : ($current['r
     [$savedRevision, $result] = $_SESSION['avatar_result'] ?? [null, null];
     unset($_SESSION['avatar_result']);
     if ($savedRevision !== (int)$profile['avatar_revision']) { $result = null; }
+    $failure = match ($result) {
+        'address' => '头像地址未通过校验。请使用解析到公网 IPv4 的 HTTPS 域名，端口为 443。',
+        'dns' => '头像域名解析失败。请核对域名及主机的 IPv4 解析。',
+        'unavailable' => '主机缺少 cURL 或域名解析功能，无法下载头像。',
+        'denied' => '头像下载失败，图床拒绝访问（HTTP 403）。请检查防盗链设置。',
+        'failed' => '头像下载失败。请检查网络并确认链接可直接访问，无需跳转。',
+        'oversized' => '图片超过 2 MiB。请压缩后重试。',
+        'content' => '返回的内容不是可用图片。请检查图片格式、尺寸或防盗链设置。',
+        default => null,
+    };
 ?>
 <div class="narrow"><h1>关于页头像</h1>
 <?php if (isset($error) && $action === 'avatar'): ?><p role="alert"><?=h($error)?></p>
-<?php elseif ($result === 'failed'): ?>
-<p role="alert">链接已保存，但未能获取有效图片。<?=$digest ? '已沿用上次保存的头像。' : '使用随包默认头像。'?>建议直接上传 PNG 或 JPEG。</p>
+<?php elseif ($failure !== null): ?>
+<p role="alert">链接已保存，但<?=h($failure)?><?=$digest ? '已沿用上次保存的头像。' : '使用随包默认头像。'?>也可直接上传 PNG 或 JPEG。</p>
 <?php elseif ($result === 'original'): ?><p role="status">未能转为 PNG，本站已保存原图。App 下次检查时加载，若无法显示请上传 PNG 或 JPEG。</p>
 <?php elseif ($result === 'saved'): ?><p role="status">头像已保存，App 下次检查时生效。</p>
 <?php elseif (!$digest && $url): ?><p role="alert">该链接尚无本站存图，当前使用随包默认头像。请重新保存链接或直接上传图片。</p><?php endif ?>

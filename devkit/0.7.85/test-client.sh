@@ -12,18 +12,10 @@ swiftbin=$(dirname "$(xcrun --find swift-frontend)")
 target="$(uname -m)-apple-ios16.0-macabi"
 
 if [ "$#" -eq 0 ]; then
-    # The release service precedes the HUD code, which requires the full project's headers.
-    python3 - "$app/sources/IKStore.swift" "$out/Updates.swift" <<'PY'
-from pathlib import Path
-import sys
-
-service, marker, _ = Path(sys.argv[1]).read_text().partition("\n@MainActor\nfinal class HUDRunStatus:")
-assert marker and "final class IKUpdateCenter:" in service
-Path(sys.argv[2]).write_text(service)
-PY
-    set -- "$out/Updates.swift"
+    set -- "$app/IKUpdates.swift"
 else
     base=$1
+    app=$(python3 "$app/prepare.py" "$base")
     xcrun --sdk macosx clang -fobjc-arc -I"$base/sources" "$base/devkit/test-hud-update-gate.m" \
         -framework Foundation -o "$out/hud-gate"
     "$out/hud-gate"

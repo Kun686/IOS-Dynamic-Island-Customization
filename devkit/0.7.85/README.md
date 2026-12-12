@@ -1,17 +1,26 @@
 # 0.7.85（107）更新功能复核
 
-基线为 `8399e1c4d378a801f67919a53e22dbf11d998eca`。根目录的 `Resources/Info.plist:23–24,38–39` 标为 2.0 / c016dd82，根工程没有更新服务。此目录保留 0.7.85 的完整文件供核对，根工程不会编译这里的 Swift 文件。
+基线为 `8399e1c4d378a801f67919a53e22dbf11d998eca`。当前根目录的 `Resources/Info.plist:23–24,38–39` 标为 2.0 / c016dd82。该工程没有更新服务，请保留它原有的代码和资源。
 
-## 0.7.85 工程中的对应位置
+## 生成可构建的 0.7.85 工程
 
-| 此目录内的文件 | 在 0.7.85 工程中的位置 | 改动 |
-| --- | --- | --- |
-| `sources/IKStore.swift:68–95,160–168,227–259,287–319` | `sources/IKStore.swift` | 只用本站摘要头像，恢复随包头像，打开固定下载页 |
-| `sources/IKViews.swift:1845–1847` | `sources/IKViews.swift` | 下载按钮使用下载页 |
-| `Resources/Info.plist:40–44` | `Resources/Info.plist` | 保留更新接口，移除空的直连域名列表 |
-| `Resources/Settings.bundle/AboutAvatar.png` | 同路径 | 仅供测试，内容与 107 包内文件一致 |
+在当前工作区根目录运行，将 `BASE` 设为上述基线的绝对路径。脚本只读取输入，输出为 `.build/` 中新建的独立工程路径。首次构建需安装 Xcode、项目所用的 Theos 头文件及 ldid。
 
-更新站在根目录的 `update-site/`，站点源码与测试保持 0.7.85 的相对路径。对照基线时，服务端变更集中在 `releases.php:43–98,122–131,164–195,244–311`、`uploads.php:123–213`、`public/admin.php:28–46,83–140,150–175`、`public/admin.js:106–119`、`public/api.php:11–22`、`public/avatar.php:8–17` 和 `public/download.php:10–23`。部署和回滚见 `update-site/README.md:5–10`。其余 PHP、首页、样式、图标、二维码与数据目录访问限制沿用原版。
+```sh
+set -eu
+PROJECT=$(python3 devkit/0.7.85/prepare.py "$BASE")
+(cd "$PROJECT" && IK_PNG_ICONS=1 IK_SUFFIX=review sh "$BASE/build.sh")
+```
+
+如果 107 工程还有其他编辑，用 `python3 devkit/0.7.85/prepare.py "$BASE" --source "$SOURCE"` 生成合并结果。`prepare.py:14–42` 校验原版三个文件的 SHA-256，在内存中生成差异。`prepare.py:45–79` 仅在新目录中应用差异，禁用模糊匹配。冲突时删除本次临时工程并报告文件名。输入工程及当前任务分支均不会被切换或覆盖。
+
+| 目标位置 | 变更依据 |
+| --- | --- |
+| `sources/IKStore.swift:68–95,160–168,227–259,287–319` | `IKUpdates.swift:68–95,160–168,227–259,287–319` 仅使用本站摘要头像，恢复随包头像，打开固定下载页 |
+| `sources/IKViews.swift:1845–1847` | `prepare.py:32–35` 修改共享下载按钮的两处调用 |
+| `Resources/Info.plist:40–44` | `prepare.py:36–37` 删除空的直连域名列表，保留原更新接口 |
+
+本目录的 `Resources/` 只供独立测试。安装包取用输入工程自己的资源。生成的工程不包含更新站。唯一维护的站点在根目录 `update-site/`，与已有 0.7.85 分支集成时需按原版核对站点差异，保留现有数据目录及部署配置。升级和回滚步骤见 `update-site/README.md:5–10`。
 
 ## 直接从当前工作区复测
 
@@ -25,7 +34,7 @@ python3 devkit/test-upgrade.py
 python3 devkit/test-no-gd.py
 ```
 
-在安装了 Xcode 和 Mac Catalyst 的 Mac 上可另外运行以下命令。独立客户端测试从本目录 `sources/IKStore.swift:1–338` 提取发布服务编译，运行 Swift 断言并连接临时 PHP 站点。WebKit 直接读取站点源码。
+在安装了 Xcode 和 Mac Catalyst 的 Mac 上可另外运行以下命令。独立客户端直接编译 `IKUpdates.swift:1–338`，运行 Swift 断言并连接临时 PHP 站点。WebKit 直接读取站点源码。
 
 ```sh
 sh devkit/0.7.85/test-client.sh
@@ -36,6 +45,7 @@ python3 devkit/test-update-site.py --layout --source .build/update-check/layout 
 若有完整 0.7.85 工程和两个历史 TIPA，分别将 `BASE`、`PACKAGES` 指向工程和安装包目录。以下命令使用该工程的头文件编译完整 IKStore、测试 HUD 启动限制，并由原版 PHP 创建 v4 数据库。安装包目录应含 0.7.84 和 0.7.85 两个原版文件。
 
 ```sh
+python3 devkit/0.7.85/test-prepare.py "$BASE"
 sh devkit/0.7.85/test-client.sh "$BASE"
 python3 devkit/test-upgrade.py --old-site "$BASE/update-site" --packages "$PACKAGES"
 ```

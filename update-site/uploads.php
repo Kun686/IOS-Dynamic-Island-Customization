@@ -166,44 +166,47 @@ function portrait_mime(string $bytes): ?string
     return $info['mime'];
 }
 
-function fetch_portrait(string $url): ?string
+// Only a short reason code crosses the redirect. Never display cURL output or a signed URL.
+function linked_portrait(string $url): array
 {
-    if (!valid_https_url($url) || !function_exists('curl_init') || !function_exists('gethostbynamel')) { return null; }
+    if ($url === '' || str_starts_with($url, asset_url('avatar', ''))) { return [null, 'saved']; }
+    if (!valid_https_url($url)) { return [null, 'address']; }
     $host = strtolower(parse_url($url, PHP_URL_HOST));
     if ((parse_url($url, PHP_URL_PORT) ?? 443) !== 443 || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
-        || !preg_match('/\.[a-z][a-z0-9-]*$/iD', $host)) { return null; }
+        || !preg_match('/\.[a-z][a-z0-9-]*$/iD', $host)) { return [null, 'address']; }
+    if (!function_exists('curl_init') || !function_exists('gethostbynamel')) { return [null, 'unavailable']; }
     // Pin a public address for this transfer. Do not follow redirects or consult a proxy.
     $ip = @gethostbynamel($host)[0] ?? null;
+    if ($ip === null) { return [null, 'dns']; }
     $flags = defined('FILTER_FLAG_GLOBAL_RANGE') ? FILTER_FLAG_GLOBAL_RANGE : (FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
-    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | $flags) || (int)$ip >= 224) { return null; }
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | $flags) || (int)$ip >= 224) { return [null, 'address']; }
     if (!defined('FILTER_FLAG_GLOBAL_RANGE')) {
         // PHP 8.1's private/reserved flags omit shared, test and documentation ranges.
         [$a, $b] = array_map('intval', explode('.', $ip));
         if (($a === 100 && $b >= 64 && $b <= 127) || ($a === 198 && ($b === 18 || $b === 19)) ||
-            preg_match('/^(?:192\.0\.[02]|192\.88\.99|198\.51\.100|203\.0\.113)\./', $ip)) { return null; }
+            preg_match('/^(?:192\.0\.[02]|192\.88\.99|198\.51\.100|203\.0\.113)\./', $ip)) { return [null, 'address']; }
     }
     $bytes = '';
+    $tooLarge = false;
     $request = curl_init($url);
-    if (!$request) { return null; }
+    if (!$request) { return [null, 'failed']; }
     $configured = curl_setopt_array($request, [
         CURLOPT_RESOLVE => ["$host:443:$ip"], CURLOPT_PROXY => '',
         CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 5,
         CURLOPT_HTTPHEADER => ['Accept: image/png, image/jpeg, image/webp;q=0.8, image/avif;q=0.8, image/gif;q=0.5'],
-        CURLOPT_WRITEFUNCTION => static function ($request, string $chunk) use (&$bytes): int {
-            if (strlen($bytes) + strlen($chunk) > 2 * 1024 * 1024) { return 0; }
+        CURLOPT_WRITEFUNCTION => static function ($request, string $chunk) use (&$bytes, &$tooLarge): int {
+            if (strlen($bytes) + strlen($chunk) > 2 * 1024 * 1024) {
+                $tooLarge = true;
+                return 0;
+            }
             $bytes .= $chunk;
             return strlen($chunk);
         },
     ]);
-    if (!$configured || !curl_exec($request) || curl_getinfo($request, CURLINFO_RESPONSE_CODE) !== 200) { return null; }
-    return portrait_mime($bytes) !== null ? $bytes : null;
-}
-
-function linked_portrait(string $url): array
-{
-    if ($url === '' || str_starts_with($url, asset_url('avatar', ''))) { return [null, 'saved']; }
-    $bytes = fetch_portrait($url);
-    if ($bytes === null) { return [null, 'failed']; }
+    if (!$configured || !curl_exec($request)) { return [null, $tooLarge ? 'oversized' : 'failed']; }
+    $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
+    if ($status !== 200) { return [null, $status === 403 ? 'denied' : 'failed']; }
+    if (portrait_mime($bytes) === null) { return [null, 'content']; }
     try {
         return [portrait_png($bytes), 'saved'];
     } catch (InvalidArgumentException | RuntimeException $e) {

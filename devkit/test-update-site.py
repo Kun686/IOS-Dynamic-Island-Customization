@@ -131,7 +131,8 @@ def exercise(base, password, client, database, legacy=None):
     profile = dict(avatar_fields(), action="avatar", avatar_url=avatar)
     publish(dict(profile, avatar_url="file:///tmp/avatar"), 422)
     publish(dict(profile, csrf="invalid"), 403)
-    assert "使用随包默认头像" in publish(profile)
+    first_failure = publish(profile)
+    assert "头像下载失败" in first_failure and "使用随包默认头像" in first_failure
     policy(0, False)
     fetched = database.parent / "portrait-requests"
     assert fetched.read_bytes() == b"1"
@@ -189,6 +190,8 @@ def exercise(base, password, client, database, legacy=None):
     publish(dict(draft, **fields()))
     policy(102, False)
     new_build = dict(draft, **fields()) | {"version": "0.7.81", "build": "103", "mode": "required", "confirm_required": "1"}
+    correction_error = publish(dict(draft, **fields()) | {"build": "103"}, 422)
+    assert "更正构建号" in correction_error and "更新说明" in correction_error
     assert "更新说明" in publish(new_build, 422)
     publish(dict(new_build, notes="版本 103"))
     policy(103, True)
@@ -369,13 +372,15 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     response = database.parent / "portrait.bin"
     for link in [channel, channel + "-changed"]:
         failed = save_link(link)
-        assert "未能获取" in failed and "已沿用" in failed and local(manifest()["avatarURL"]) == replacement
+        assert "头像下载失败" in failed and "已沿用" in failed and local(manifest()["avatarURL"]) == replacement
     response.write_bytes(b"<html>access denied</html>")
-    assert "已沿用" in save_link(channel) and local(manifest()["avatarURL"]) == replacement
+    refused = save_link(channel)
+    assert "返回的内容不是可用图片" in refused and "已沿用" in refused and local(manifest()["avatarURL"]) == replacement
     response.write_bytes(png)
     assert "头像已保存" in save_link("https://images.example.test/portrait")
     assert request(local(manifest()["avatarURL"]), binary=True).startswith(b"\x89PNG")
-    assert "已沿用" in save_link("https://images.example.test/denied")
+    denied = save_link("https://images.example.test/denied")
+    assert "头像下载失败" in denied and "HTTP 403" in denied and "已沿用" in denied
     # Valid JPEGs larger than the GD conversion limit but within the app's decoder limits.
     last = None
     for color in ["red", "blue"]:
@@ -394,10 +399,17 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
         if client:
             subprocess.run([client, base + "/api.php", "306", "required", url], check=True, timeout=12)
         last = url
+    log = database.parent / "portrait-requests"
+    before = log.read_bytes()
     for link in ["https://private.example.test/p", "https://127.0.0.1/p", "https://images.example.test:444/p"]:
-        assert "已沿用" in save_link(link) and manifest()["avatarURL"] == last
+        rejected = save_link(link)
+        assert "头像地址未通过校验" in rejected and "已沿用" in rejected and manifest()["avatarURL"] == last
+    assert "域名解析失败" in save_link("https://missing.example.test/p")
+    assert log.read_bytes() == before
     response.write_bytes(raw + b"x" * (2 * 1024 * 1024))
-    assert "已沿用" in save_link(channel) and manifest()["avatarURL"] == last
+    oversized = save_link(channel)
+    assert "图片超过 2 MiB" in oversized and "已沿用" in oversized and manifest()["avatarURL"] == last
+    print("Portrait errors: rejected address, DNS, transfer, HTTP 403, non-image and oversized responses distinguished")
     response.unlink()
     assert "已沿用" in save_link(channel) and manifest()["avatarURL"] == last
     assert "头像已保存" in save_link("") and manifest()["avatarURL"] is None
@@ -465,6 +477,7 @@ def serve(site, tmp, env, *, mock_portraits=False, no_gd=False):
     # Only DNS and the remote response are simulated. --live bypasses this router code.
     transport = """
         function gethostbynamel($host) {
+            if ($host === 'missing.example.test') { return false; }
             return [in_array($host, ['images.example.test','channel.qpic.cn']) ? '93.184.216.34' : '127.0.0.1'];
         }
         function curl_setopt_array($request, $options) {

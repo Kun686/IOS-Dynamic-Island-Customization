@@ -170,7 +170,7 @@ function save_avatar(PDO $db, array $input, ?string $image = null, bool $fromLin
     $url = $digest !== null && !$fromLink ? asset_url('avatar', $digest)
         : (is_string($input['avatar_url'] ?? null) ? trim($input['avatar_url']) : null);
     if ($url === null || ($url !== '' && !valid_https_url($url))) {
-        throw new InvalidArgumentException('请填写 HTTPS 图片链接，或留空恢复默认头像。');
+        throw new InvalidArgumentException('头像地址未通过校验。请填写 HTTPS 图片链接，或留空恢复默认头像。');
     }
     $revision = filter_var($input['avatar_revision'] ?? null, FILTER_VALIDATE_INT);
     $db->exec('BEGIN IMMEDIATE');
@@ -257,7 +257,9 @@ function publish(PDO $db, array $input, ?string $package = null): void
             $compare = static fn(string $notes): string => trim(preg_replace('/\s+/u', ' ', $notes) ?? '');
             $notes = $compare($values[4]);
             if ($notes === '' || $notes === $compare($old['notes'] ?? '')) {
-                throw new InvalidReleaseNotes('请填写新构建的更新说明，不能留空或沿用上一版。');
+                throw new InvalidReleaseNotes($old
+                    ? '构建号已变化，即使只更正构建号，也要为新构建填写与上一版不同的更新说明。'
+                    : '首次发布请填写更新说明。');
             }
         }
         $gateway = parse_url($values[3]);

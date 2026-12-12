@@ -36,6 +36,11 @@ def main():
                 form = dict(avatar_fields(), action="avatar", avatar_url=link)
                 status = request("/admin.php", form, authenticated=True)
                 url = json.loads(request("/api.php"))["avatarURL"]
+                if args.live and not url:
+                    reasons = ("头像地址未通过校验", "域名解析失败", "主机缺少 cURL", "HTTP 403",
+                               "头像下载失败", "图片超过 2 MiB", "返回的内容不是可用图片")
+                    reason = next((item for item in reasons if item in status), "未保存图片")
+                    raise SystemExit("Live portrait: " + reason)
                 assert "已保存原图" in status and url, "PHP could not fetch a supported image"
                 origin = "https://sq.momowa.cn"
                 assert url.startswith(origin + "/avatar.php?file=")
