@@ -12,6 +12,11 @@
 #import <UIKit/UIKit.h>
 
 #import "HUDHelper.h"
+#import "../sources/IKPrefs.h"
+#import "../sources/IKMusicCenter.h"
+#import "../sources/IKLocalAvatar.h"
+#import "../sources/IKController.h"
+#import "../sources/IKIslandView.h"   // 设置页里“飞过时的动画”的预览用到 IKFlyByStage
 
 typedef NSString * HUDUserDefaultsKey;
 
@@ -36,7 +41,7 @@ static HUDUserDefaultsKey const HUDUserDefaultsKeyUsesCustomOffset = @"usesCusto
 static HUDUserDefaultsKey const HUDUserDefaultsKeyRealCustomOffsetX = @"realCustomOffsetX";
 static HUDUserDefaultsKey const HUDUserDefaultsKeyRealCustomOffsetY = @"realCustomOffsetY";
 
-// IslandKit：取应用图标的私有方法
+// YcLDD：取应用图标的私有方法
 @interface UIImage (IKPrivate)
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleID format:(int)format scale:(CGFloat)scale;
 @end

@@ -7,7 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		157150000000000000000021 /* IKQQMusicLink.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000020 /* IKQQMusicLink.m */; };
+		157150000000000000000022 /* IKQQMusicLink.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000020 /* IKQQMusicLink.m */; };
+		157150000000000000000011 /* QLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000010 /* QLSProtocol.m */; };
+		157150000000000000000012 /* QLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000010 /* QLSProtocol.m */; };
+		157150000000000000000001 /* QLSClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000000 /* QLSClient.m */; };
+		157150000000000000000002 /* QLSClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000000 /* QLSClient.m */; };
 		CC2A77302B6AADB400796650 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CC2A772F2B6AADB400796650 /* Settings.bundle */; };
+		158000000000000000000005 /* GlassSettings in Resources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000004 /* GlassSettings */; };
 		CC654E0F2DABD9C200D54F83 /* ActivateHUDIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8DDA8E2B654DC8001C7C9E /* ActivateHUDIntent.swift */; };
 		CC654E102DABD9C200D54F83 /* TSSettingsIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */; };
 		CC654E112DABD9C200D54F83 /* HUDHelper.mm in Sources */ = {isa = PBXBuildFile; fileRef = CC711D1E2B5BF5C6007235A6 /* HUDHelper.mm */; };
@@ -50,6 +57,7 @@
 		CC654E3D2DABD9C200D54F83 /* icon.png in Resources */ = {isa = PBXBuildFile; fileRef = CC711D922B5BFE66007235A6 /* icon.png */; };
 		CC654E3E2DABD9C200D54F83 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = CC711D8E2B5BFD50007235A6 /* InfoPlist.strings */; };
 		CC654E3F2DABD9C200D54F83 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CC2A772F2B6AADB400796650 /* Settings.bundle */; };
+		158000000000000000000006 /* GlassSettings in Resources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000004 /* GlassSettings */; };
 		CC654E402DABD9C200D54F83 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CC711D872B5BFCC4007235A6 /* Localizable.strings */; };
 		CC654E412DABD9C200D54F83 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC711D102B5BF551007235A6 /* Assets.xcassets */; };
 		CC711D112B5BF551007235A6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC711D102B5BF551007235A6 /* Assets.xcassets */; };
@@ -89,7 +97,7 @@
 		CC711D9C2B5C0032007235A6 /* IOKit.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = CC711D9B2B5C0032007235A6 /* IOKit.tbd */; };
 		CC711D9E2B5C0081007235A6 /* AssertionServices.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = CC711D9D2B5C0081007235A6 /* AssertionServices.tbd */; };
 		CC9130D22B62A33A006E3280 /* MediaRemote.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = CC9130D12B62A33A006E3280 /* MediaRemote.tbd */; };
-		CC9130D32B62A33A006E3280 /* MediaRemote.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = CC9130D12B62A33A006E3280 /* MediaRemote.tbd */; };
+		CC9130D32B62A33A006E3280 /* MediaRemote.Sim.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = CC9130DA2B62A33A006E3280 /* MediaRemote.Sim.tbd */; };
 		CC8DDA8F2B654DC8001C7C9E /* ActivateHUDIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8DDA8E2B654DC8001C7C9E /* ActivateHUDIntent.swift */; };
 		CC8DDA922B655156001C7C9E /* DeactivateHUDIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8DDA912B655156001C7C9E /* DeactivateHUDIntent.swift */; };
 		CC8DDA952B6551C7001C7C9E /* ToggleHUDIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC8DDA942B655183001C7C9E /* ToggleHUDIntent.swift */; };
@@ -98,34 +106,48 @@
 		CC9130A32B616C18006E3280 /* HUDBackdropView.mm in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A22B616C18006E3280 /* HUDBackdropView.mm */; };
 		CC9130A72B62A33A006E3280 /* TSSettingsIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */; };
 		CC9130AD2B62A33A006E3280 /* IKComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AA2B62A33A006E3280 /* IKComponents.swift */; };
+		158000000000000000000002 /* IKGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000001 /* IKGlassControls.swift */; };
 		CC9130AE2B62A33A006E3280 /* IKStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AB2B62A33A006E3280 /* IKStore.swift */; };
 		CC9130AF2B62A33A006E3280 /* IKViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AC2B62A33A006E3280 /* IKViews.swift */; };
 		CC9130B02B62A33A006E3280 /* IKComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AA2B62A33A006E3280 /* IKComponents.swift */; };
+		158000000000000000000003 /* IKGlassControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 158000000000000000000001 /* IKGlassControls.swift */; };
 		CC9130B12B62A33A006E3280 /* IKStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AB2B62A33A006E3280 /* IKStore.swift */; };
 		CC9130B22B62A33A006E3280 /* IKViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9130AC2B62A33A006E3280 /* IKViews.swift */; };
 		CC9130C02B62A33A006E3280 /* IKController.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B32B62A33A006E3280 /* IKController.m */; };
 		CC9130C12B62A33A006E3280 /* IKIslandView.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B42B62A33A006E3280 /* IKIslandView.m */; };
 		CC9130C32B62A33A006E3280 /* IKMusicCenter.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B62B62A33A006E3280 /* IKMusicCenter.m */; };
+		1B8600C32B62A33A006E3280 /* IKLyricsTimeline.m in Sources */ = {isa = PBXBuildFile; fileRef = 1B8600B62B62A33A006E3280 /* IKLyricsTimeline.m */; };
+		4E7100C32B62A33A006E3280 /* IKNetLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E7100B62B62A33A006E3280 /* IKNetLyrics.m */; };
+		2D9600C32B62A33A006E3280 /* IKPlaybackDiagnostic.m in Sources */ = {isa = PBXBuildFile; fileRef = 2D9600B62B62A33A006E3280 /* IKPlaybackDiagnostic.m */; };
+		D11900C32B62A33A006E3280 /* IKLocalAvatar.m in Sources */ = {isa = PBXBuildFile; fileRef = D11900B62B62A33A006E3280 /* IKLocalAvatar.m */; };
 		CC9130C42B62A33A006E3280 /* IKPrefs.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B72B62A33A006E3280 /* IKPrefs.m */; };
 		CC9130C52B62A33A006E3280 /* IKController.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B32B62A33A006E3280 /* IKController.m */; };
 		CC9130C62B62A33A006E3280 /* IKIslandView.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B42B62A33A006E3280 /* IKIslandView.m */; };
 		CC9130C82B62A33A006E3280 /* IKMusicCenter.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B62B62A33A006E3280 /* IKMusicCenter.m */; };
+		1B8600C82B62A33A006E3280 /* IKLyricsTimeline.m in Sources */ = {isa = PBXBuildFile; fileRef = 1B8600B62B62A33A006E3280 /* IKLyricsTimeline.m */; };
+		4E7100C82B62A33A006E3280 /* IKNetLyrics.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E7100B62B62A33A006E3280 /* IKNetLyrics.m */; };
+		2D9600C82B62A33A006E3280 /* IKPlaybackDiagnostic.m in Sources */ = {isa = PBXBuildFile; fileRef = 2D9600B62B62A33A006E3280 /* IKPlaybackDiagnostic.m */; };
+		D11900C82B62A33A006E3280 /* IKLocalAvatar.m in Sources */ = {isa = PBXBuildFile; fileRef = D11900B62B62A33A006E3280 /* IKLocalAvatar.m */; };
 		CC9130C92B62A33A006E3280 /* IKPrefs.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130B72B62A33A006E3280 /* IKPrefs.m */; };
 		CC9130D42B62A33A006E3280 /* IKNotificationSource.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130D52B62A33A006E3280 /* IKNotificationSource.m */; };
 		CC9130D62B62A33A006E3280 /* IKNotificationSource.m in Sources */ = {isa = PBXBuildFile; fileRef = CC9130D52B62A33A006E3280 /* IKNotificationSource.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		157150000000000000000020 /* IKQQMusicLink.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IKQQMusicLink.m; sourceTree = "<group>"; };
+		157150000000000000000010 /* QLSProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = QLSProtocol.m; sourceTree = "<group>"; };
+		157150000000000000000000 /* QLSClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = QLSClient.m; sourceTree = "<group>"; };
 		0F43B7702B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/Localizable.strings; sourceTree = "<group>"; };
 		0F43B7712B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		CC2A772F2B6AADB400796650 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; name = Settings.bundle; path = Resources/Settings.bundle; sourceTree = SOURCE_ROOT; };
+		158000000000000000000004 /* GlassSettings */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GlassSettings; path = Resources/GlassSettings; sourceTree = SOURCE_ROOT; };
 		CC654E032DABD94300D54F83 /* AssertionServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = AssertionServices.Sim.tbd; sourceTree = "<group>"; };
 		CC654E052DABD94A00D54F83 /* IOKit.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = IOKit.Sim.tbd; sourceTree = "<group>"; };
 		CC654E072DABD95200D54F83 /* BackBoardServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = BackBoardServices.Sim.tbd; sourceTree = "<group>"; };
 		CC654E092DABD95800D54F83 /* GraphicsServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = GraphicsServices.Sim.tbd; sourceTree = "<group>"; };
 		CC654E0B2DABD95E00D54F83 /* SpringBoardServices.Sim.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = SpringBoardServices.Sim.tbd; sourceTree = "<group>"; };
-		CC654E452DABD9C200D54F83 /* TrollSpeed.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TrollSpeed.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		CC711D012B5BF550007235A6 /* TrollSpeed.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TrollSpeed.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC654E452DABD9C200D54F83 /* 灵动岛.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "灵动岛.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC711D012B5BF550007235A6 /* 灵动岛.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "灵动岛.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC711D102B5BF551007235A6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CC711D1E2B5BF5C6007235A6 /* HUDHelper.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = HUDHelper.mm; sourceTree = "<group>"; };
 		CC711D1F2B5BF5C6007235A6 /* RootViewController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = RootViewController.mm; sourceTree = "<group>"; };
@@ -210,6 +232,7 @@
 		CC8DDA942B655183001C7C9E /* ToggleHUDIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToggleHUDIntent.swift; sourceTree = "<group>"; };
 		CC8DDA982B66318E001C7C9E /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 		CC9130D12B62A33A006E3280 /* MediaRemote.tbd */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = MediaRemote.tbd; sourceTree = "<group>"; };
+		CC9130DA2B62A33A006E3280 /* MediaRemote.Sim.tbd */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = "sourcecode.text-based-dylib-definition"; path = MediaRemote.Sim.tbd; sourceTree = "<group>"; };
 		CC91309C2B616541006E3280 /* HUDBackdropLabel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HUDBackdropLabel.h; sourceTree = "<group>"; };
 		CC91309D2B616541006E3280 /* HUDBackdropLabel.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = HUDBackdropLabel.mm; sourceTree = "<group>"; };
 		CC9130A02B616BBF006E3280 /* CAFilter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CAFilter.h; sourceTree = "<group>"; };
@@ -218,11 +241,16 @@
 		CC9130A52B62A262006E3280 /* hudapp-bridging-header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "hudapp-bridging-header.h"; sourceTree = "<group>"; };
 		CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSSettingsIndex.swift; sourceTree = "<group>"; };
 		CC9130AA2B62A33A006E3280 /* IKComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKComponents.swift; sourceTree = "<group>"; };
+		158000000000000000000001 /* IKGlassControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKGlassControls.swift; sourceTree = "<group>"; };
 		CC9130AB2B62A33A006E3280 /* IKStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKStore.swift; sourceTree = "<group>"; };
 		CC9130AC2B62A33A006E3280 /* IKViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IKViews.swift; sourceTree = "<group>"; };
 		CC9130B32B62A33A006E3280 /* IKController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKController.m; sourceTree = "<group>"; };
 		CC9130B42B62A33A006E3280 /* IKIslandView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKIslandView.m; sourceTree = "<group>"; };
 		CC9130B62B62A33A006E3280 /* IKMusicCenter.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKMusicCenter.m; sourceTree = "<group>"; };
+		1B8600B62B62A33A006E3280 /* IKLyricsTimeline.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKLyricsTimeline.m; sourceTree = "<group>"; };
+		4E7100B62B62A33A006E3280 /* IKNetLyrics.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKNetLyrics.m; sourceTree = "<group>"; };
+		2D9600B62B62A33A006E3280 /* IKPlaybackDiagnostic.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKPlaybackDiagnostic.m; sourceTree = "<group>"; };
+		D11900B62B62A33A006E3280 /* IKLocalAvatar.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKLocalAvatar.m; sourceTree = "<group>"; };
 		CC9130B72B62A33A006E3280 /* IKPrefs.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKPrefs.m; sourceTree = "<group>"; };
 		CC9130D52B62A33A006E3280 /* IKNotificationSource.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IKNotificationSource.m; sourceTree = "<group>"; };
 		CC9130D72B62A33A006E3280 /* IKNotificationSource.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IKNotificationSource.h; sourceTree = "<group>"; };
@@ -240,7 +268,7 @@
 				CC654E392DABD9C200D54F83 /* AssertionServices.Sim.tbd in Frameworks */,
 				CC654E3A2DABD9C200D54F83 /* GraphicsServices.Sim.tbd in Frameworks */,
 				CC654E3B2DABD9C200D54F83 /* SpringBoardServices.Sim.tbd in Frameworks */,
-				CC9130D32B62A33A006E3280 /* MediaRemote.tbd in Frameworks */,
+				CC9130D32B62A33A006E3280 /* MediaRemote.Sim.tbd in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -276,8 +304,8 @@
 		CC711D022B5BF550007235A6 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				CC711D012B5BF550007235A6 /* TrollSpeed.app */,
-				CC654E452DABD9C200D54F83 /* TrollSpeed.app */,
+				CC711D012B5BF550007235A6 /* 灵动岛.app */,
+				CC654E452DABD9C200D54F83 /* 灵动岛.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -292,6 +320,7 @@
 				CC9130A52B62A262006E3280 /* hudapp-bridging-header.h */,
 				CC711D812B5BFA64007235A6 /* Info.plist */,
 				CC2A772F2B6AADB400796650 /* Settings.bundle */,
+				158000000000000000000004 /* GlassSettings */,
 				CC711D872B5BFCC4007235A6 /* Localizable.strings */,
 				CC711D8E2B5BFD50007235A6 /* InfoPlist.strings */,
 			);
@@ -334,11 +363,19 @@
 				CC711D472B5BF5C6007235A6 /* TSEventFetcher.mm */,
 				CC9130A62B62A33A006E3280 /* TSSettingsIndex.swift */,
 				CC9130AA2B62A33A006E3280 /* IKComponents.swift */,
+				158000000000000000000001 /* IKGlassControls.swift */,
 				CC9130AB2B62A33A006E3280 /* IKStore.swift */,
 				CC9130AC2B62A33A006E3280 /* IKViews.swift */,
 				CC9130B32B62A33A006E3280 /* IKController.m */,
 				CC9130B42B62A33A006E3280 /* IKIslandView.m */,
+				157150000000000000000000 /* QLSClient.m */,
+				157150000000000000000010 /* QLSProtocol.m */,
+				157150000000000000000020 /* IKQQMusicLink.m */,
 				CC9130B62B62A33A006E3280 /* IKMusicCenter.m */,
+				1B8600B62B62A33A006E3280 /* IKLyricsTimeline.m */,
+				4E7100B62B62A33A006E3280 /* IKNetLyrics.m */,
+				2D9600B62B62A33A006E3280 /* IKPlaybackDiagnostic.m */,
+				D11900B62B62A33A006E3280 /* IKLocalAvatar.m */,
 				CC9130B72B62A33A006E3280 /* IKPrefs.m */,
 				CC9130D72B62A33A006E3280 /* IKNotificationSource.h */,
 				CC9130D52B62A33A006E3280 /* IKNotificationSource.m */,
@@ -432,6 +469,7 @@
 				CC711D962B5BFF2F007235A6 /* SpringBoardServices.tbd */,
 				CC654E0B2DABD95E00D54F83 /* SpringBoardServices.Sim.tbd */,
 				CC9130D12B62A33A006E3280 /* MediaRemote.tbd */,
+				CC9130DA2B62A33A006E3280 /* MediaRemote.Sim.tbd */,
 			);
 			path = libraries;
 			sourceTree = "<group>";
@@ -470,8 +508,8 @@
 			dependencies = (
 			);
 			name = TrollSpeed.Sim;
-			productName = TrollSpeed;
-			productReference = CC654E452DABD9C200D54F83 /* TrollSpeed.app */;
+			productName = "灵动岛";
+			productReference = CC654E452DABD9C200D54F83 /* 灵动岛.app */;
 			productType = "com.apple.product-type.application";
 		};
 		CC711D002B5BF550007235A6 /* TrollSpeed */ = {
@@ -487,8 +525,8 @@
 			dependencies = (
 			);
 			name = TrollSpeed;
-			productName = TrollSpeed;
-			productReference = CC711D012B5BF550007235A6 /* TrollSpeed.app */;
+			productName = "灵动岛";
+			productReference = CC711D012B5BF550007235A6 /* 灵动岛.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -534,6 +572,7 @@
 				CC654E3D2DABD9C200D54F83 /* icon.png in Resources */,
 				CC654E3E2DABD9C200D54F83 /* InfoPlist.strings in Resources */,
 				CC654E3F2DABD9C200D54F83 /* Settings.bundle in Resources */,
+				158000000000000000000006 /* GlassSettings in Resources */,
 				CC654E402DABD9C200D54F83 /* Localizable.strings in Resources */,
 				CC654E412DABD9C200D54F83 /* Assets.xcassets in Resources */,
 			);
@@ -546,6 +585,7 @@
 				CC711D932B5BFE6A007235A6 /* icon.png in Resources */,
 				CC711D8C2B5BFD50007235A6 /* InfoPlist.strings in Resources */,
 				CC2A77302B6AADB400796650 /* Settings.bundle in Resources */,
+				158000000000000000000005 /* GlassSettings in Resources */,
 				CC711D852B5BFCC4007235A6 /* Localizable.strings in Resources */,
 				CC711D112B5BF551007235A6 /* Assets.xcassets in Resources */,
 			);
@@ -561,11 +601,19 @@
 				CC654E0F2DABD9C200D54F83 /* ActivateHUDIntent.swift in Sources */,
 				CC654E102DABD9C200D54F83 /* TSSettingsIndex.swift in Sources */,
 				CC9130AD2B62A33A006E3280 /* IKComponents.swift in Sources */,
+				158000000000000000000002 /* IKGlassControls.swift in Sources */,
 				CC9130AE2B62A33A006E3280 /* IKStore.swift in Sources */,
 				CC9130AF2B62A33A006E3280 /* IKViews.swift in Sources */,
 				CC9130C02B62A33A006E3280 /* IKController.m in Sources */,
 				CC9130C12B62A33A006E3280 /* IKIslandView.m in Sources */,
+				157150000000000000000001 /* QLSClient.m in Sources */,
+				157150000000000000000011 /* QLSProtocol.m in Sources */,
+				157150000000000000000021 /* IKQQMusicLink.m in Sources */,
 				CC9130C32B62A33A006E3280 /* IKMusicCenter.m in Sources */,
+				1B8600C32B62A33A006E3280 /* IKLyricsTimeline.m in Sources */,
+				4E7100C32B62A33A006E3280 /* IKNetLyrics.m in Sources */,
+				2D9600C32B62A33A006E3280 /* IKPlaybackDiagnostic.m in Sources */,
+				D11900C32B62A33A006E3280 /* IKLocalAvatar.m in Sources */,
 				CC9130C42B62A33A006E3280 /* IKPrefs.m in Sources */,
 				CC9130D42B62A33A006E3280 /* IKNotificationSource.m in Sources */,
 				CC654E112DABD9C200D54F83 /* HUDHelper.mm in Sources */,
@@ -609,11 +657,19 @@
 				CC8DDA8F2B654DC8001C7C9E /* ActivateHUDIntent.swift in Sources */,
 				CC9130A72B62A33A006E3280 /* TSSettingsIndex.swift in Sources */,
 				CC9130B02B62A33A006E3280 /* IKComponents.swift in Sources */,
+				158000000000000000000003 /* IKGlassControls.swift in Sources */,
 				CC9130B12B62A33A006E3280 /* IKStore.swift in Sources */,
 				CC9130B22B62A33A006E3280 /* IKViews.swift in Sources */,
 				CC9130C52B62A33A006E3280 /* IKController.m in Sources */,
 				CC9130C62B62A33A006E3280 /* IKIslandView.m in Sources */,
+				157150000000000000000002 /* QLSClient.m in Sources */,
+				157150000000000000000012 /* QLSProtocol.m in Sources */,
+				157150000000000000000022 /* IKQQMusicLink.m in Sources */,
 				CC9130C82B62A33A006E3280 /* IKMusicCenter.m in Sources */,
+				1B8600C82B62A33A006E3280 /* IKLyricsTimeline.m in Sources */,
+				4E7100C82B62A33A006E3280 /* IKNetLyrics.m in Sources */,
+				2D9600C82B62A33A006E3280 /* IKPlaybackDiagnostic.m in Sources */,
+				D11900C82B62A33A006E3280 /* IKLocalAvatar.m in Sources */,
 				CC9130C92B62A33A006E3280 /* IKPrefs.m in Sources */,
 				CC9130D62B62A33A006E3280 /* IKNotificationSource.m in Sources */,
 				CC711D4A2B5BF5C6007235A6 /* HUDHelper.mm in Sources */,
@@ -693,7 +749,7 @@
 					"THEOS_PACKAGE_INSTALL_PREFIX=\\\"\\\"",
 				);
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = TrollSpeed;
+				INFOPLIST_KEY_CFBundleDisplayName = "灵动岛";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -707,8 +763,8 @@
 					"$(PROJECT_DIR)/libraries",
 				);
 				MARKETING_VERSION = 2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ch.xxtou.hudapp;
-				PRODUCT_NAME = TrollSpeed;
+				PRODUCT_BUNDLE_IDENTIFIER = com.YiChen.LDDMH;
+				PRODUCT_NAME = "灵动岛";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphonesimulator;
 				SUPPORTS_MACCATALYST = NO;
@@ -738,7 +794,7 @@
 					"THEOS_PACKAGE_INSTALL_PREFIX=\\\"\\\"",
 				);
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = TrollSpeed;
+				INFOPLIST_KEY_CFBundleDisplayName = "灵动岛";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -752,8 +808,8 @@
 					"$(PROJECT_DIR)/libraries",
 				);
 				MARKETING_VERSION = 2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ch.xxtou.hudapp;
-				PRODUCT_NAME = TrollSpeed;
+				PRODUCT_BUNDLE_IDENTIFIER = com.YiChen.LDDMH;
+				PRODUCT_NAME = "灵动岛";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphonesimulator;
 				SUPPORTS_MACCATALYST = NO;
@@ -827,10 +883,9 @@
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
-				PRODUCT_MODULE_NAME = TrollSpeed;
+				PRODUCT_MODULE_NAME = YcLDD;
 				SDKROOT = iphoneos;
 				THEOS = $HOME/theos;
-				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Debug;
 		};
@@ -888,12 +943,11 @@
 				MARKETING_VERSION = 2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
-				PRODUCT_MODULE_NAME = TrollSpeed;
+				PRODUCT_MODULE_NAME = YcLDD;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				THEOS = $HOME/theos;
 				VALIDATE_PRODUCT = YES;
-				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Release;
 		};
@@ -918,7 +972,7 @@
 					"THEOS_PACKAGE_INSTALL_PREFIX=\\\"\\\"",
 				);
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = TrollSpeed;
+				INFOPLIST_KEY_CFBundleDisplayName = "灵动岛";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -932,8 +986,8 @@
 					"$(PROJECT_DIR)/libraries",
 				);
 				MARKETING_VERSION = 2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ch.xxtou.hudapp;
-				PRODUCT_NAME = TrollSpeed;
+				PRODUCT_BUNDLE_IDENTIFIER = com.YiChen.LDDMH;
+				PRODUCT_NAME = "灵动岛";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -967,7 +1021,7 @@
 					"THEOS_PACKAGE_INSTALL_PREFIX=\\\"\\\"",
 				);
 				INFOPLIST_FILE = Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = TrollSpeed;
+				INFOPLIST_KEY_CFBundleDisplayName = "灵动岛";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -981,8 +1035,8 @@
 					"$(PROJECT_DIR)/libraries",
 				);
 				MARKETING_VERSION = 2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ch.xxtou.hudapp;
-				PRODUCT_NAME = TrollSpeed;
+				PRODUCT_BUNDLE_IDENTIFIER = com.YiChen.LDDMH;
+				PRODUCT_NAME = "灵动岛";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SUPPORTED_PLATFORMS = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
