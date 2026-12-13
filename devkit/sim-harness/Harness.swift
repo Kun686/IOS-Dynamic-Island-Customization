@@ -669,7 +669,7 @@ final class HarnessAppDelegate: UIResponder, UIApplicationDelegate {
         }
         at(12.4, "probe during vanish") {}
         at(13.2, "probe hidden") {}
-        at(14.0, "demo via darwin") { notify_post("com.islandkit.demo/transition") }
+        at(14.0, "demo via darwin") { notify_post("com.ycldd.demo/transition") }
         at(14.4, "probe demo appearing") {}
         at(15.4, "probe demo shown") {}
         at(16.1, "probe demo retracting") {}

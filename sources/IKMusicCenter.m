@@ -65,7 +65,7 @@ static NSString *IKPlayerLyricsPath(NSString *bundleID) {
         NSURL *container = proxy && [proxy respondsToSelector:containerSelector]
             ? ((id (*)(id, SEL))objc_msgSend)(proxy, containerSelector) : nil;
         if (![container isKindOfClass:[NSURL class]] || !container.isFileURL) return nil;
-        return [[container.path stringByAppendingPathComponent:@"Library/IslandKit"]
+        return [IKDataPathInLibrary([container.path stringByAppendingPathComponent:@"Library"])
                 stringByAppendingPathComponent:@"lyrics.plist"];
     } @catch (__unused NSException *e) {
         return nil;
@@ -186,7 +186,7 @@ typedef struct {
     IKPlaybackClockSource source;
 } IKPlaybackReading;
 
-#define IKRequestHUDPlaybackDarwin "com.islandkit.lyrics/request-hud-playback"
+#define IKRequestHUDPlaybackDarwin "com.ycldd.lyrics/request-hud-playback"
 static const double IKLyricGapLogDelay = 10;
 static const double IKLyricMetadataDelay = 3;
 static const double IKPlaybackSnapshotTimeout = 1.0;
@@ -305,8 +305,27 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 - (void)considerNetLyrics;
 @end
 
+// Previously installed player adapters can still publish their original notifications.
+static NSDictionary<NSString *, NSString *> *IKLegacyPlayerEvents(void) {
+    static NSDictionary *events;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary *aliases = [NSMutableDictionary dictionary];
+        for (NSString *event in @[@IKLyricsChangedDarwin, @IKClockChangedDarwin, @IKRecordingChangedDarwin,
+                                  @IKPlaybackDiagnosticsNotification]) {
+            NSString *legacy = [event stringByReplacingOccurrencesOfString:@".ycldd."
+                withString:[NSString stringWithFormat:@".%@.", IKLegacyStorageName().lowercaseString]];
+            aliases[legacy] = event;
+        }
+        events = [aliases copy];
+    });
+    return events;
+}
+
 static void IKLyricsBridgeChanged(CFNotificationCenterRef center, void *observer, CFStringRef name,
                                   const void *object, CFDictionaryRef info) {
+    NSString *canonical = IKLegacyPlayerEvents()[(__bridge NSString *)name];
+    if (canonical) name = (__bridge CFStringRef)canonical;
     BOOL clockOnly = CFEqual(name,CFSTR(IKClockChangedDarwin));
     BOOL recording = CFEqual(name,CFSTR(IKRecordingChangedDarwin));
     BOOL request = CFEqual(name,CFSTR(IKRequestRecordingDarwin));
@@ -363,6 +382,9 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKLyricsBridgeChanged,
                                     CFSTR(IKClockChangedDarwin), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
+    for (NSString *event in IKLegacyPlayerEvents())
+        CFNotificationCenterAddObserver(center, NULL, IKLyricsBridgeChanged, (__bridge CFStringRef)event, NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
     for (NSString *name in @[@IKRecordingChangedDarwin, @IKRequestRecordingDarwin, @IKRequestHUDPlaybackDarwin, @IKPlaybackDiagnosticsNotification])
         CFNotificationCenterAddObserver(center, NULL, IKLyricsBridgeChanged, (__bridge CFStringRef)name, NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -1739,7 +1761,7 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
 }
 
 // 读不到插件的启动记录时，说明白是哪一步断的：插件的目录在不在、里面有哪些我们自己的文件、
-// 播放器的应用包里有没有 IslandKit 的 dylib（TrollFools 注入时会把它拷进去）。只列我们自己起的文件名
+// 播放器的应用包里有没有 YcLDD 的 dylib（TrollFools 注入时会把它拷进去）。只列我们自己起的文件名
 static NSString *IKPluginPresence(NSString *bid, NSString *playerPath) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *directory = playerPath.stringByDeletingLastPathComponent;
@@ -1757,16 +1779,18 @@ static NSString *IKPluginPresence(NSString *bid, NSString *playerPath) {
         NSURL *bundle = [proxy respondsToSelector:bundleURL] ? ((id (*)(id, SEL))objc_msgSend)(proxy, bundleURL) : nil;
         if ([bundle isKindOfClass:NSURL.class] && bundle.isFileURL) {
             NSUInteger found = 0;
+            NSString *legacyPrefix = [IKLegacyStorageName() stringByAppendingString:@"-"];
             for (NSString *sub in @[@"", @"Frameworks"]) {
                 NSString *folder = [bundle.path stringByAppendingPathComponent:sub];
                 for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil] ?: @[])
-                    if ([name hasPrefix:@"IslandKit-"] && [name.pathExtension isEqual:@"dylib"]) found++;
+                    if (([name hasPrefix:@"YcLDD-"] || [name hasPrefix:legacyPrefix]) && [name.pathExtension isEqual:@"dylib"]) found++;
             }
-            injected = found ? [NSString stringWithFormat:@"找到 %lu 个 IslandKit dylib", (unsigned long)found]
-                             : @"在已检查的目录中未发现 IslandKit dylib";
+            injected = found ? [NSString stringWithFormat:@"找到 %lu 个联动插件", (unsigned long)found]
+                             : @"在已检查的目录中未发现联动插件";
         }
     } @catch (__unused NSException *e) {}
-    return [NSString stringWithFormat:@"%@ 插件检查：容器里的 Library/IslandKit %@%@；应用包里%@", bid,
+    NSString *location = [directory.lastPathComponent isEqual:@"YcLDD"] ? @"Library/YcLDD" : @"旧版联动目录";
+    return [NSString stringWithFormat:@"%@ 插件检查：容器里的 %@ %@%@；应用包里%@", bid, location,
             exists ? @"存在" : @"未找到",
             present.count ? [NSString stringWithFormat:@"，有 %@", [present componentsJoinedByString:@"、"]] : @"", injected];
 }
@@ -1870,7 +1894,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
 
 + (NSString *)playbackDiagnosticReport {
     NSString *release = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
-    NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"IslandKit 播放诊断 " stringByAppendingString:release]];
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"YcLDD 播放诊断 " stringByAppendingString:release]];
     NSDictionary *hud = IKHUDPlaybackSample();
     NSDictionary *bridge = [hud[@"bridge"] isKindOfClass:NSDictionary.class] ? hud[@"bridge"] : nil;
     NSDictionary *qq = [hud[@"qqLink"] isKindOfClass:NSDictionary.class] ? hud[@"qqLink"] : nil;
@@ -1892,7 +1916,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     for (NSString *bid in @[@"com.tencent.QQMusic",@"com.netease.cloudmusic"]) {
         NSString *path = IKPlayerLyricsPath(bid);
         NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
-        // QMLyricProbe publishes over the local API, and has no IslandKit launch file.
+        // QMLyricProbe publishes over the local API, and has no YcLDD launch file.
         if ([bid isEqual:@"com.tencent.QQMusic"] && qq && !launch && !IKSnapshot(IKAdjacentFile(path,IKNativeSyncName)))
             continue;
         NSDictionary *phases = @{@"loaded":@"已加载，等待播放器前台及首次采样", @"idle":@"采样成功，暂未播放",
@@ -1911,7 +1935,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         NSString *denied = path ? IKReadDenied(IKAdjacentFile(path,IKPlaybackLaunchName)) : nil;
         NSString *missing = denied ? [@"启动记录存在，但" stringByAppendingString:denied] : @"未读到启动记录";
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
-            ([bid isEqual:@"com.tencent.QQMusic"] ? @"com.tencent.QQMusic 旧版 IslandKit" : bid), phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
+            ([bid isEqual:@"com.tencent.QQMusic"] ? @"com.tencent.QQMusic 旧版联动插件" : bid), phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
         if ([bridge[@"app"] isKindOfClass:NSString.class] && [bridge[@"app"] caseInsensitiveCompare:bid] == NSOrderedSame) {
             NSDictionary *status = [bridge[@"status"] isKindOfClass:NSDictionary.class] ? bridge[@"status"] : nil;
             NSString *brief = IKLyricTransportSummary(status);

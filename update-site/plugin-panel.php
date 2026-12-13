@@ -12,7 +12,7 @@ $items[] = [];
 <input type="hidden" name="revision" value="<?=$item['revision'] ?? -1?>">
 <?php if ($item): ?>
 <input type="hidden" name="plugin_id" value="<?=h($item['id'])?>">
-<a href="plugin.php?id=<?=h($item['id'])?>">下载当前 DEB</a>
+<a href="plugin.php?id=<?=h($item['id'])?>">下载 <?=h($item['file'])?></a>
 <?php else: ?>
 <label>插件标识<input name="plugin_id" maxlength="32" placeholder="例如 qqmusic" pattern="[a-z][a-z0-9_\-]{1,31}" required>
 <small>以小写字母开头，限小写字母、数字、下划线和短横线。发布后固定。</small></label>

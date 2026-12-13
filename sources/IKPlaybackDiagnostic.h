@@ -2,7 +2,7 @@
 
 #define IKPlaybackDiagnosticsName @"playback-diagnostics.plist"
 #define IKPlaybackLaunchName @"playback-launch.plist"
-#define IKPlaybackDiagnosticsNotification "com.islandkit.lyrics/diagnostic"
+#define IKPlaybackDiagnosticsNotification "com.ycldd.lyrics/diagnostic"
 
 #define IKPlaybackHistoryName @"playback-report.plist"
 // 0.6.8 起插件另外写的一份：即时上报是否接入、显示字段变化的轨迹（只有编号）、“从播放器内部读取整首歌词”的状态

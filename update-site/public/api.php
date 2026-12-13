@@ -26,7 +26,7 @@ try {
     header('Vary: X-IK-Grant');
     $payload['plugins'] = [];
     foreach (player_plugins($db) as $plugin) {
-        $payload['plugins'][] = array_intersect_key($plugin, array_flip(['id','name','version','sha256','notes']));
+        $payload['plugins'][] = array_intersect_key($plugin, array_flip(['id','name','version','sha256','notes','file']));
     }
     // Preserve the update policy even if the archived notes exceed older clients' 32 KiB limit.
     while (true) {

@@ -67,7 +67,7 @@ int main(void) { @autoreleasepool {
         [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
         check(starts == 1, "only one start across activations");
     }
-    dispatch_queue_t queue = dispatch_queue_create("islandkit.fixture.playback", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t queue = dispatch_queue_create("ycldd.fixture.playback", DISPATCH_QUEUE_SERIAL);
     dispatch_queue_set_specific(queue, &checks, &checks, NULL);
     sample(queue, nil, nil);
     published = @"malformed";

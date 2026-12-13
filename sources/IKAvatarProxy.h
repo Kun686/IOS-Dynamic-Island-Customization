@@ -18,7 +18,7 @@ static inline id IKReadProxyImage(id proxy, SEL selector, NSError *__autoreleasi
     if (!IKCanResolveProxy(proxy, selector)) return nil;
     @try { return ((id (*)(id, SEL, NSError *__autoreleasing *))objc_msgSend)(proxy, selector, error); }
     @catch (__unused NSException *exception) {
-        if (error) *error = [NSError errorWithDomain:@"IslandKitAvatar" code:1 userInfo:nil];
+        if (error) *error = [NSError errorWithDomain:@"YcLDDAvatar" code:1 userInfo:nil];
         return nil;
     }
 }

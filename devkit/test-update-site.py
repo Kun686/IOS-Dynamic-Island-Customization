@@ -99,6 +99,8 @@ def exercise(base, password, client, database):
 
     assert "尚未发布" in request("/")
     assert 'href="plugin.php?id=qqmusic"' in request("/")
+    assert "QM-YcLDD-0.6.7.deb" in request("/")
+    assert json.loads(request("/api.php"))["plugins"][0]["file"] == "QM-YcLDD-0.6.7.deb"
     check_plugin(base)
     request("/plugin.php?id=other", expected=404)
     request("/plugin.php?id=qqmusic", method="POST", expected=405)
@@ -212,11 +214,12 @@ def check_plugin(base):
     path = base + "/plugin.php?id=qqmusic"
     with urllib.request.urlopen(path, timeout=5) as response:
         data = response.read()
-        assert response.headers.get_filename() == "QMLyricProbe-0.6.7.deb"
+        assert response.headers.get_filename() == "QM-YcLDD-0.6.7.deb", response.headers.get_filename()
         assert data.startswith(b'!<arch>\n')
         assert hashlib.sha256(data).hexdigest() == "6585ea7121e9595477f587e302bf0dbca29eb58710af664d2c52c43e5a1ee5c0"
     with urllib.request.urlopen(urllib.request.Request(path, method='HEAD'), timeout=5) as response:
         assert not response.read() and int(response.headers["Content-Length"]) == len(data)
+        assert response.headers.get_filename() == "QM-YcLDD-0.6.7.deb"
     print(f"QQ music DEB: GET, HEAD, filename and original SHA-256 passed, {len(data)} bytes")
 
 
@@ -308,11 +311,18 @@ def check_management(base, request, fields, database, draft):
     publish(plugin,files=upload)
     publish(plugin,409,upload)
     assert request("/plugin.php?id=qqmusic",binary=True)==updated
+    def downloaded_name(player):
+        with urllib.request.urlopen(base+"/plugin.php?id="+player,timeout=5) as response:
+            return response.headers.get_filename()
+    assert downloaded_name("qqmusic") == "QM-YcLDD-0.6.8.deb"
+    assert feed()["plugins"][0]["file"] == "QM-YcLDD-0.6.8.deb"
     assert feed()["plugins"][0]["sha256"]==hashlib.sha256(updated).hexdigest()
     publish(dict(plugin,revision=1,notes="文字修订"))
-    assert "文字修订" in request("/")
+    assert "文字修订" in request("/") and "QM-YcLDD-0.6.8.deb" in request("/")
+    assert downloaded_name("qqmusic") == "QM-YcLDD-0.6.8.deb"
     publish(dict(plugin,plugin_id="newplayer",name="测试播放器",revision=-1),files=upload)
     assert len(feed()["plugins"])==2 and request("/plugin.php?id=newplayer",binary=True)==updated
+    assert downloaded_name("newplayer") == "newplayer-0.6.8.deb"
     print("Plugin updates: bad/same file rejected, new DEB, conflict, notes edit and second player passed")
 
     assert "编辑与撤回" in panel("publish") and 'name="version" value="0.7.81"' in panel("publish")
@@ -376,15 +386,18 @@ def test_files_and_stats(base, request, fields, avatar_fields, draft, database, 
     upload(first, {"package": ("test.tipa", b"broken archive")}, 422)
     upload(first, {"package": ("other.ipa", package_fixture(105, app_id="another.app"))}, 422)
     inspect = dict(action="inspect_package", csrf=first["csrf"])
-    for name in ("灵动岛", "TrollSpeed"):
-        for xml in (True, False):
-            preview = upload(inspect, {"package": ("test.tipa", package_fixture(104, xml=xml, name=name))})
-            assert json.loads(preview)["build"] == 104
+    for xml in (True, False):
+        preview = upload(inspect, {"package": ("test.tipa", package_fixture(104, xml=xml))})
+        assert json.loads(preview)["build"] == 104
+        legacy = {"package": ("灵动岛.tipa", package_fixture(106, xml=xml, name="TrollSpeed"))}
+        assert "旧目录名" in json.loads(upload(inspect, legacy, 422))["error"]
+        upload(dict(first, notes="误传旧包"), legacy, 422)
+        assert manifest()["release"]["build"] == 102 and fields()["revision"] == first["revision"]
     for bad in (package_fixture(105, executable=None), package_fixture(105, executable=b""),
                 package_fixture(105, binary="Other"), package_fixture(105, binary="../灵动岛"),
                 package_fixture(105, extra_app=True), package_fixture(105, name="Other")):
         upload(inspect, {"package": ("bad.tipa", bad)}, 422)
-    print("App identity: Chinese and legacy bundles, binary/XML, missing or empty executable, wrong path and ambiguous bundle checks passed")
+    print("App identity: Chinese binary/XML accepted, retired bundle blocked on preview & publish, missing/empty executable, path and extra app rejected")
     for copied in ["", "   \r\n", first["notes"], " \r\n" + first["notes"].replace(" ", "　") + "\u200b"]:
         rejected = upload(dict(first, notes=copied), {"package": ("test.tipa", pkg)}, 422)
         assert '请填写本次更新说明' in rejected and 'name="expect_package"' in rejected
@@ -641,13 +654,13 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105, 106, 107, 108, 109)
+            assert old_build in (103, 104, 105, 106, 107, 108, 109, 110)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6, 110: 6}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
-        if old_build == 109:
+        if old_build >= 109:
             old_phrase = re.search(r"^初始使用口令 (\S+)$", Path(old_login).read_text(), re.M)[1]
             assert activate(base, old_phrase)["allowed"]
         if old_build >= 104:
@@ -663,7 +676,7 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
             assert after["access"]["enabled"] and not after["access"]["allowed"]
-            if old_build == 109:
+            if old_build >= 109:
                 assert activate(base, old_phrase)["allowed"]
             assert after["release"]["required"] and after["release"]["build"] == old_build
             assert after["release"]["sha256"] == before["sha256"] and after["avatarURL"].endswith("/about-default.png")
@@ -698,9 +711,12 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
                 with exc:
                     return exc.status, exc.read().decode()
 
-        if old_build == 109:
+        if old_build >= 109:
             status, payload = post_package(action="inspect_package", file=stored)
-            assert status == 200 and json.loads(payload)["build"] == old_build
+            if old_build == 109:
+                assert status == 422
+            else:
+                assert status == 200 and json.loads(payload)["build"] == old_build
         status, payload = post_package(action="inspect_package")
         preview = json.loads(payload)
         assert status == 200 and preview["bytes"] == len(next_package)
@@ -716,6 +732,23 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
             assert payload["release"]["downloadURL"] == preview["downloadURL"]
             assert payload["about"]["history"][0]["build"] == old_build
         print(f"Real TIPA {old_build} -> {preview['build']}: inspection, stale notes 422, unchanged mandate, new notes, archive and URL passed")
+        if old_build >= 109:
+            # New uploads require a Chinese app directory. Restoring an existing
+            # snapshot must also work for 0.7.87 and retain its exact bytes.
+            with browser.open(urllib.request.Request(admin, headers=auth), timeout=6) as response:
+                page = response.read().decode()
+            rollback = {k: re.search(f'name="{k}" value="([^"]+)"', page)[1] for k in ["csrf", "revision"]}
+            rollback.update(action="withdraw", confirm_withdraw="1")
+            req = urllib.request.Request(admin, urllib.parse.urlencode(rollback).encode(), auth)
+            with browser.open(req, timeout=8) as response:
+                assert response.status == 200
+            with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+                restored = json.load(response)["release"]
+            assert restored["build"] == old_build and restored["required"]
+            ref = urllib.parse.urlsplit(restored["downloadURL"])
+            with urllib.request.urlopen(base + ref.path + "?" + ref.query, timeout=6) as response:
+                assert response.read() == stored
+            print(f"Withdrawal: original {old_build} TIPA restored byte-for-byte, prior policy preserved")
     print(f"Actual upgrade from build {old_build}: credentials, mandatory policy, avatar, package, history and publication date preserved")
 
 
@@ -753,7 +786,7 @@ def main():
                     db.execute("INSERT INTO activity (stamp,kind,address,model,os,version,build) "
                                "VALUES (?, 'download', '192.0.2.10', 'iPhone', '17.0', ?, ?)", (now, version, build))
                     db.execute("UPDATE totals SET downloads=1")
-                fixture = base64.b64encode(package_fixture(111)).decode()
+                fixture = base64.b64encode(package_fixture(112)).decode()
                 subprocess.run([sys.argv[3], base + "/", sys.argv[4]],
                                env=dict(os.environ, IK_LAYOUT_PASSWORD=password, IK_LAYOUT_PACKAGE=fixture),
                                check=True, timeout=50)
@@ -781,6 +814,7 @@ def main():
                 assert parsed.scheme == "https" and parsed.netloc == "sq.momowa.cn"
                 with urllib.request.urlopen(base + parsed.path + "?" + parsed.query, timeout=6) as resp:
                     name = "灵动岛_" + version + ".tipa"
+                    assert 'filename="YcLDD-' in resp.headers["Content-Disposition"]
                     assert "filename*=UTF-8''" + urllib.parse.quote(name) in resp.headers["Content-Disposition"]
                     package = resp.read()
                     with ZipFile(BytesIO(package)) as delivered:

@@ -123,7 +123,7 @@ static void IKSendLiveLyrics(int fd, NSData *data) {
             return IKLiveSocketFailure(status, @"node-owner", errno);
         if (fchmodat(dir, "ls", 0600, AT_SYMLINK_NOFOLLOW) != 0) return IKLiveSocketFailure(status, @"node-mode", errno);
         if (listen(fd, 4) != 0) return IKLiveSocketFailure(status, @"listen", errno);
-        dispatch_queue_t queue = dispatch_queue_create("com.islandkit.local.socket",
+        dispatch_queue_t queue = dispatch_queue_create("com.ycldd.local.socket",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         dispatch_source_t listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, queue);
         if (!listener) return IKLiveSocketFailure(status, @"listen-source", ENOMEM);

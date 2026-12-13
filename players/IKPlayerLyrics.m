@@ -1,3 +1,4 @@
+#import "IKStorage.h"
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import "IKLyricsTimeline.h"
@@ -792,7 +793,7 @@ static BOOL IKPrefetchMatches(NSArray<NSDictionary *> *lines, NSString *lyric, d
     // 启动保护：先记下“开始工作”，下面任何一步把播放器带崩，下次启动都看得到；只有活过 10 秒才算稳定
     [self markLaunch:@"starting"];
     // 低优先级：插件的活不和播放器的解码、界面抢
-    dispatch_queue_t q = dispatch_queue_create("com.islandkit.player.lyrics",
+    dispatch_queue_t q = dispatch_queue_create("com.ycldd.player.lyrics",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     self.queue = q;
     __weak typeof(self) weakGuard = self;
@@ -845,8 +846,9 @@ __attribute__((constructor)) static void IKStartLyrics(void) {
         NSString *bid = NSBundle.mainBundle.bundleIdentifier;
         if (!bid.length || [bid caseInsensitiveCompare:@IK_PLAYER_BUNDLE] != NSOrderedSame) return;
         NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
-        NSURL *file = [library URLByAppendingPathComponent:@"IslandKit/lyrics.plist"];
-        NSURL *directory = file.URLByDeletingLastPathComponent;
+        if (!library) return;
+        NSURL *directory = [NSURL fileURLWithPath:IKDataPathInLibrary(library.path) isDirectory:YES];
+        NSURL *file = [directory URLByAppendingPathComponent:@"lyrics.plist"];
         // 启动保护是插件加载后做的第一件事，排在建对象、清旧文件、写运行记录之前：这些步骤里出事，下次启动也看得到（审查 #313）。
         // 前两次都是加载途中或开始工作后很快就没了：这一次只留一条阶段记录，其余什么都不做
         NSDictionary *launch = IKLaunchGuardBegin(directory);

@@ -883,7 +883,7 @@ struct IKAppDetailView: View {
             status = result.message.map { success + "。" + $0 } ?? success
         } else {
             status = (result.message ?? "保存失败")
-                + (writable ? "" : "。数据目录 /var/mobile/Library/IslandKit 仍不可写，请在首页把运行开关关掉再打开后重试。")
+                + (writable ? "" : "。YcLDD 数据目录仍不可写，请在首页把运行开关关掉再打开后重试。")
         }
         detail = result.detail ?? ""
         reload()
@@ -1124,7 +1124,7 @@ struct IKAppDetailView: View {
 // MARK: - 歌词
 
 // 播放诊断导出的位置：和 island.log、notif.log 在同一个目录，用 Filza 等文件管理器能直接取到
-private let IKPlaybackReportPath = "/var/mobile/Library/IslandKit/playback-report.txt"
+private let IKPlaybackReportPath = URL(fileURLWithPath: IKAppDataDirectory()).appendingPathComponent("playback-report.txt").path
 
 // 从最上层的界面弹出系统分享面板。分享的是文字本身，不是文件：
 // 这个无沙盒的巨魔 App 写不进系统给的临时目录，文件导出面板（fileExporter）会因此失败
@@ -1173,7 +1173,7 @@ struct LyricView: View {
                 let requestStatus = hudResponded ? nil : "本次请求超时，下方为已保存的历史记录。需要当前快照时，请在首页确认悬浮窗已启动后再导出。"
                 let text = [IKAppStorageDiagnostic(), requestStatus, history, settingsHistory, sample].compactMap { $0 }.joined(separator: "\n")
                 guard IKEnsureDataDirectoryWritable() else {
-                    return (text, "数据目录 /var/mobile/Library/IslandKit 不可写，请在首页把运行开关关掉再打开后重试")
+                    return (text, "YcLDD 数据目录不可写，请在首页把运行开关关掉再打开后重试")
                 }
                 do {
                     try text.write(toFile: IKPlaybackReportPath, atomically: true, encoding: .utf8)
@@ -1385,7 +1385,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("在「文件」→「下载」找到 .deb 文件。更新前先移除旧插件。QQ 音乐用户可用 TrollFools 选择对应的播放器和 DEB，再在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 IslandKit 插件。网易云音乐继续使用 IslandKit-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
+            Text("在「文件」→「下载」找到 .deb 文件。更新前先移除旧插件。QQ 音乐用户可用 TrollFools 选择对应的播放器和 DEB，再在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 YcLDD 插件。网易云音乐继续使用 YcLDD-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
         }
     }
 
@@ -2013,7 +2013,7 @@ struct IKPluginDownloads: View {
     var body: some View {
         if updates.plugins.isEmpty, let plugin = IKUpdateFeed.qqPluginURL {
             Link(destination: plugin) {
-                Label("下载 QQ 音乐联动插件（DEB）", systemImage: "arrow.down.circle")
+                Label("下载 QQ 音乐插件 QM-YcLDD", systemImage: "arrow.down.circle")
             }
         }
         ForEach(updates.plugins) { plugin in
@@ -2045,8 +2045,10 @@ struct IKPluginDownloadRow: View {
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Label {
-                        Text(verbatim: "\(plugin.name) · \(plugin.version) · 下载 DEB")
+                        Text(verbatim: "\(plugin.name) · 下载 DEB")
                     } icon: { Image(systemName: "arrow.down.circle") }
+                    Text(verbatim: plugin.downloadName ?? "版本 \(plugin.version)")
+                        .font(.footnote.monospaced()).foregroundStyle(.secondary)
                     if !lastOpened.isEmpty && lastOpened != plugin.sha256 {
                         Text("上次打开下载链接后有更新").font(.caption.bold())
                     }
@@ -2383,11 +2385,12 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "应用和安装包统一使用「灵动岛」名称。",
-        "覆盖安装保留原有设置。",
-        "手动配置的启动链接请改用 islandkit://on。",
+        "QQ 音乐插件更名为 QM-YcLDD。",
+        "已安装同版本插件的用户无需重装。",
+        "手写启动链接请改用 ycldd://on。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.88", "应用和安装包统一使用「灵动岛」名称"),
         ("0.7.87", "减少横屏通知对触控的干扰，支持联动插件更新和授权码激活"),
         ("0.7.86", "新增联动插件下载、可配置的关于页，修正更新说明串版"),
         ("0.7.85", "修复头像变黑，断网时保留上次头像，优化下载页的机型说明"),

@@ -86,17 +86,15 @@ function package_metadata(string $path): array
     $archive = new ZipArchive();
     if ($archive->open($path, ZipArchive::RDONLY) !== true) { throw new InvalidArgumentException('无法读取安装包 ZIP。'); }
     try {
-        // The old and new releases have the same application ID. Only accept
-        // one top-level application and the executable belonging to that app.
-        $name = null;
+        // Only new uploads pass here. Stored releases can still be downloaded or restored.
+        $name = '灵动岛';
         $plists = $binaries = 0;
         for ($i = 0; $i < $archive->numFiles; $i++) {
             $path = $archive->getNameIndex($i);
             if (!is_string($path) || !preg_match('~\APayload/([^/]+)\.app/(.*)\z~s', $path, $part)) { continue; }
-            if (!in_array($part[1], ['灵动岛', 'TrollSpeed'], true) || ($name !== null && $name !== $part[1])) {
-                throw new InvalidArgumentException('请上传只含一个灵动岛应用的安装包。');
+            if ($part[1] !== $name) {
+                throw new InvalidArgumentException('请选择仅包含「灵动岛.app」的安装包。旧目录名已停止接收。');
             }
-            $name = $part[1];
             if ($part[2] === 'Info.plist') { $plists++; }
             if ($part[2] === $name) { $binaries++; }
         }

@@ -468,8 +468,8 @@ function page_start(string $title, string $view = 'download-page'): void
 {
     ?><!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=h($title)?> · 灵动岛</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=109">
-<?php if ($view === 'console'): ?><script src="admin.js?v=109" defer></script><?php endif ?>
+<title><?=h($title)?> · 灵动岛</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css?v=111">
+<?php if ($view === 'console'): ?><script src="admin.js?v=111" defer></script><?php endif ?>
 </head><body>
 <main class="<?=h($view)?>">
 <?php

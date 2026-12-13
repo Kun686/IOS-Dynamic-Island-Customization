@@ -1,10 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <sys/types.h>
 
-#define IKLyricsChangedDarwin "com.islandkit.lyrics/changed"
-#define IKClockChangedDarwin "com.islandkit.lyrics/clock"
-#define IKRecordingChangedDarwin "com.islandkit.lyrics/recording"
-#define IKRequestRecordingDarwin "com.islandkit.lyrics/request-recording"
+#define IKLyricsChangedDarwin "com.ycldd.lyrics/changed"
+#define IKClockChangedDarwin "com.ycldd.lyrics/clock"
+#define IKRecordingChangedDarwin "com.ycldd.lyrics/recording"
+#define IKRequestRecordingDarwin "com.ycldd.lyrics/request-recording"
 #define IKMaxLyricBytes (512 * 1024)
 
 NSString *IKLyricString(id value, NSUInteger limit);

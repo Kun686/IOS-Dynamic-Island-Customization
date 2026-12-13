@@ -1,3 +1,4 @@
+#import "IKStorage.h"
 #import "IKPlaybackDiagnostics.h"
 #import "IKPlaybackDiagnostic.h"
 #import <MediaPlayer/MediaPlayer.h>
@@ -178,10 +179,11 @@ __attribute__((constructor)) static void IKStartPlaybackDiagnostics(void) {
         if (![@[@"com.tencent.qqmusic",@"com.netease.cloudmusic"] containsObject:bid.lowercaseString ?: @""]) return;
         if (NSClassFromString(@"IKPlayerLyrics")) return; // The full adapter already emits these observations.
         NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
-        NSURL *directory = [library URLByAppendingPathComponent:@"IslandKit" isDirectory:YES];
+        if (!library) return;
+        NSURL *directory = [NSURL fileURLWithPath:IKDataPathInLibrary(library.path) isDirectory:YES];
         __block NSString *phase = IKRecordPlaybackPhase(directory, bid, nil, @"loaded");
         IKWhenPlayerIsActive(^{
-            dispatch_queue_t queue = dispatch_queue_create("com.islandkit.playback-diagnostics",DISPATCH_QUEUE_SERIAL);
+            dispatch_queue_t queue = dispatch_queue_create("com.ycldd.playback-diagnostics",DISPATCH_QUEUE_SERIAL);
             __block NSUInteger accessEvents = 0, jumps = 0;
             for (NSString *name in @[AVPlayerItemNewAccessLogEntryNotification,AVPlayerItemTimeJumpedNotification]) {
                 [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {

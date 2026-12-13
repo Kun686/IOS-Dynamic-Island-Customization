@@ -34,6 +34,33 @@ static void require(BOOL ok, NSString *message) {
     if (!ok) [NSException raise:@"Lifecycle fixture" format:@"%@", message];
 }
 
+static void checkStoragePaths(NSString *root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *folder = [root stringByAppendingPathComponent:@"Preferences"];
+    require([fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil], @"create preference fixture");
+    for (NSString *key in @[@"prefs", @"updates"]) {
+        NSString *fresh = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"com.ycldd.%@.plist", key]];
+        NSString *old = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"com.islandkit.%@.plist", key]];
+        require([IKPreferencePathInLibrary(root, key) isEqual:fresh], @"clean install");
+        require([@{@"marker":@1} writeToFile:old atomically:YES], @"write old preferences");
+        require([IKPreferencePathInLibrary(root, key) isEqual:old], @"preserve existing preferences and access cache");
+        require([@{@"marker":@2} writeToFile:fresh atomically:YES], @"write new preferences");
+        require([IKPreferencePathInLibrary(root, key) isEqual:fresh], @"prefer current file");
+        require([[NSDictionary dictionaryWithContentsOfFile:old][@"marker"] isEqual:@1], @"legacy file untouched");
+    }
+    NSString *old = [root stringByAppendingPathComponent:@"IslandKit"];
+    NSString *fresh = [root stringByAppendingPathComponent:@"YcLDD"];
+    require([IKDataPathInLibrary(root) isEqual:fresh], @"fresh storage");
+    require([fm createSymbolicLinkAtPath:old withDestinationPath:folder error:nil], @"fixture symlink");
+    require([IKDataPathInLibrary(root) isEqual:fresh], @"do not follow old directory symlink");
+    require([fm removeItemAtPath:old error:nil], @"clear symlink");
+    require([fm createDirectoryAtPath:old withIntermediateDirectories:NO attributes:nil error:nil], @"create upgrade directory");
+    require([IKDataPathInLibrary(root) isEqual:old], @"keep existing avatar and lyric data");
+    require([fm createDirectoryAtPath:fresh withIntermediateDirectories:NO attributes:nil error:nil], @"create new directory");
+    require([IKDataPathInLibrary(root) isEqual:fresh], @"prefer current directory");
+    puts("Storage: fresh, upgrade, mixed preferences, access cache, data directory and legacy symlink passed");
+}
+
 // Exercise the actual settings delegate with both a fresh directory and
 // an unlocked lock file left by the last release.
 int main(void) { @autoreleasepool {
@@ -47,15 +74,16 @@ int main(void) { @autoreleasepool {
     UIApplication *app = (id)state;
     id<UIApplicationDelegate> delegate = [MainApplicationDelegate new];
     @try {
+        checkStoragePaths(fixtureRoot);
         BOOL (^openURL)(NSString *) = ^BOOL(NSString *address) {
             return [delegate application:app openURL:[NSURL URLWithString:address] options:@{}];
         };
-        require(openURL(@"islandkit://on") && running, @"start from the new scheme");
-        require(openURL(@"islandkit://off") && !running, @"stop from the new scheme");
-        require(openURL(@"islandkit://toggle") && running, @"toggle from the new scheme");
-        require(!openURL(@"trollspeed://off") && !openURL(@"islandkit://unknown") && running, @"ignore retired or unknown commands");
+        require(openURL(@"ycldd://on") && running, @"start from the new scheme");
+        require(openURL(@"ycldd://off") && !running, @"stop from the new scheme");
+        require(openURL(@"YcLDD://toggle") && running, @"toggle from the new scheme");
+        require(!openURL(@"trollspeed://off") && !openURL(@"islandkit://off") && !openURL(@"ycldd://unknown") && running, @"ignore retired or unknown commands");
         running = NO;
-        puts("URL scheme: islandkit on/off/toggle, retired scheme and unknown action passed");
+        puts("URL scheme: ycldd on/off/toggle, retired scheme and unknown action passed");
         for (NSUInteger visit = 0; visit < 3; visit++) {
             if (visit == 1) {
                 require([NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil],

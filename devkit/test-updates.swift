@@ -212,6 +212,14 @@ struct UpdateTests {
         precondition(!expiry.blocks(at: Date(timeIntervalSince1970: 101)))
         precondition(expiry.blocks(at: Date(timeIntervalSince1970: 100 + 3 * 86400)))
         let plugin = IKPluginRelease(id: "newplayer", name: "测试", version: "1.2.0", notes: "更新", sha256: hash)
+        precondition(plugin.download != nil && plugin.downloadName == nil)
+        var qq = IKPluginRelease(id: "qqmusic", name: "QQ 音乐", version: "0.6.7", notes: "更新", sha256: hash,
+                                 file: "QM-YcLDD-0.6.7.deb")
+        precondition(qq.downloadName == "QM-YcLDD-0.6.7.deb" && qq.download == IKUpdateFeed.qqPluginURL)
+        for name in ["../qm-0.6.7.deb", "QM-YcLDD-0.6.8.deb", "https://example.test/q-0.6.7.deb"] {
+            qq.file = name
+            precondition(qq.downloadName == nil && qq.download == IKUpdateFeed.qqPluginURL)
+        }
         var accessResult: IKAccessPolicy? = locked
         var offline = false
         var token = ""

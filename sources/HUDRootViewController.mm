@@ -19,9 +19,9 @@
 #import "HUDBackdropLabel.h"
 #import "IKController.h"
 
-// IslandKit：不再显示网速悬浮窗，只借用这个 HUD 进程承载灵动岛
-#define ISLANDKIT_DISABLE_SPEED_HUD 1
-#import "IslandKit-Swift.h"
+// YcLDD：不再显示网速悬浮窗，只借用这个 HUD 进程承载灵动岛
+#define YCLDD_DISABLE_SPEED_HUD 1
+#import "YcLDD-Swift.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -903,7 +903,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
 
     [self reloadUserDefaults];
 
-    // IslandKit：铺满屏幕的透明容器，岛画在里面
+    // YcLDD：铺满屏幕的透明容器，岛画在里面
     _islandContainer = [[UIView alloc] initWithFrame:self.view.bounds];
     _islandContainer.backgroundColor = [UIColor clearColor];
     _islandContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -911,7 +911,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
     SpringBoardLockStatusChanged(NULL, (__bridge void *)self, CFSTR(NOTIFY_UI_LOCKSTATE), NULL, NULL);
     [[IKController shared] attachToContainerView:_islandContainer];
 
-#if ISLANDKIT_DISABLE_SPEED_HUD
+#if YCLDD_DISABLE_SPEED_HUD
     [_contentView setHidden:YES];
 #endif
 }
@@ -941,7 +941,7 @@ static const CACornerMask kCornerMaskAll = kCALayerMinXMinYCorner | kCALayerMaxX
 - (void)resetLoopTimer
 {
     [_timer invalidate];
-#if ISLANDKIT_DISABLE_SPEED_HUD
+#if YCLDD_DISABLE_SPEED_HUD
     _timer = nil;
     return;
 #endif
@@ -1356,7 +1356,7 @@ static inline CGRect orientationBounds(UIInterfaceOrientation orientation, CGRec
 {
     BOOL usesRotation = [self usesRotation];
 
-    // IslandKit：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
+    // YcLDD：只在竖屏显示岛；横屏时通知可以改成飞过屏幕，方向交给控制器
     if (orientation == UIInterfaceOrientationUnknown && IKController.shared.orientation != UIInterfaceOrientationUnknown) return;
     [self updateWindowTouchMode:orientation];
     [IKController shared].orientation = orientation;

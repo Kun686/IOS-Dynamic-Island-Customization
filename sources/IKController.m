@@ -270,7 +270,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
     if (self.readingPreviewLease) return;
     self.readingPreviewLease = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSString *file = [IKPrefsPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.islandkit.notification-preview.plist"];
+        NSString *file = [IKPrefsPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.ycldd.notification-preview.plist"];
         NSNumber *expiry = [NSDictionary dictionaryWithContentsOfFile:file][@"expires"];
         dispatch_block_t apply = dispatch_block_create(0, ^{
             if (self.previewReadRevision == revision) {
@@ -392,7 +392,7 @@ static void IKNotificationPreviewRequested(CFNotificationCenterRef center, void 
                                     CFSTR(IKDemoTransitionDarwin), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    for (NSString *name in @[@"com.islandkit.preview/notification", @"com.islandkit.preview/end"]) {
+    for (NSString *name in @[@"com.ycldd.preview/notification", @"com.ycldd.preview/end"]) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, IKNotificationPreviewRequested,
                                         (__bridge CFStringRef)name, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     }

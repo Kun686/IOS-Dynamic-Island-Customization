@@ -37,7 +37,7 @@ RESULT = re.compile(r"IKAvatar result=(\d{1,20}) stage=(input|local|publicFetch|
                     r"serviceFetch|resolvedData|serviceData|wait) status=(ok|error|empty|skipped|busy|joined|shared|"
                     r"unavailable|unsupported|sameProxy|returnedImage|exception|timeout) "
                     r"domain=(-|other|IntentsErrorDomain|NSPOSIXErrorDomain|NSCocoaErrorDomain|NSOSStatusErrorDomain|"
-                    r"NSMachErrorDomain|NSURLErrorDomain|IslandKitAvatar) code=(-?\d{1,20}) source=(\d{1,20})")
+                    r"NSMachErrorDomain|NSURLErrorDomain|YcLDDAvatar|IslandKitAvatar) code=(-?\d{1,20}) source=(\d{1,20})")
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*(?:"|\\?$)' r"|(?<!\w)'(?:\\.|[^'\\])*(?:'|\\?$)"
                     r"|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|«[^»]*(?:»|$)"
                     r"|\x60[^\x60]*(?:\x60|$)")

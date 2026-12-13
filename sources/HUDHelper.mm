@@ -14,7 +14,7 @@
 #import <mach-o/dyld.h>
 
 #import "HUDHelper.h"
-#import "IslandKit-Swift.h"
+#import "YcLDD-Swift.h"
 #import "IKPrefs.h"
 #import "NSUserDefaults+Private.h"
 
@@ -236,7 +236,7 @@ NSUserDefaults *GetStandardUserDefaults(void)
     return _userDefaults;
 }
 
-#pragma mark - IslandKit 数据目录
+#pragma mark - YcLDD 数据目录
 
 // 设置 App 会往这几个子目录写东西：备用头像、手动绑定的歌词时间轴
 static NSArray<NSString *> *IKDataSubdirectories(void)

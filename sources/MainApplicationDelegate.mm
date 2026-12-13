@@ -9,7 +9,7 @@
 #import "MainApplication.h"
 #import "RootViewController.h"
 #import "HUDHelper.h"
-#import "IslandKit-Swift.h"
+#import "YcLDD-Swift.h"
 
 @implementation MainApplicationDelegate {
     RootViewController *_rootViewController;
@@ -24,7 +24,7 @@
 
 - (BOOL)application:(UIApplication *)application openURL:(nonnull NSURL *)url options:(nonnull NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options
 {
-    if ([url.scheme isEqualToString:@"islandkit"]) {
+    if ([url.scheme.lowercaseString isEqualToString:@"ycldd"]) {
         if ([url.host isEqualToString:@"toggle"]) {
             [self setupAndNotifyToggleHUDAfterLaunchWithAction:nil];
             return YES;
@@ -50,7 +50,7 @@
 - (void)setupAndNotifyToggleHUDAfterLaunchWithAction:(NSString *)action
 {
     if (!_rootViewController) {
-        // IslandKit 界面下没有原来的主界面，快捷方式和 URL 直接开关悬浮进程
+        // YcLDD 界面下没有原来的主界面，快捷方式和 URL 直接开关悬浮进程
         if ([action isEqualToString:kToggleHUDAfterLaunchNotificationActionToggleOn]) SetHUDEnabled(YES);
         else if ([action isEqualToString:kToggleHUDAfterLaunchNotificationActionToggleOff]) SetHUDEnabled(NO);
         else SetHUDEnabled(!IsHUDEnabled());
@@ -71,7 +71,7 @@
 
     self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     if (@available(iOS 16.0, *)) {
-        // IslandKit：直接进入自己的界面，不再经过 TrollSpeed 原来的主界面
+        // YcLDD：直接进入自己的界面，不再经过 TrollSpeed 原来的主界面
         [self.window setRootViewController:[IKSettingsFactory makeSettingsViewController]];
         [self prepareSettingsWindow];
     } else {

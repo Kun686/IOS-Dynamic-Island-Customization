@@ -24,7 +24,7 @@ BUILD_DIR=".build"
 BUILD_LOG="$BUILD_DIR/xcodebuild.log"
 mkdir -p "$BUILD_DIR"
 
-ARCHIVE="$BUILD_DIR/IslandKit.xcarchive"
+ARCHIVE="$BUILD_DIR/YcLDD.xcarchive"
 rm -rf "$ARCHIVE"
 
 # Headless hosts may not have the simulator service actool uses even for iphoneos.

@@ -139,6 +139,8 @@ if (publish) {
                     digest.value = item.sha256;
                     progress.textContent = item.version + ' · 构建 ' + item.build + ' · ' +
                         fileSize(item.bytes) + '\n发布后可下载\n' + item.downloadURL;
+                } else if (request.status === 422 && typeof item?.error === 'string') {
+                    progress.textContent = item.error;
                 } else {
                     progress.textContent = '未能预读构建号。请核对所选安装包，发布时将以包内构建号为准。';
                 }

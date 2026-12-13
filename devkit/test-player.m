@@ -376,7 +376,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     stream = nil;
     [NSFileManager.defaultManager removeItemAtURL:sessionFolder error:nil];
     IKPlayerLyrics *player = [IKPlayerLyrics new];
-    player.file = [folder URLByAppendingPathComponent:@"Library/IslandKit/lyrics.plist"];
+    player.file = [folder URLByAppendingPathComponent:@"Library/YcLDD/lyrics.plist"];
     NSURL *audio = [folder URLByAppendingPathComponent:@"song.m4a"];
     NSString *text = [@IK_PLAYER_FORMAT isEqual:@"qrc"] ? @"[1000,3500]上(1000,1000)句(2000,2500)\n[3000,2000]下(3000,1200)句(4200,800)"
         : @"[1000,3500](1000,1000,0)上(2000,2500,0)句\n[3000,2000](3000,1200,0)下(4200,800,0)句";

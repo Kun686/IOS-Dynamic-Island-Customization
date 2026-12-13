@@ -43,7 +43,7 @@ page_start('版本下载');
 <section class="plugins" id="plugins"><h2>播放器联动插件</h2>
 <?php foreach ($plugins as $item): ?>
 <div class="plugin-row"><div><strong><?=h($item['name'])?></strong>
-<small><?=h($item['version'])?> · <?=(int)ceil($item['size']/1024)?> KiB</small></div>
+<small><?=h($item['file'])?> · <?=(int)ceil($item['size']/1024)?> KiB</small></div>
 <a class="plugin-download" href="plugin.php?id=<?=h($item['id'])?>" aria-label="下载<?=h($item['name'])?>联动插件 DEB">↓ 下载 DEB</a></div>
 <p class="plugin-notes"><?=h($item['notes'])?></p>
 <details><summary>插件安装与更新</summary><p><?=h($item['help'])?></p></details>

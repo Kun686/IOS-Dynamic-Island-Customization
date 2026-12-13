@@ -18,6 +18,9 @@ class CaptureTests(unittest.TestCase):
     def test_renamed_app(self):
         self.assertEqual(redact("23:10:11 灵动岛[543] <Notice>: IKAvatar request=42 app=wechat"),
                          "23:10:11 灵动岛 request=42 app=wechat pid=543")
+        for domain in ("YcLDDAvatar", "IslandKitAvatar"):
+            line = f"23:10:12 灵动岛[543] IKAvatar result=42 stage=service status=error domain={domain} code=1 source=42"
+            self.assertIn("domain=" + domain, redact(line))
 
     def test_intents_error_only(self):
         line = 'Dec  1 19:20:26 intents_helper(Intents)[65] <Error>: INImageService failed to retrieve image "/private/secret" Error Domain=IntentsErrorDomain Code=6004'

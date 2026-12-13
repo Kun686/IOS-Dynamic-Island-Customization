@@ -3,7 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 sdk=${IK_PLAYER_SDK:-$(xcrun --sdk iphoneos --show-sdk-path)}
 version=$(plutil -extract CFBundleShortVersionString raw "$root/Resources/Info.plist")
-out="$root/packages/IslandKit-$version"
+out="$root/packages/YcLDD-$version"
 mkdir -p "$out" "$root/.build/player-modules"
 build_player() {
     name=$1
@@ -21,8 +21,8 @@ for name in QQMusic NetEase; do
         QQMusic) bundle=com.tencent.QQMusic; format=qrc ;;
         NetEase) bundle=com.netease.cloudmusic; format=yrc ;;
     esac
-    build_player "IslandKit-$name" "-DIK_PLAYER_BUNDLE=\"$bundle\"" "-DIK_PLAYER_FORMAT=\"$format\"" \
+    build_player "YcLDD-$name" "-DIK_PLAYER_BUNDLE=\"$bundle\"" "-DIK_PLAYER_FORMAT=\"$format\"" \
         "-DIK_PLUGIN_BUILD=\"$version\"" \
         "$root/players/IKPlayerLyrics.m" "$root/players/IKHostModel.m" "$root/sources/IKLyricsTimeline.m"
 done
-build_player IslandKit-PlaybackDiagnostics -DIK_DIAGNOSTICS_ONLY=1
+build_player YcLDD-PlaybackDiagnostics -DIK_DIAGNOSTICS_ONLY=1

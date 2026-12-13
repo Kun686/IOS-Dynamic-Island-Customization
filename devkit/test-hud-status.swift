@@ -104,7 +104,7 @@ struct HUDStatusTest {
         try Data([1]).write(to: sentinel)
         precondition(!NotificationPreviewSession.writeLease(false, at: lease) { messages.append($0) })
         precondition(fm.fileExists(atPath: sentinel.path))
-        precondition(messages == ["com.islandkit.preview/notification", "com.islandkit.preview/end", "com.islandkit.preview/end"])
+        precondition(messages == ["com.ycldd.preview/notification", "com.ycldd.preview/end", "com.ycldd.preview/end"])
 
         for scenario in ["recover", "exhaust", "reopen"] {
             let starts = DispatchSemaphore(value: 0), stops = DispatchSemaphore(value: 0)

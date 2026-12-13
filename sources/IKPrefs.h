@@ -1,18 +1,20 @@
 #import <UIKit/UIKit.h>
 #import "IKGlassOptics.h"
 
-#define IKPrefsPath @"/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
-#define IKPrefsHUDChangedDarwin "com.islandkit.prefs/hud-changed"
-#define IKPrefsChangedDarwin "com.islandkit.prefs/changed"
+#import "IKStorage.h"
+
+#define IKPrefsPath IKSettingsFile()
+#define IKPrefsHUDChangedDarwin "com.ycldd.prefs/hud-changed"
+#define IKPrefsChangedDarwin "com.ycldd.prefs/changed"
 // 设置界面点了某个过渡动画：悬浮进程用当前配置把“出现 → 停留 → 收起”演示一遍
-#define IKDemoTransitionDarwin "com.islandkit.demo/transition"
+#define IKDemoTransitionDarwin "com.ycldd.demo/transition"
 
 // Identifiers in this preference are case-insensitive, including on migration.
 static inline NSArray<NSString *> *IKBeadSourceIDs(void) {
     return @[@"com.apple.mobilesms", @"com.apple.mobilemail", @"com.google.gmail",
              @"com.microsoft.office.outlook", @"com.tencent.qqmail", @"com.netease.mailmaster"];
 }
-#define IKDataDir @"/var/mobile/Library/IslandKit"
+#define IKDataDir IKAppDataDirectory()
 #define IKPlaybackDirectoryName "Playback"
 
 // 系统各层在 SpringBoard 里的场景层级（iOS 16.6 的 SpringBoard.framework 里读到的常量）：
@@ -103,7 +105,7 @@ typedef struct {
 @property (nonatomic) NSInteger windowLevelBoost;
 + (double)windowLevelFromFile;
 
-// 往 /var/mobile/Library/IslandKit/island.log 追加一行诊断信息
+// 往 /var/mobile/Library/YcLDD/island.log 追加一行诊断信息
 + (void)log:(NSString *)message;
 
 // 悬浮进程自己改一个配置项（例如点按切换后的播放样式）：写回配置文件，并发 IKPrefsHUDChangedDarwin 让设置 App 跟着刷新。

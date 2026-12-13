@@ -41,7 +41,7 @@ static HUDUserDefaultsKey const HUDUserDefaultsKeyUsesCustomOffset = @"usesCusto
 static HUDUserDefaultsKey const HUDUserDefaultsKeyRealCustomOffsetX = @"realCustomOffsetX";
 static HUDUserDefaultsKey const HUDUserDefaultsKeyRealCustomOffsetY = @"realCustomOffsetY";
 
-// IslandKit：取应用图标的私有方法
+// YcLDD：取应用图标的私有方法
 @interface UIImage (IKPrivate)
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleID format:(int)format scale:(CGFloat)scale;
 @end

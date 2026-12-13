@@ -30,7 +30,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "应用和安装包统一使用「灵动岛」名称。\n覆盖安装保留原有设置。\n手动配置的启动链接请改用 islandkit://on。", "sha256": digest}
+               "notes": "QQ 音乐插件更名为 QM-YcLDD。\n已安装同版本插件的用户无需重装。\n手写启动链接请改用 ycldd://on。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'accessHash'=>password_hash($data['passphrase'], PASSWORD_DEFAULT), 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
@@ -38,15 +38,20 @@ def package(app, output):
                             text=True, capture_output=True, check=True, timeout=10).stdout
     output.mkdir(parents=True, exist_ok=True)
     site = Path(__file__).resolve().parents[1] / "update-site"
-    plugins = json.loads(subprocess.check_output(["php", "-r", "require 'plugins.php'; echo json_encode(PLAYER_PLUGINS);"],
+    plugin_files = """require 'plugins.php'; $files = [];
+        foreach (PLAYER_PLUGINS as $id => $item) {
+            $files[plugin_filename($id, $item['version'])] = $item['sha256'];
+        }
+        echo json_encode($files, JSON_THROW_ON_ERROR);"""
+    plugins = json.loads(subprocess.check_output(["php", "-r", plugin_files],
                                                 cwd=site, timeout=10))
     files = ["README.md", "releases.php", "admin-auth.php", "uploads.php", "activity.php", "activity-report.php",
              "access.php", "access-panel.php", "public/authorize.php", "plugin-panel.php", "plugins.php", "public/plugin.php", "public/about-default.png",
              "data/.htaccess", "public/admin.php", "public/admin.js", "public/api.php", "public/download.php", "public/avatar.php",
              "public/index.php", "public/style.css", "public/icon.png", "public/download-qr.png"]
-    for plugin in plugins.values():
-        name = "plugins/" + plugin["file"]
-        if hashlib.sha256((site / name).read_bytes()).hexdigest() != plugin["sha256"]:
+    for filename, checksum in plugins.items():
+        name = "plugins/" + filename
+        if hashlib.sha256((site / name).read_bytes()).hexdigest() != checksum:
             raise ValueError("联动插件校验失败")
         files.append(name)
     with tempfile.TemporaryDirectory(dir=output) as work:

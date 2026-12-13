@@ -133,7 +133,9 @@ details[open] > summary::after { transform: rotate(225deg); margin-bottom: -.2re
 .more-info h2 { margin-bottom: .5rem; }
 .plugins { border-bottom: 1px solid var(--line); scroll-margin-top: 1rem; }
 .plugin-row { margin: 1rem 0 .65rem; display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
-.plugin-row small { margin-top: .1rem; }
+.plugin-row small { margin-top: .1rem; overflow-wrap: anywhere; }
+.plugin-row > div { min-width: 0; flex: 1; }
+.plugin-row .plugin-download { flex-shrink: 0; }
 .plugin-download, .copy-url, .copy-url-static { display: inline-flex; align-items: center; background: var(--paper); border: 1px solid var(--edge);
   color: var(--ink); text-decoration: none; border-radius: 2rem; min-height: 44px; padding: .55rem 1rem; font-weight: 600; font-size: .92rem; }
 .plugins p { color: var(--muted); font-size: .92rem; line-height: 1.7; }

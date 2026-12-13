@@ -27,7 +27,7 @@ function record_activity(PDO $db, string $kind, string $version, int $build, ?st
         $db->commit();
     } catch (PDOException $e) {
         if ($db->inTransaction()) { $db->rollBack(); }
-        error_log('IslandKit: statistics write unavailable');
+        error_log('YcLDD: statistics write unavailable');
     }
 }
 

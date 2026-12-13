@@ -19,7 +19,7 @@
 #import <unistd.h>
 
 #ifndef IKNotifLogPath
-#define IKNotifLogPath @"/var/mobile/Library/IslandKit/notif.log"
+#define IKNotifLogPath [IKDataDir stringByAppendingPathComponent:@"notif.log"]
 #endif
 #ifndef IKAvatarSystemLog
 #define IKAvatarSystemLog(line) os_log(OS_LOG_DEFAULT, "%{public}@", (line))
@@ -35,7 +35,7 @@ static void IKAvatarResult(NSUInteger trace, NSString *stage, NSString *status, 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         domains = [NSSet setWithObjects:INIntentErrorDomain, NSPOSIXErrorDomain, NSCocoaErrorDomain, NSOSStatusErrorDomain,
-                   NSMachErrorDomain, NSURLErrorDomain, @"IslandKitAvatar", nil];
+                   NSMachErrorDomain, NSURLErrorDomain, @"YcLDDAvatar", nil];
     });
     NSString *domain = error ? ([domains containsObject:error.domain] ? error.domain : @"other") : @"-";
     NSString *line = [NSString stringWithFormat:@"IKAvatar result=%lu stage=%@ status=%@ domain=%@ code=%ld source=%lu",

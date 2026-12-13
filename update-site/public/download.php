@@ -57,7 +57,7 @@ try {
     header('Accept-Ranges: bytes');
     header('Content-Type: application/octet-stream');
     $filename = rawurlencode('灵动岛_' . $row['version'] . '.tipa');
-    header('Content-Disposition: attachment; filename="IslandKit-' . $row['version'] . '-' . $row['build'] .
+    header('Content-Disposition: attachment; filename="YcLDD-' . $row['version'] . '-' . $row['build'] .
         ".tipa\"; filename*=UTF-8''" . $filename);
     header("Content-Length: $length");
     if ($method === 'GET') { echo $bytes; }

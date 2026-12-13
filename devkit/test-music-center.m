@@ -1325,6 +1325,9 @@ static void testAppIcons(NSString *root) {
 // 0.6.8：联网匹配默认关；“从播放器内部读取整首歌词”的开关送进播放器容器；诊断和设置页里的原生同步状态
 static void testNativeSync(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
+    check([IKLegacyPlayerEvents()[@"com.islandkit.lyrics/changed"] isEqual:@IKLyricsChangedDarwin] &&
+          [IKLegacyPlayerEvents()[@"com.islandkit.lyrics/diagnostic"] isEqual:@IKPlaybackDiagnosticsNotification],
+          "previous player releases still notify YcLDD");
     prefsFile = [store stringByAppendingPathComponent:@"prefs.plist"];
     [fm removeItemAtPath:prefsFile error:nil];
     check(!IKNetLyricsEnabled(), "network matching is off unless the user turned it on");
@@ -1332,6 +1335,10 @@ static void testNativeSync(void) {
     NSString *path = IKPlayerLyricsPath(qq), *directory = path.stringByDeletingLastPathComponent;
     NSString *options = [directory stringByAppendingPathComponent:IKPlayerOptionsName];
     [fm removeItemAtPath:directory error:nil];
+    NSString *older = [directory.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"IslandKit"];
+    check([fm createDirectoryAtPath:older withIntermediateDirectories:YES attributes:nil error:nil] &&
+          [IKPlayerLyricsPath(qq).stringByDeletingLastPathComponent isEqual:older], "old player can keep its directory");
+    check([fm removeItemAtPath:older error:nil] && [IKPlayerLyricsPath(qq) isEqual:path], "new player uses current directory");
     [@{@"hostLyrics":@YES, @"hostLyricsEpoch":@4} writeToFile:prefsFile atomically:YES];
     check(!IKSyncPlayerOptions(path) && ![fm fileExistsAtPath:directory], "the plugin directory is never created from outside");
     [fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
@@ -1351,7 +1358,7 @@ static void testNativeSync(void) {
 
     [fm removeItemAtPath:[directory stringByAppendingPathComponent:IKPlaybackLaunchName] error:nil];
     NSString *report = [IKMusicCenter playbackDiagnosticReport];
-    check([report containsString:@"com.tencent.QQMusic 插件检查：容器里的 Library/IslandKit 存在"] && [report containsString:@"options.plist"],
+    check([report containsString:@"com.tencent.QQMusic 插件检查：容器里的 Library/YcLDD 存在"] && [report containsString:@"options.plist"],
           "a missing launch record says what is and is not there");
     NSDictionary *native = @{@"schema":@1, @"bundleID":qq, @"build":@"0.6.8", @"infoHook":@YES, @"infoCalls":@12,
         @"wall":@(NSDate.date.timeIntervalSince1970), @"uptime":@1,
@@ -1391,7 +1398,7 @@ static void testNativeSync(void) {
     [@{@"bundleID":qq, @"phase":@"sampling", @"version":@"15.2.3", @"wall":@1000} writeToFile:launchFile atomically:YES];
     chmod(launchFile.fileSystemRepresentation, 0);
     report = [IKMusicCenter playbackDiagnosticReport];
-    check([report containsString:@"com.tencent.QQMusic 旧版 IslandKit 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
+    check([report containsString:@"com.tencent.QQMusic 旧版联动插件 适配器最后记录=启动记录存在，但读取被系统拒绝（"], "the report separates a denied read from a missing record");
     chmod(nativeFile.fileSystemRepresentation, 0644);
     chmod(launchFile.fileSystemRepresentation, 0644);
     [fm removeItemAtPath:nativeFile error:nil];

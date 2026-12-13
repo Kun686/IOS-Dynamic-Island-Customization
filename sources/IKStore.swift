@@ -66,6 +66,14 @@ struct IKPluginRelease: Codable, Equatable, Identifiable {
     let version: String
     let notes: String
     let sha256: String
+    var file: String? = nil
+
+    // A label only. The URL is always assembled from the pinned origin and ID.
+    var downloadName: String? {
+        guard let file, file.hasSuffix("-" + version + ".deb"),
+              file.range(of: #"\A[A-Za-z0-9_-]{1,32}-[0-9.]{1,23}\.deb\z"#, options: .regularExpression) != nil else { return nil }
+        return file
+    }
 
     var download: URL? {
         guard id.range(of: #"\A[a-z][a-z0-9_-]{1,31}\z"#, options: .regularExpression) != nil,
@@ -133,8 +141,8 @@ enum IKUpdateFeed {
     static let defaultAvatarURL = URL(string: "https://sq.momowa.cn/about-default.png")!
     static let qqPluginURL = sitePage(bundledAddress).flatMap { URL(string: "plugin.php?id=qqmusic", relativeTo: $0)?.absoluteURL }
     static let pluginsPage = sitePage(bundledAddress).flatMap { URL(string: "#plugins", relativeTo: $0)?.absoluteURL }
-    static let file = URL(fileURLWithPath: "/var/mobile/Library/Preferences/com.islandkit.updates.plist")
-    static let changed = "com.islandkit.updates/verified"
+    static let file = URL(fileURLWithPath: IKPreferencePathInLibrary("/var/mobile/Library", "updates"))
+    static let changed = "com.ycldd.updates/verified"
 
     static func httpsURL(_ text: String) -> URL? {
         guard text.utf8.count <= 2048, !text.contains("\\"), text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
@@ -577,7 +585,7 @@ final class HUDRunStatus: ObservableObject {
 // 队列独立于主线程和配置写入队列。每次只投递一个主线程探针，每次卡顿只落一份报告。
 final class NotificationEditorTrace: @unchecked Sendable {
     static let shared = NotificationEditorTrace()
-    private let queue = DispatchQueue(label: "com.islandkit.editor-watchdog", qos: .utility)
+    private let queue = DispatchQueue(label: "com.ycldd.editor-watchdog", qos: .utility)
     private let report: @Sendable (String) -> Void
     private var owner: UUID?
     private var entry: UInt = 0
@@ -596,7 +604,7 @@ final class NotificationEditorTrace: @unchecked Sendable {
     static func saveReport(_ text: String) {
         let name = "notification-editor-stall.log"
         let fm = FileManager.default
-        let directories = [URL(fileURLWithPath: IKDataDir)] + fm.urls(for: .documentDirectory, in: .userDomainMask)
+        let directories = [URL(fileURLWithPath: IKAppDataDirectory())] + fm.urls(for: .documentDirectory, in: .userDomainMask)
         for dir in directories {
             do {
                 try saveReport(text, to: dir.appendingPathComponent(name))
@@ -708,7 +716,7 @@ final class NotificationEditorTrace: @unchecked Sendable {
 @MainActor
 final class NotificationPreviewSession: ObservableObject {
     @Published private(set) var failed = false
-    private let queue = DispatchQueue(label: "com.islandkit.notification-preview", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.ycldd.notification-preview", qos: .userInitiated)
     private let write: @Sendable (Bool) -> Bool
     private var owner: UUID?
     private var revision = 0
@@ -782,7 +790,7 @@ final class NotificationPreviewSession: ObservableObject {
     }
 
     nonisolated static func writeLease(_ active: Bool, at file: URL = URL(fileURLWithPath: Store.path)
-        .deletingLastPathComponent().appendingPathComponent("com.islandkit.notification-preview.plist"),
+        .deletingLastPathComponent().appendingPathComponent("com.ycldd.notification-preview.plist"),
         notify: (String) -> Void = { name in
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                 CFNotificationName(name as CFString), nil, nil, true)
@@ -790,10 +798,10 @@ final class NotificationPreviewSession: ObservableObject {
         if active {
             let lease: NSDictionary = ["expires": Date().timeIntervalSince1970 + IKNotificationPreviewLeaseSeconds]
             guard lease.write(to: file, atomically: true) else { return false }
-            notify("com.islandkit.preview/notification")
+            notify("com.ycldd.preview/notification")
             return true
         }
-        defer { notify("com.islandkit.preview/end") }
+        defer { notify("com.ycldd.preview/end") }
         if unlink(file.path) == 0 || errno == ENOENT { return true }
         // 原子写入已过期的租约。迟到的通知只会让 HUD 重新读取最新文件。
         return (["expires": 0] as NSDictionary).write(to: file, atomically: true)
@@ -1124,14 +1132,14 @@ enum SettingsResetResult {
 }
 
 final class Store: ObservableObject {
-    static let path = "/var/mobile/Library/Preferences/com.islandkit.prefs.plist"
-    static let darwinName = "com.islandkit.prefs/changed"
-    static let demoDarwinName = "com.islandkit.demo/transition"
+    static let path = IKSettingsFile()
+    static let darwinName = "com.ycldd.prefs/changed"
+    static let demoDarwinName = "com.ycldd.demo/transition"
     // 悬浮进程自己改了配置（点按岛切换播放样式后写回“默认播放样式”）时发这个通知
-    static let hudDarwinName = "com.islandkit.prefs/hud-changed"
+    static let hudDarwinName = "com.ycldd.prefs/hud-changed"
 
     private let preferencesPath: String
-    private let writer = DispatchQueue(label: "com.islandkit.settings-write", qos: .userInitiated)
+    private let writer = DispatchQueue(label: "com.ycldd.settings-write", qos: .userInitiated)
     private var editingSlider = false
     private var applyingPickerColor = false
     private var pendingEdits = false

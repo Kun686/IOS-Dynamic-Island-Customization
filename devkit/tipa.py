@@ -10,7 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 NAME = "灵动岛"
 BUNDLE = f"Payload/{NAME}.app/"
-OLD_NAMES = tuple("trollspeed".encode(enc) for enc in ("utf-8", "utf-16le", "utf-16be"))
+OLD_NAMES = ("trollspeed", "islandkit")
+OLD_MARKERS = tuple(name.encode(enc) for name in OLD_NAMES for enc in ("utf-8", "utf-16le", "utf-16be"))
 
 
 def verify(archive):
@@ -25,15 +26,33 @@ def verify(archive):
         if not path.isascii() and not entry.flag_bits & 0x800:
             raise ValueError(f"ZIP 中的中文路径缺少 UTF-8 标记 {path}")
         contents = archive.read(entry).lower()
-        if "trollspeed" in path.lower() or any(old in contents for old in OLD_NAMES):
+        if any(name in path.lower() for name in OLD_NAMES) or any(old in contents for old in OLD_MARKERS):
             raise ValueError(f"文件名或内容仍包含旧应用名称 {path}")
     info = plistlib.loads(archive.read(BUNDLE + "Info.plist"))
     if any(info.get(key) != NAME for key in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable")):
         raise ValueError("应用显示名、包名和主程序名须统一为灵动岛")
+    if not any("ycldd" in item.get("CFBundleURLSchemes", []) for item in info.get("CFBundleURLTypes", [])):
+        raise ValueError("应用未注册 ycldd 启动链接")
     executable = archive.getinfo(BUNDLE + NAME)
     if not executable.file_size or not (executable.external_attr >> 16) & 0o111:
         raise ValueError("主程序为空或缺少执行权限")
     return info
+
+
+def prepare_stage(root, prefix):
+    """Normalize Theos output before signing, including rootless installation paths."""
+    executable = Path("Applications", NAME + ".app", NAME)
+    if not (root / executable).is_file():
+        raise ValueError("暂存目录缺少灵动岛主程序")
+    info = root / executable.parent / "Info.plist"
+    metadata = plistlib.loads(info.read_bytes())
+    metadata["CFBundleExecutable"] = NAME
+    metadata.pop("CFBundleIconName", None)
+    info.write_bytes(plistlib.dumps(metadata))
+    daemon = root / "Library/LaunchDaemons/ch.xxtou.hudservices.plist"
+    launch = plistlib.loads(daemon.read_bytes())
+    launch["ProgramArguments"] = [prefix.rstrip("/") + "/" + executable.as_posix(), "-hud"]
+    daemon.write_bytes(plistlib.dumps(launch))
 
 
 def package(app, output):
@@ -62,4 +81,7 @@ def package(app, output):
 
 
 if __name__ == "__main__":
-    package(Path(sys.argv[1]), Path(sys.argv[2]))
+    if sys.argv[1:2] == ["--stage"]:
+        prepare_stage(Path(sys.argv[2]), sys.argv[3])
+    else:
+        package(Path(sys.argv[1]), Path(sys.argv[2]))

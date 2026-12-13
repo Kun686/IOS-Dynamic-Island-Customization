@@ -12,15 +12,15 @@
 | `supports/hudapp-bridging-header.h` | 引入 UIKit，声明取应用图标的私有方法 |
 | `sources/HUDRootViewController.mm` | 挂载岛的容器；隐藏网速标签并停掉它的定时器；横屏时收起岛 |
 | `sources/HUDMainApplicationDelegate.mm` | 悬浮窗层级改为读配置 |
-| `sources/MainApplicationDelegate.mm` | iOS 16 及以上直接进入 IslandKit 界面；快捷方式直接开关悬浮进程 |
+| `sources/MainApplicationDelegate.mm` | iOS 16 及以上直接进入灵动岛设置界面；快捷方式直接开关悬浮进程 |
 | `Resources/Info.plist` | 显示名改为“灵动岛” |
 | `sources/IK*.h/.m`、`MediaRemote.h` | 新增：岛的绘制、状态机、音乐信息、通知来源、配置 |
 | `sources/IK*.swift` | 新增：SwiftUI 界面 |
 
-0.6.7 起包标识是 `com.YiChen.LDDMH`，可覆盖安装同标识的旧版。更早使用 `ch.xxtou.hudapp` 的版本需先停掉并卸载。悬浮进程通过 `NSBundle.mainBundle.bundleIdentifier` 检查安装状态。配置文件路径和数据目录没变。
+0.6.7 起包标识是 `com.YiChen.LDDMH`，可覆盖安装同标识的旧版。更早使用 `ch.xxtou.hudapp` 的版本需先停掉并卸载。悬浮进程通过 `NSBundle.mainBundle.bundleIdentifier` 检查安装状态。0.7.89 的全新安装使用 `Library/YcLDD`、`com.ycldd.prefs.plist` 和 `com.ycldd.updates.plist`。已有数据通过 `sources/IKStorage.h` 选择原路径，同一类数据新旧路径同时存在时优先新路径。以下旧版介绍沿用当时的名称。
 
-0.7.88 起安装包名为 `灵动岛_<版本号>.tipa`，目录和主程序为 `Payload/灵动岛.app/灵动岛`，Swift 模块为 `IslandKit`。版本号来自应用的 `CFBundleShortVersionString`。Xcode 和 Theos 均通过 `devkit/tipa.py` 打包并校验文件名、内容、应用信息和执行权限。
-把 `HUDRootViewController.mm` 顶部的 `ISLANDKIT_DISABLE_SPEED_HUD` 改成 0 可以恢复网速悬浮窗用于对比调试。
+0.7.88 起安装包名为 `灵动岛_<版本号>.tipa`，目录和主程序为 `Payload/灵动岛.app/灵动岛`。0.7.89 起 Swift 模块为 `YcLDD`。版本号来自应用的 `CFBundleShortVersionString`。Xcode 和 Theos 均通过 `devkit/tipa.py` 打包并校验文件名、内容、应用信息和执行权限。
+把 `HUDRootViewController.mm` 顶部的 `YCLDD_DISABLE_SPEED_HUD` 改成 0 可以恢复网速悬浮窗用于对比调试。
 
 ## 模块
 
@@ -228,7 +228,7 @@ TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行�
 
 **默认播放样式跟着实际样式走。** 在岛上点按 / 长按切换样式后，悬浮进程把新样式写回配置文件的 `defaultMusicView`
 （`+[IKPrefs writeValue:forKey:]`：原子写之后把属主和权限改回原样，否则 root 写出来的文件设置 App 就写不了了），
-并发 `com.islandkit.prefs/hud-changed`；设置 App 的 `Store.reloadHUDKeys()` 只把这个键读回来，回到前台时也读一次。
+并发 `com.ycldd.prefs/hud-changed`；设置 App 的 `Store.reloadHUDKeys()` 只把这个键读回来，回到前台时也读一次。
 
 **从子页面返回时“灵动岛”三个字在动。** 首页不再用导航栏的大标题（返回时它会从返回按钮的位置飞回来），标题画在页面内容里，导航栏在首页隐藏。
 
@@ -470,7 +470,7 @@ TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行�
 
 “导出播放诊断”不再用系统的文件导出面板：这个无沙盒的 App 写不进系统给的临时目录，0.6.5 会报“没有储存到 tmp 的权限”。现在报告写到 `playback-report.txt`，同时复制到剪贴板，并弹出分享面板分享文字本身。写文件失败时仍复制和分享，设置页写明原因。
 
-## 日志（都在 `/var/mobile/Library/IslandKit/`）
+## 日志（新装在 `/var/mobile/Library/YcLDD/`，升级沿用原目录）
 
 - `island.log`：识别到的屏幕和开孔尺寸、悬浮窗层级、每首歌识别出的歌词字段。只记数值和长度。
 - `playback-report.txt`：最近一次“导出播放诊断”的文本。
@@ -479,7 +479,7 @@ TrollSpeed 的 MIT 版权声明仍在 README 和 LICENSE 里。首页“运行�
 
 ## 配置文件
 
-`/var/mobile/Library/Preferences/com.islandkit.prefs.plist`，改完后发 Darwin 通知 `com.islandkit.prefs/changed` 即时重载。
+`/var/mobile/Library/Preferences/com.ycldd.prefs.plist`，改完后发 Darwin 通知 `com.ycldd.prefs/changed` 即时重载。
 
 `enabled` `notif` `lyric` `spin` `pauseStops` `progressRing`（布尔），`lyricLines`（1/2），
 `lyricAlignment`（0 靠左 / 1 居中，按整个胶囊的中线 / 2 靠右 / 3 自定义，默认 0），

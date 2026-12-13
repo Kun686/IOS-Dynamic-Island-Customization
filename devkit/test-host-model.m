@@ -164,7 +164,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
     // 3. 插件整体：开关 → 保护记录 → 包住方法 → 宿主把整首歌词交给界面 → 写出播放器时间轴
     NSURL *root = [folder URLByAppendingPathComponent:@"host-model" isDirectory:YES];
     [NSFileManager.defaultManager removeItemAtURL:root error:nil];
-    NSURL *directory = [root URLByAppendingPathComponent:@"Library/IslandKit" isDirectory:YES];
+    NSURL *directory = [root URLByAppendingPathComponent:@"Library/YcLDD" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
     NSURL *guardFile = [directory URLByAppendingPathComponent:@"host-model.plist"];
     FixtureHostPlayer *player = [FixtureHostPlayer new];
@@ -292,7 +292,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
 
     // 5. 公开接口上的钩子：播放器一调用 setNowPlayingInfo: 插件就收到
     FixtureHostPlayer *hooked = [FixtureHostPlayer new];
-    hooked.file = [[root URLByAppendingPathComponent:@"hooked/Library/IslandKit" isDirectory:YES] URLByAppendingPathComponent:@"lyrics.plist"];
+    hooked.file = [[root URLByAppendingPathComponent:@"hooked/Library/YcLDD" isDirectory:YES] URLByAppendingPathComponent:@"lyrics.plist"];
     [hooked beginSession];
     [hooked start];
     expect(hooked.infoHooked, "setNowPlayingInfo: is wrapped");
@@ -312,7 +312,7 @@ int IKTestHostModel(NSURL *folder, NSString *bid) {
 
     // 6. 运行记录：装着钩子时连续两次在播放中被结束 → 自动停用；暂停后被系统回收不算。测试里插件版本是 "dev"
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *killRoot = [root URLByAppendingPathComponent:@"kills/Library/IslandKit" isDirectory:YES];
+    NSURL *killRoot = [root URLByAppendingPathComponent:@"kills/Library/YcLDD" isDirectory:YES];
     [fm createDirectoryAtURL:killRoot withIntermediateDirectories:YES attributes:nil error:nil];
     NSURL *sessionFile = [killRoot URLByAppendingPathComponent:@"session.plist"];
     NSURL *killGuard = [killRoot URLByAppendingPathComponent:@"host-model.plist"];
