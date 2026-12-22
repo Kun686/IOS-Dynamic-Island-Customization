@@ -456,11 +456,55 @@ static void testQQSeekLayout(IKMusicCenter *center) {
 
 #import "netease-link-fixture.h"
 
+// The next track can be a replay whose identity is already known to the plugin.
+// Both observations of it carry the same binding, even across the system notification.
+static void testNeteaseSnapshotFirst(IKMusicCenter *center) {
+    BOOL allMatched = YES;
+    for (NSNumber *seconds in @[@45, @30, @30.5]) {
+        [center clearPlayerScope];
+        metadata = @{@"Title":@"前一首的歌词", @"Artist":@"歌手甲/前一首", @"Duration":seconds,
+                     @"ElapsedTime":@1.5, @"QueueIndex":@1, @"PlaybackRate":@1};
+        [center refresh];
+        QQFileClient *client = [QQFileClient new];
+        center.qqClient = client;
+        NSMutableDictionary *old = NEPacket(@"active");
+        old[@"binding_id"] = @"previous-track";
+        old[@"song"] = @{@"title":@"前一首", @"artist":@"歌手甲"};
+        old[@"duration_ms"] = old[@"playback"][@"duration_ms"] = @([seconds doubleValue]*1000);
+        [center receiveQQSnapshot:NLSReadSnapshot(NEJSON(old),nil)];
+        check([center.title isEqual:@"前一首"] && [center.bridgeSource isEqual:@"neteaseLocal"], "previous composite track linked");
+        NSString *originalSession = center.recording[@"playSession"];
+        [center receiveQQSnapshot:NESnapshot(@"active")];
+        check([center.title isEqual:@"前一首"] && [center.recording[@"playSession"] isEqual:originalSession],
+              "the next snapshot cannot replace the old composite before its system update");
+        metadata = @{@"Title":@"🌠星光", @"Artist":@"合唱甲/合唱乙/星图测试", @"Duration":@30,
+                     @"ElapsedTime":@1.5, @"QueueIndex":@2, @"PlaybackRate":@1};
+        [center refresh];
+        check([center.previousNeteaseBinding isEqual:@"previous-track"], "retire the accepted credit's binding only");
+        [center receiveQQSnapshot:NESnapshot(@"active")];
+        BOOL matched = [center.bridgeSource isEqual:@"neteaseLocal"] && [center.title isEqual:@"星图测试"] &&
+            [center.artist isEqual:@"合唱甲/合唱乙"] && [settingsTarget()[@"title"] isEqual:@"星图测试"];
+        printf("NetEase snapshot first %.1fs -> 30s: linked=%d, titleRestored=%d, artistRestored=%d\n",
+               seconds.doubleValue, [center.bridgeSource isEqual:@"neteaseLocal"], [center.title isEqual:@"星图测试"],
+               [center.artist isEqual:@"合唱甲/合唱乙"]);
+        allMatched &= matched;
+        if (matched) {
+            [client complete:NECharacters()];
+            check(!center.bridgeLyricWords, "replay still needs character confirmation");
+            [center receiveQQSnapshot:NESnapshot(@"active")];
+            check(center.bridgeLyricWords.count == 2, "replay confirmed on the same binding");
+        }
+    }
+    check(allMatched, "early NetEase snapshot must not block a replay with a fixed binding");
+    [center clearPlayerScope];
+}
+
 static void testNeteaseLink(IKMusicCenter *center) {
     [center clearPlayerScope];
     bundle = @"com.netease.cloudmusic";
     playing = YES;
     [IKPrefs shared].lyricShift = 0;
+    testNeteaseSnapshotFirst(center);
     void (^system)(NSString *,NSString *,int) = ^(NSString *title,NSString *artist,int index) {
         metadata = @{@"Title":title,@"Artist":artist,@"Duration":@30,@"ElapsedTime":@1.5,@"QueueIndex":@(index),@"PlaybackRate":@1};
         [center refresh];
@@ -469,7 +513,18 @@ static void testNeteaseLink(IKMusicCenter *center) {
     NSString *session = center.recording[@"playSession"];
     QQFileClient *client = [QQFileClient new];
     center.qqClient = client;
+    NSString *legacy = IKAdjacentFile(IKPlayerLyricsPath(bundle),IKNativeSyncName);
+    [NSFileManager.defaultManager createDirectoryAtPath:legacy.stringByDeletingLastPathComponent
+                           withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *native = @{@"bundleID":bundle, @"schema":@1, @"build":@"0.7.3", @"infoHook":@YES,
+                             @"host":@{@"state":@"armed"}, @"wall":@(NSDate.date.timeIntervalSince1970)};
+    check([native writeToFile:legacy atomically:YES], "fixture for the old NetEase adapter");
+    [center receiveQQSnapshot:@{@"state":@"connection_error", @"transport_error":@{}}];
+    NSString *status = [IKMusicCenter playerPluginStatus].lastObject;
+    check([status containsString:@"旧版联动插件 0.7.3"] && [status containsString:@"NE-YcLDD"], "old adapter visible without the HTTP plugin");
     [center receiveQQSnapshot:NESnapshot(@"active")];
+    check(![[IKMusicCenter playerPluginStatus].lastObject containsString:@"旧版联动"], "working local plugin takes precedence");
+    [NSFileManager.defaultManager removeItemAtPath:legacy error:nil];
     check([center.recording[@"playSession"] isEqual:session] && center.bridgeLines.count == 5 &&
           [center.bridgeSource isEqual:@"neteaseLocal"] && [center.bridgeLyric isEqual:@"🌠星光"] && !center.bridgeLyricWords &&
           center.lyricReading.source == IKPlaybackClockMetadata, "NetEase original rows with both credits and late metadata, no session reset");

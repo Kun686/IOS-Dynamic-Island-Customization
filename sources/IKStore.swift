@@ -240,7 +240,10 @@ enum IKUpdateFeed {
         let access = try? JSONDecoder().decode(Access.self, from: data).access
         let plugins = try? JSONDecoder().decode(Plugins.self, from: data).plugins
         let validPlugins = plugins.flatMap { items in
-            items.count <= 12 && Set(items.map(\.id)).count == items.count &&
+            let ids = Set(items.map(\.id))
+            // A full 0.7.89 catalog (QQ + 11 custom entries) gains NetEase on upgrade.
+            let upgraded = items.count == 13 && ids.isSuperset(of: ["qqmusic", "netease"])
+            return (items.count <= 12 || upgraded) && ids.count == items.count &&
                 items.allSatisfy { $0.download != nil } ? items : nil
         }
         return Manifest(release: feed.release, avatarURL: (fields["avatarURL"] as? String).flatMap(httpsURL),

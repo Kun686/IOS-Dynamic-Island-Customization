@@ -223,35 +223,47 @@ struct BeadSettingsCapture {
         precondition(UIImage(named: "icon") != nil, "Use the shipping app icon for the update notice")
         let catalogFile = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: catalogFile) }
-        let catalog = IKUpdateCenter(pinned: address, build: 112, file: catalogFile, fetch: { _, _ in
-            IKUpdateFeed.Manifest(release: nil, plugins: [
-                IKPluginRelease(id: "qqmusic", name: "QQ 音乐", version: "0.6.7", notes: "逐字",
-                                sha256: String(repeating: "a", count: 64), file: "QM-YcLDD-0.6.7.deb"),
-                IKPluginRelease(id: "netease", name: "网易云音乐", version: "0.1.1", notes: "逐句",
-                                sha256: String(repeating: "b", count: 64), file: "NE-YcLDD-0.1.1.deb")
-            ])
-        })
-        func pluginLabels() throws -> String {
+        let qq = IKPluginRelease(id: "qqmusic", name: "QQ 音乐", version: "0.6.7", notes: "逐字",
+                                 sha256: String(repeating: "a", count: 64), file: "QM-YcLDD-0.6.7.deb")
+        let ne = IKPluginRelease(id: "netease", name: "网易云音乐", version: "0.1.1", notes: "逐句",
+                                 sha256: String(repeating: "b", count: 64), file: "NE-YcLDD-0.1.1.deb")
+        func catalog(_ items: [IKPluginRelease]) -> IKUpdateCenter {
+            IKUpdateCenter(pinned: address, build: 113, file: catalogFile, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: nil, plugins: items)
+            })
+        }
+        func pluginLabels(_ catalog: IKUpdateCenter) throws -> String {
             try renderedText(VStack { IKPluginDownloads() }.environmentObject(catalog).frame(width: 320)
                 .fixedSize(horizontal: false, vertical: true))
         }
-        let fallback = try pluginLabels()
+        let initial = catalog([qq, ne])
+        let fallback = try pluginLabels(initial)
         precondition(fallback.contains("下载QQ音乐插件QM-YcLDD") && fallback.contains("下载网易云音乐插件NE-YcLDD"), fallback)
-        await catalog.launch()
-        let published = try pluginLabels()
+        await initial.launch()
+        let published = try pluginLabels(initial)
         precondition(published.contains("QM-YcLDD-0.6.7.deb") && published.contains("NE-YcLDD-0.1.1.deb")
                      && !published.contains("下载网易云音乐插件") && !published.contains("下载QQ音乐插件"), published)
-        print("Rendered plugins: QQ and NetEase links before fetch, both DEB names after fetch at 320 pt passed")
+        for (present, missing) in [(qq, ne), (ne, qq)] {
+            await catalog([present]).launch()
+            let reopened = catalog([])
+            precondition(reopened.plugins == [present])
+            let labels = try pluginLabels(reopened)
+            let missingLabel = missing.id == "netease" ? "下载网易云音乐插件NE-YcLDD" : "下载QQ音乐插件QM-YcLDD"
+            let presentLabel = present.id == "qqmusic" ? "下载QQ音乐插件" : "下载网易云音乐插件"
+            precondition(labels.contains(present.downloadName!) && labels.contains(missingLabel)
+                         && !labels.contains(presentLabel), labels)
+        }
+        print("Rendered plugins: empty, both, cached QQ only and cached NetEase only at 320 pt passed")
         for required in [false, true] {
-            let policy = IKUpdateCenter(pinned: address, build: 111, version: "0.7.89", file: file, fetch: { _, _ in
-                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.90", build: 112, required: required,
+            let policy = IKUpdateCenter(pinned: address, build: 112, version: "0.7.90", file: file, fetch: { _, _ in
+                IKUpdateFeed.Manifest(release: IKRelease(version: "0.7.91", build: 113, required: required,
                           downloadURL: URL(string: "https://updates.example.test/island.tipa")!, notes: IKReleaseNotes.current.joined(separator: "\n")))
             })
             await policy.launch()
             let view = IKUpdateNotice(updates: policy).frame(width: 390, height: 700)
             let text = try renderedText(view)
-            guard text.contains("0.7.89→0.7.90"), text.contains("TrollStore"), text.contains("保留设置"),
-                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("网易云音乐歌词联动"), text.contains("原地开始填色"), text.contains("跳过此版本") == !required,
+            guard text.contains("0.7.90→0.7.91"), text.contains("TrollStore"), text.contains("保留设置"),
+                  text.contains("下载更新"), !text.contains("updates.example.test"), text.contains("切回已播歌曲"), text.contains("下载入口"), text.contains("跳过此版本") == !required,
                   text.contains("以后再说") == !required, !text.contains("更换站点"),
                   text.contains("当前版本已停止使用") == required, text.contains("重新检查") == required else {
                 throw NSError(domain: "Update notice", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
@@ -272,9 +284,9 @@ struct BeadSettingsCapture {
             precondition(reopened.contains("已打开下载页") && reopened.contains("TrollStore"))
             if !required {
                 await policy.check(manually: true)
-                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.89 (111)") }.frame(width: 390))
+                let about = try renderedText(VStack { IKAboutUpdateInfo(updates: policy, version: "0.7.90 (112)") }.frame(width: 390))
                 precondition(about.contains("灵动岛") && !about.contains("灵动岛美化") && !policy.offer && !about.contains("更新接口") && about.contains("检查更新") &&
-                             about.contains("查看新版详情") && !about.contains("下载更新") && !about.contains("网易云音乐歌词联动"))
+                             about.contains("查看新版详情") && !about.contains("下载更新") && !about.contains("切回已播歌曲"))
             }
         }
         let longNotes = (1...30).map { "第 \($0) 条更新说明" }.joined(separator: "\n")

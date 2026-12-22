@@ -207,12 +207,14 @@ typedef NS_ENUM(NSInteger, IKLineChange) {
     IKLineChangePush,   // 旧的一行向上滑出，新的一行从下面滑入
     IKLineChangeSeekForward,
     IKLineChangeSeekBack,
+    IKLineChangeLyricFade,
 };
 
 // Core Animation always stores CATransition under "transition", even when given "ik.lyricInk".
 static NSString *const IKLyricInkKey = @"transition";
 static const CFTimeInterval IKLyricStepDuration = 0.36;
 static const CFTimeInterval IKLyricFadeDuration = 0.24;
+static const CFTimeInterval IKTextFadeDuration = 0.30;
 static const CFTimeInterval IKLyricSeekDuration = 0.22;
 static const double IKLyricExitFraction = 0.55;
 static const double IKLyricEnterDelay = 0.18;
@@ -451,7 +453,8 @@ static void IKSetLyricLabelText(UILabel *label, NSString *text, CGFloat stroke) 
     BOOL animate = (!sameText || seek) && change != IKLineChangeNone && !self.followsStyleMorph && (self.window || self.hostVisible) && !self.hidden;
     BOOL push = change == IKLineChangePush || seek;
     BOOL stagger = change == IKLineChangePush && self.text.length && t.length;
-    CFTimeInterval duration = seek ? IKLyricSeekDuration : push ? IKLyricStepDuration : IKLyricFadeDuration;
+    CFTimeInterval duration = seek ? IKLyricSeekDuration : push ? IKLyricStepDuration :
+        change == IKLineChangeLyricFade ? IKLyricFadeDuration : IKTextFadeDuration;
     CAMediaTimingFunction *out = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     CAMediaTimingFunction *fade = stagger ? out : [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     CAMediaTimingFunction *motion = seek ? out : IKLyricEase();
@@ -1756,7 +1759,7 @@ static CGRect IKPlaybackViewFrame(UIView *view) {
     BOOL newCue = _lyricContextChanged || (!sameTimedCue && ![lyricRow.text isEqual:lyric ?: @""]);
     _lyricContextChanged = NO;
     IKLineChange change = self.lyricEffect == 0 ? IKLineChangeNone :
-        (self.lyricEffect == 2 || [self reduceGlassMotion] ? IKLineChangeFade : IKLineChangePush);
+        (self.lyricEffect == 2 || [self reduceGlassMotion] ? IKLineChangeLyricFade : IKLineChangePush);
     UIImageView *outgoing = newCue && change != IKLineChangeNone && self.textKind == IKTextKindLyric ? [self snapshotExpandedLyrics] : nil;
     CGRect oldViewport = _lyricViewport.frame;
     CGFloat fromY = NAN;

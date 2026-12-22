@@ -47,6 +47,17 @@ int main(void) { @autoreleasepool {
     NSArray *rows = IKNeteaseReadCharacters(lrc,wire(player.currentCharacterLyrics),NULL)[@"lines"];
     NSCAssert(([[rows valueForKey:@"text"] isEqual:@[@"第一行",@"最后一行"]]) &&
               !rows[0][@"words"] && !rows[1][@"words"], @"Sentence-only LRC");
+    // Return to the first song with its lyric already in the title field.
+    NSMutableDictionary *replay = [song mutableCopy];
+    replay[@"title"] = @"🌠星光";
+    replay[@"artist"] = @"测试 / 星图测试";
+    [player publish:replay at:7.3];
+    NSDictionary *first = readState(player,7.4,@"active");
+    NSDictionary *second = readState(player,7.7,@"active");
+    NSCAssert([first[@"song"][@"title"] isEqual:@"星图测试"] && [first[@"song"][@"artist"] isEqual:@"测试"] &&
+              ![first[@"binding_id"] isEqual:lrc[@"binding_id"]] && [first[@"binding_id"] isEqual:second[@"binding_id"]],
+              @"Replaying a known track returns its credit with one stable binding");
+    puts("NetEase producer replay A -> B -> A: composite title recovered, stable binding passed");
     [player setCaptureEnabled:NO];
     readState(player,8,@"recording_paused");
     puts("NCLPlayback -> JSON -> YcLDD: six states, YRC groups, LRC, original only, binding and switch passed");

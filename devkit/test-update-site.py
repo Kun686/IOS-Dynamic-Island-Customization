@@ -673,12 +673,23 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105, 106, 107, 108, 109, 110, 111)
+            assert old_build in (103, 104, 105, 106, 107, 108, 109, 110, 111, 112)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6, 110: 6, 111: 6}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6, 110: 6, 111: 6, 112: 6}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
+            if old_build == 111:
+                # The last QQ-only site allowed eleven custom players alongside QQ.
+                package = (site / "plugins/QM-YcLDD-0.6.7.deb").read_bytes()
+                db.executemany("INSERT INTO plugins(id,name,version,help,notes,digest,content,published,revision) "
+                               "VALUES (?,?,?,?,?,?,?,?,?)",
+                               [(f"player{i}", "测试播放器", "1", "测试", "更新", hashlib.sha256(package).hexdigest(),
+                                 package, 1, 1) for i in range(11)])
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
+        if old_build == 111:
+            with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
+                old_ids = {p["id"] for p in json.load(response)["plugins"]}
+                assert len(old_ids) == 12 and "qqmusic" in old_ids and "netease" not in old_ids
         if old_build >= 109:
             old_phrase = re.search(r"^初始使用口令 (\S+)$", Path(old_login).read_text(), re.M)[1]
             assert activate(base, old_phrase)["allowed"]
@@ -695,6 +706,9 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
             assert any(p["file"] == "NE-YcLDD-0.1.1.deb" for p in after["plugins"])
+            if old_build == 111:
+                assert len(after["plugins"]) == 13 and {p["id"] for p in after["plugins"]} == old_ids | {"netease"}
+                print("Upgrade from full 111 catalog: all 12 players retained, NetEase added as 13th")
             assert after["access"]["enabled"] and not after["access"]["allowed"]
             if old_build >= 109:
                 assert activate(base, old_phrase)["allowed"]
@@ -806,7 +820,7 @@ def main():
                     db.execute("INSERT INTO activity (stamp,kind,address,model,os,version,build) "
                                "VALUES (?, 'download', '192.0.2.10', 'iPhone', '17.0', ?, ?)", (now, version, build))
                     db.execute("UPDATE totals SET downloads=1")
-                fixture = base64.b64encode(package_fixture(113)).decode()
+                fixture = base64.b64encode(package_fixture(114)).decode()
                 subprocess.run([sys.argv[3], base + "/", sys.argv[4]],
                                env=dict(os.environ, IK_LAYOUT_PASSWORD=password, IK_LAYOUT_PACKAGE=fixture),
                                check=True, timeout=50)

@@ -242,6 +242,8 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 }
 
 @interface IKMusicCenter ()
+// The accepted credit and its provenance belong together. qqSnapshot can already
+// describe the next song while MediaRemote is still publishing the previous one.
 @property(nonatomic, copy) NSDictionary *linkCredit, *lastInfo;
 @property(nonatomic, copy) NSString *previousNeteaseBinding;
 // One active local player at a time. The qq-prefixed state is shared by both protocols.
@@ -626,20 +628,25 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     NSDictionary *song = snapshot[@"song"] ?: snapshot[@"observed_song"];
     NSString *artist = IKLyricString(song[@"artist"],512), *title = IKLyricString(song[@"title"],512);
     if (!artist || !title) return;
-    NSDictionary *credit = @{@"artist":artist, @"title":title};
-    if ([credit isEqual:self.linkCredit]) return;
+    double ms = IKNumber(snapshot[@"duration_ms"]);
+    if (ms <= 0) ms = IKNumber(snapshot[@"observed_playback"][@"duration_ms"]);
+    double seconds = IKNumber(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoDuration]);
+    if (ms > 0 && seconds > 0 && fabs(ms/1000 - seconds) >= 1) return;
+    NSDictionary *credit = @{@"artist":artist, @"title":title, @"duration":@(ms/1000),
+                             @"binding":snapshot[@"binding_id"] ?: @""};
     NSString *rawArtist = IKLyricString(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoArtist],512);
+    NSString *rawTitle = IKLyricString(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoTitle],512);
     BOOL was = IKNeteaseResolveCredit(nil,rawArtist,self.linkCredit,NULL) != nil;
     BOOL now = IKNeteaseResolveCredit(nil,rawArtist,credit,NULL) != nil;
     BOOL agrees = [self.recording[@"title"] isEqual:title] && [self.recording[@"artist"] isEqual:artist];
-    // A delayed reply from the previous song must not relabel a new system track.
-    double ms = IKNumber(snapshot[@"duration_ms"]);
-    double seconds = IKNumber(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoDuration]);
-    if (ms > 0 && seconds > 0 && fabs(ms/1000 - seconds) >= 1) return;
     if (!agrees && [self.previousNeteaseBinding isEqual:snapshot[@"binding_id"]]) return;
-    if (!now && !agrees && !was) return;
+    // A match for the OLD composite alone proves nothing about the incoming song,
+    // even when the durations coincide. Wait for its own metadata or composite.
+    BOOL plain = [rawTitle isEqual:title] && [rawArtist isEqual:artist];
+    if (!now && !agrees && !(was && plain)) return;
+    if ([credit isEqual:self.linkCredit]) return;
     self.linkCredit = credit;
-    if ((now && !agrees) || (was && !now)) {
+    if (!agrees) {
         [self.tracker observe:nil album:nil queueIndex:nil position:nil bundle:nil];
         self.pairedBase = nil;
         [self applyInfo:self.lastInfo playing:self.isPlaying];
@@ -847,7 +854,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
     if (provider) status[@"netProvider"] = provider;
     NSDictionary *link = [self qqLinkStatus];
     if (link) status[IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? @"neteaseLink" : @"qqLink"] = link;
-    if (self.linkCredit) status[@"neteaseCredit"] = self.linkCredit;
+    if (self.linkCredit) status[@"neteaseCredit"] = @{@"artist":self.linkCredit[@"artist"], @"title":self.linkCredit[@"title"]};
     [self.activeRecordingPublisher publishSnapshot:status];
 }
 
@@ -1630,10 +1637,12 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
             NSNumber *slot = info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoQueueIndex];
             NSDictionary *plain = IKSystemTrack(info,self.mediaApplicationID,NULL,nil);
             double duration = [plain[@"duration"] doubleValue];
+            double creditDuration = [self.linkCredit[@"duration"] doubleValue];
+            if (creditDuration <= 0) creditDuration = self.duration;
             if ((self.queueIndex && [slot isKindOfClass:NSNumber.class] && ![slot isEqual:self.queueIndex]) ||
                 IKConflictingRecordingIDs(self.recording,plain) ||
-                (duration > 0 && self.duration > 0 && fabs(duration-self.duration) >= 1)) {
-                self.previousNeteaseBinding = self.qqSnapshot[@"binding_id"];
+                (duration > 0 && creditDuration > 0 && fabs(duration-creditDuration) >= 1)) {
+                self.previousNeteaseBinding = self.linkCredit[@"binding"];
                 self.linkCredit = nil;
             }
         }
@@ -2161,6 +2170,15 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
             NSString *state = netease ? IKNeteaseStateMessage(link[@"state"]) : QLSStateMessage(link[@"state"]);
             NSString *timing = [link[@"ready"] boolValue]
                 ? ([link[@"wordLines"] unsignedIntegerValue] ? @" · 逐字时间轴" : @" · 逐句时间轴") : @"";
+            // A failed loopback connection says nothing about an installed legacy adapter.
+            if (netease && ![link[@"ready"] boolValue] &&
+                [@[@"connecting", @"connection_error", @"reconnecting", @"invalid_response",
+                   @"plugin_upgrade_required"] containsObject:link[@"state"] ?: @""]) {
+                NSString *path = IKPlayerLyricsPath(bid);
+                NSDictionary *legacy = path ? IKSnapshot(IKAdjacentFile(path,IKNativeSyncName)) : nil;
+                NSString *brief = IKNativeSyncBrief(legacy,bid,wall);
+                if (brief) state = [NSString stringWithFormat:@"旧版联动%@。NE-YcLDD：%@",brief,state];
+            }
             [lines addObject:[NSString stringWithFormat:@"%@：%@%@", names[bid], state, timing]];
             continue;
         }

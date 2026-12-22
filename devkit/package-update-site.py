@@ -30,7 +30,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "新增网易云音乐歌词联动，可在「歌词」里下载插件。\n换句时新旧歌词错开淡入淡出，间奏结束时歌词原地开始填色。", "sha256": digest}
+               "notes": "修复网易云音乐切回已播歌曲时，歌名显示成歌词、整首歌词不同步的问题。\n插件列表不全时也能找到 QQ 音乐和网易云音乐的下载入口。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'accessHash'=>password_hash($data['passphrase'], PASSWORD_DEFAULT), 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""

@@ -2011,12 +2011,12 @@ struct IKPluginDownloads: View {
     @EnvironmentObject private var updates: IKUpdateCenter
 
     var body: some View {
-        if updates.plugins.isEmpty, let plugin = IKUpdateFeed.qqPluginURL {
+        if !updates.plugins.contains(where: { $0.id == "qqmusic" }), let plugin = IKUpdateFeed.qqPluginURL {
             Link(destination: plugin) {
                 Label("下载 QQ 音乐插件 QM-YcLDD", systemImage: "arrow.down.circle")
             }
         }
-        if updates.plugins.isEmpty, let plugin = IKUpdateFeed.neteasePluginURL {
+        if !updates.plugins.contains(where: { $0.id == "netease" }), let plugin = IKUpdateFeed.neteasePluginURL {
             Link(destination: plugin) {
                 Label("下载网易云音乐插件 NE-YcLDD", systemImage: "arrow.down.circle")
             }
@@ -2390,10 +2390,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "新增网易云音乐歌词联动，可在「歌词」里下载插件。",
-        "换句时新旧歌词错开淡入淡出，间奏结束时歌词原地开始填色。",
+        "修复网易云音乐切回已播歌曲时，歌名显示成歌词、整首歌词不同步的问题。",
+        "插件列表不全时也能找到 QQ 音乐和网易云音乐的下载入口。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.90", "新增网易云音乐歌词联动，优化换句和间奏结束时的填色过渡"),
         ("0.7.89", "QQ 音乐联动插件更名为 QM-YcLDD，手写启动链接改用 ycldd://on"),
         ("0.7.88", "应用和安装包统一使用「灵动岛」名称"),
         ("0.7.87", "减少横屏通知对触控的干扰，支持联动插件更新和授权码激活"),

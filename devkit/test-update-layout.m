@@ -64,14 +64,14 @@ static BOOL checkUploadPreview(WebView *web, NSString *preview) {
     if (preview && !savePreview(web, preview)) return NO;
     NSString *result = [web stringByEvaluatingJavaScriptFromString:
         @"(function(){const form=document.querySelector('.publish-grid'), box=form.elements.confirm_required;"
-        "if(!box.required || box.checked || !document.querySelector('#impact').innerText.includes('构建 113'))return false;"
+        "if(!box.required || box.checked || !document.querySelector('#impact').innerText.includes('构建 114'))return false;"
         "const detail=form.querySelector('.inspection'), notes=form.elements.notes;"
-        "if(form.elements.version.value!=='0.8.0' || form.elements.build.value!=='113' || !form.elements.version.readOnly || notes.value || !notes.required || !detail.innerText.includes('0.8.0') || "
+        "if(form.elements.version.value!=='0.8.0' || form.elements.build.value!=='114' || !form.elements.version.readOnly || notes.value || !notes.required || !detail.innerText.includes('0.8.0') || "
         "!detail.innerText.includes('download.php?file=') || form.elements.reviewed_sha.value.length!==64)return false;"
         "form.elements.mode[0].click();if(notes.value || form.querySelector('.action').disabled)return false;"
         "notes.value='我的新稿';form.elements.mode[1].click();"
         "box.click();const fields=new FormData(form);form.querySelector('.clear-file').click();"
-        "return fields.get('reviewed_build')==='113' && fields.get('confirm_required')==='1' && "
+        "return fields.get('reviewed_build')==='114' && fields.get('confirm_required')==='1' && "
         "notes.value==='我的新稿' && !box.checked && !new FormData(form).has('reviewed_build');})()"];
     return [result isEqualToString:@"true"];
 }
@@ -151,7 +151,7 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
                 if (!savePreview(web, [folder stringByAppendingPathComponent:@"必须更新-手机.png"])) return NO;
             }
             NSString *preview = !light && width == 1100 ? [folder stringByAppendingPathComponent:@"必须更新-深色.png"] : nil;
-            if (!checkUploadPreview(web, preview)) { NSLog(@"Build 113 upload preview failed at %ld", (long)width); return NO; }
+            if (!checkUploadPreview(web, preview)) { NSLog(@"Build 114 upload preview failed at %ld", (long)width); return NO; }
             NSString *expanded = [web stringByEvaluatingJavaScriptFromString:
                 @"document.querySelectorAll('summary').forEach(el=>el.click());"
                 "document.querySelector('input[name=build]').offsetHeight>0 && document.querySelector('input[name=system_support]').offsetHeight>0 && "
@@ -162,7 +162,7 @@ static BOOL checkConsole(NSURL *url, NSString *folder, NSAppearance *appearance,
     [web stringByEvaluatingJavaScriptFromString:@"document.querySelector('.signout').click()"];
     if (!waitForPage(web, @"document.querySelector('.login') && document.readyState")) return NO;
     [web close];
-    printf("WebKit admin %ld %s: browser login, navigation, 8 pages, mandatory warning, package build 113, confirmation reset and expanded inputs passed\n",
+    printf("WebKit admin %ld %s: browser login, navigation, 8 pages, mandatory warning, package build 114, confirmation reset and expanded inputs passed\n",
            (long)width, light ? "light" : "dark");
     return YES;
 }

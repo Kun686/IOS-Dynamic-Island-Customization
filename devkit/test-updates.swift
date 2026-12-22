@@ -220,6 +220,23 @@ struct UpdateTests {
         let netease = IKPluginRelease(id: "netease", name: "网易云音乐", version: "0.1.1", notes: "更新", sha256: hash,
                                       file: "NE-YcLDD-0.1.1.deb")
         precondition(netease.downloadName == "NE-YcLDD-0.1.1.deb" && netease.download == IKUpdateFeed.neteasePluginURL)
+        func decodedPlugins(_ items: [IKPluginRelease]) throws -> [IKPluginRelease]? {
+            let list = try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))
+            let bytes = try JSONSerialization.data(withJSONObject: ["schema":1,"appId":IKUpdateFeed.appID,
+                                                                     "release":NSNull(),"plugins":list])
+            return try IKUpdateFeed.decode(bytes).plugins
+        }
+        let custom = (1...11).map {
+            IKPluginRelease(id: "player\($0)", name: "播放器", version: "1", notes: "更新", sha256: hash)
+        }
+        let full = [qq, netease] + custom
+        let upgraded = try decodedPlugins(full)
+        precondition(upgraded == full)
+        for invalid in [full + [plugin], [qq, qq] + custom, [qq, plugin] + custom] {
+            let rejected = try decodedPlugins(invalid)
+            precondition(rejected == nil)
+        }
+        print("Plugin manifest: QQ + NetEase + 11 existing players accepted, excess or duplicate entries rejected")
         for name in ["../qm-0.6.7.deb", "QM-YcLDD-0.6.8.deb", "https://example.test/q-0.6.7.deb"] {
             qq.file = name
             precondition(qq.downloadName == nil && qq.download == IKUpdateFeed.qqPluginURL)

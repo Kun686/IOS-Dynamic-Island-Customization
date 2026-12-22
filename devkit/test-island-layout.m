@@ -1103,6 +1103,15 @@ static void verifyLineChanges(void) {
     check([[band animationForKey:@"transition"] isKindOfClass:CATransition.class], "single row preview changes ink without movement");
     island.lyricEffect = 0;
     check(![band animationForKey:@"transition"], "disabling effects cancels the ink transition");
+    [island setTitle:@"歌曲标题" subtitle:@"歌手" playing:YES];
+    check(near([live.layer animationForKey:@"ik.lineFade"].duration,0.30,0.001), "track heading keeps its 300 ms fade");
+    UIView *body = [island valueForKey:@"row2"];
+    [body setValue:@YES forKey:@"hostVisible"];
+    body.hidden = NO;
+    [island setNotifTitle:@"通知标题" message:@"通知正文"];
+    check(near([live.layer animationForKey:@"ik.lineFade"].duration,0.30,0.001) &&
+          near([[body valueForKeyPath:@"track.layer"] animationForKey:@"ik.lineFade"].duration,0.30,0.001),
+          "notification title and body keep their 300 ms fade");
 }
 
 // t is normalized spatial progress, independent of the chosen timing curve.
