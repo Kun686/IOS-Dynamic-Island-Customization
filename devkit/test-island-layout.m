@@ -947,7 +947,165 @@ static void verifyLyricInk(UIView *row) {
           "rendered sung glyphs are blue on the left and unsung glyphs orange on the right");
 }
 
-// At 0, 0.5 and 1 the installed symmetric easing has the same values as t.
+// Invert the timing function's x coordinate so wall-clock frames use the installed ease.
+static CGFloat cubic(CGFloat t, CGFloat a, CGFloat b) {
+    CGFloat s = 1-t;
+    return 3*s*s*t*a + 3*s*t*t*b + t*t*t;
+}
+
+static CGFloat timedFraction(CAMediaTimingFunction *curve, CGFloat progress) {
+    if (progress <= 0 || progress >= 1) return MAX(0, MIN(1,progress));
+    float a[2], b[2];
+    [curve getControlPointAtIndex:1 values:a];
+    [curve getControlPointAtIndex:2 values:b];
+    CGFloat lo = 0, hi = 1;
+    for (NSUInteger step=0; step<25; ++step) {
+        CGFloat t = (lo+hi)/2;
+        if (cubic(t,a[0],b[0]) < progress) lo = t;
+        else hi = t;
+    }
+    return cubic((lo+hi)/2,a[1],b[1]);
+}
+
+static CGFloat sampleLine(CABasicAnimation *a, CFTimeInterval time) {
+    CGFloat t = timedFraction(a.timingFunction, (time-a.beginTime)/a.duration);
+    return [a.fromValue doubleValue]*(1-t) + [a.toValue doubleValue]*t;
+}
+
+static void lineFrames(UIView *row, UIView *old, UIView *live, BOOL previous) {
+    NSString *folder = NSProcessInfo.processInfo.environment[@"IK_LINE_FRAMES"];
+    if (!folder.length) return;
+    CABasicAnimation *exit = (id)[old.layer animationForKey:@"ik.ghostFade"];
+    CABasicAnimation *up = (id)[old.layer animationForKey:@"ik.ghostRise"];
+    CABasicAnimation *enter = (id)[live.layer animationForKey:@"ik.lineFade"];
+    CABasicAnimation *rise = (id)[live.layer animationForKey:@"ik.lineRise"];
+    CAMediaTimingFunction *legacy = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    double duration = previous ? 0.30 : rise.duration;
+    CGFloat w = ceil(row.bounds.size.width) + 90, h = 61;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 2;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w,5*h+48) format:format];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    UIImage *sheet = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor colorWithWhite:0.12 alpha:1] setFill];
+        UIRectFill(CGRectMake(0,0,w,5*h+48));
+        NSString *title = previous ? @"原参数 · 同步淡入淡出" : @"新参数 · 错开淡入淡出";
+        [title drawAtPoint:CGPointMake(13,11) withAttributes:@{NSFontAttributeName:[UIFont boldSystemFontOfSize:14],NSForegroundColorAttributeName:UIColor.whiteColor}];
+        for (int i=0; i<5; ++i) {
+            CGFloat t = i/4.0, y = 42+i*h;
+            double time = up.beginTime + duration*t;
+            CGFloat f = timedFraction(legacy,t);
+            old.layer.opacity = previous ? 1-f : sampleLine(exit,time);
+            live.layer.opacity = previous ? f : sampleLine(enter,time);
+            CGFloat dy = [rise.fromValue doubleValue];
+            old.layer.transform = CATransform3DMakeTranslation(0,previous ? -dy*f : sampleLine(up,time),0);
+            live.layer.transform = CATransform3DMakeTranslation(0,previous ? dy*(1-f) : sampleLine(rise,time),0);
+            NSString *stamp = [NSString stringWithFormat:@"%.0f ms",duration*t*1000];
+            [stamp drawAtPoint:CGPointMake(12,y+18) withAttributes:@{NSFontAttributeName:[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium],NSForegroundColorAttributeName:UIColor.lightGrayColor}];
+            [[UIColor blackColor] setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(66,y,w-76,50) cornerRadius:25] fill];
+            CGContextSaveGState(ctx.CGContext);
+            CGContextTranslateCTM(ctx.CGContext,73,y+25-row.bounds.size.height/2);
+            [row.layer renderInContext:ctx.CGContext];
+            CGContextRestoreGState(ctx.CGContext);
+        }
+    }];
+    old.layer.opacity = live.layer.opacity = 1;
+    old.layer.transform = live.layer.transform = CATransform3DIdentity;
+    [CATransaction commit];
+    NSString *name = previous ? @"单行换句-原参数.png" : @"单行换句-新参数.png";
+    check([UIImagePNGRepresentation(sheet) writeToFile:[folder stringByAppendingPathComponent:name] atomically:YES], "five timed frames");
+}
+
+// Detached Catalyst views have no render server. Give the real row a known intermediate presentation.
+@interface IKSampleTrackLayer : CALayer
+@property(nonatomic,strong) IKSampleTrackLayer *sample;
+@end
+@implementation IKSampleTrackLayer
+- (instancetype)presentationLayer { return self.sample ?: [super presentationLayer]; }
+@end
+@interface IKSampleTrack : UIView @end
+@implementation IKSampleTrack
++ (Class)layerClass { return IKSampleTrackLayer.class; }
+@end
+
+static void verifyLineChanges(void) {
+    IKMotionFixture *island = [[IKMotionFixture alloc] initWithFrame:CGRectMake(0,0,328,54)];
+    island.state = IKStateLyric;
+    island.lyricLines = 1;
+    island.lyricAlignment = 1;
+    island.lyricEffect = 1;
+    island.lyricColor = UIColor.whiteColor;
+    island.lyricBaseColor = UIColor.whiteColor;
+    island.fixtureVisible = YES;
+    void (^show)(NSString *) = ^(NSString *text) {
+        [island setLyric:text title:@"测试" lineDuration:3 elapsed:0 playing:NO];
+        [island layoutIfNeeded];
+    };
+    show(@"星光铺满来时的路");
+    show(@"海风轻轻掠过耳边");
+    UIView *row = [island valueForKey:@"row1"], *live = [row valueForKey:@"track"], *old = [row valueForKey:@"ghost"];
+    CABasicAnimation *exit = (id)[old.layer animationForKey:@"ik.ghostFade"];
+    CABasicAnimation *up = (id)[old.layer animationForKey:@"ik.ghostRise"];
+    CABasicAnimation *enter = (id)[live.layer animationForKey:@"ik.lineFade"];
+    CABasicAnimation *rise = (id)[live.layer animationForKey:@"ik.lineRise"];
+    check(exit && up && enter && rise && near(rise.duration,0.36,0.0001) && near(rise.duration,up.duration,0.0001) &&
+          near(exit.duration,0.55*rise.duration,0.0001) && near(enter.duration,0.62*rise.duration,0.0001) &&
+          [exit.fillMode isEqual:kCAFillModeForwards] && !exit.removedOnCompletion && [enter.fillMode isEqual:kCAFillModeBackwards],
+          "new and departing rows carry four explicit transitions");
+    check(near(rise.beginTime,up.beginTime,0.0001) && near(up.beginTime,exit.beginTime,0.0001) &&
+          near(enter.beginTime-up.beginTime,0.18*up.duration,0.0001) &&
+          near([rise.fromValue doubleValue],-[up.toValue doubleValue],0.01), "one clock and delayed incoming opacity");
+    double peak = 0;
+    for (int i=0; i<=1000; i++) {
+        double ts = up.beginTime + up.duration*i/1000;
+        peak = MAX(peak,MIN(sampleLine(exit,ts),sampleLine(enter,ts)));
+        check(near(sampleLine(rise,ts)-sampleLine(up,ts),[rise.fromValue doubleValue],0.01), "constant spacing throughout line push");
+    }
+    check(peak<=0.35 && peak>0.15, "avoid overlap without flashing an empty row");
+    printf("Line push: 1001 samples, peak simultaneous opacity %.3f, duration %.0f ms\n",peak,rise.duration*1000);
+    lineFrames(row,old,live,YES);
+    lineFrames(row,old,live,NO);
+    IKSampleTrack *proxy = [[IKSampleTrack alloc] initWithFrame:live.frame];
+    IKSampleTrackLayer *layer = (id)proxy.layer;
+    layer.sample = [IKSampleTrackLayer layer];
+    layer.sample.opacity = 0.43;
+    layer.sample.transform = CATransform3DMakeTranslation(-3,3.25,0);
+    [row setValue:proxy forKey:@"track"];
+    show(@"打断时的下一句");
+    old = [row valueForKey:@"ghost"];
+    exit = (id)[old.layer animationForKey:@"ik.ghostFade"];
+    up = (id)[old.layer animationForKey:@"ik.ghostRise"];
+    check(near([exit.fromValue doubleValue],0.43,0.001) && near([up.fromValue doubleValue],3.25,0.001),
+          "an interrupted single line departs at the actual presented position and opacity");
+    [row setValue:live forKey:@"track"];
+    for (int mode=0; mode<2; mode++) {
+        island.reduced = mode == 1;
+        island.lyricEffect = mode ? 1 : 2;
+        show(mode ? @"减弱动态效果" : @"只淡入");
+        old = [row valueForKey:@"ghost"];
+        enter = (id)[live.layer animationForKey:@"ik.lineFade"];
+        exit = (id)[old.layer animationForKey:@"ik.ghostFade"];
+        check(enter && exit && near(enter.duration,0.24,0.001) && enter.duration == exit.duration &&
+              near(enter.beginTime,exit.beginTime,0.0001) && ![live.layer animationForKey:@"ik.lineRise"] &&
+              ![old.layer animationForKey:@"ik.ghostRise"], "fade and reduce motion use only a crossfade");
+    }
+    island.reduced = NO;
+    island.lyricEffect = 0;
+    show(@"关闭动效");
+    check(![row valueForKey:@"ghost"] && ![live.layer animationForKey:@"ik.lineRise"] && ![live.layer animationForKey:@"ik.lineFade"],
+          "no transition with effects off");
+    island.lyricEffect = 1;
+    [island setUpcomingLyric:@"预告开唱" title:@"测试" artist:nil];
+    show(@"预告开唱");
+    CALayer *band = [[island valueForKey:@"lyricViewport"] isHidden] ? row.layer : [[island valueForKey:@"lyricViewport"] layer];
+    check([[band animationForKey:@"transition"] isKindOfClass:CATransition.class], "single row preview changes ink without movement");
+    island.lyricEffect = 0;
+    check(![band animationForKey:@"transition"], "disabling effects cancels the ink transition");
+}
+
+// t is normalized spatial progress, independent of the chosen timing curve.
 static void sampleLyricAnimations(CALayer *layer, CGFloat t) {
     CABasicAnimation *fade = (id)[layer animationForKey:@"ik.lyricFade"];
     CABasicAnimation *move = (id)[layer animationForKey:@"ik.lyricMove"];
@@ -987,9 +1145,11 @@ static void recordLyricFrames(IKIslandView *island, UIView *clip, CGRect oldRow,
     UIImage *sheet = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         [[UIColor colorWithWhite:0.13 alpha:1] setFill];
         UIRectFill(CGRectMake(0, 0, size.width + 20, 3*panel + 10));
-        NSArray *captions = @[@"换句开始", @"过渡中点 · 150 ms", @"换句结束 · 300 ms"];
+        NSArray *captions = @[@"换句开始", @"过渡中点 · 180 ms", @"换句结束 · 360 ms"];
+        CABasicAnimation *motion = (id)[[[island valueForKey:@"lyricContent"] layer] animationForKey:@"ik.lyricMove"];
+        check(motion && near(motion.duration,0.36,0.001), "expanded step shares the single-line duration");
         for (NSUInteger i = 0; i < 3; i++) {
-            CGFloat t = i / 2.0;
+            CGFloat t = timedFraction(motion.timingFunction,i / 2.0);
             sampleLyricAnimations(clip.layer, t);
             CGRect frame = CGRectOffset(oldRow, t*(newRow.origin.x-oldRow.origin.x), t*(newRow.origin.y-oldRow.origin.y));
             [ink addObject:@(lyricInkInRect(clip.layer, frame))];
@@ -1003,7 +1163,7 @@ static void recordLyricFrames(IKIslandView *island, UIView *clip, CGRect oldRow,
     ((UIView *)[island valueForKey:@"outgoingLyrics"]).layer.transform = CATransform3DIdentity;
     [CATransaction commit];
     double start = ink[0].doubleValue, middle = ink[1].doubleValue, end = ink[2].doubleValue;
-    fprintf(stderr, "Retained lyric ink at 0/150/300ms: %.0f / %.0f / %.0f (mid/end %.3f)\n", start, middle, end, middle/end);
+    fprintf(stderr, "Retained lyric ink at 0/180/360ms: %.0f / %.0f / %.0f (mid/end %.3f)\n", start, middle, end, middle/end);
     if (path.length) check([UIImagePNGRepresentation(sheet) writeToFile:path atomically:YES], "write the three expanded-lyric frames");
     check(end > 100 && near(start/end, 1, 0.06) && near(middle/end, 1, 0.06),
           "a retained neighbor maintains its ink throughout the slide");
@@ -1899,6 +2059,7 @@ static void writeCodeClip(IKCodeDisplayStyle style) {
 int main(void) { @autoreleasepool {
     verifyCornerTransit();
     verifyAdaptiveLyrics();
+    verifyLineChanges();
     verifyLyricChanges();
     verifyCodeLayout();
     verifyCodeReels();

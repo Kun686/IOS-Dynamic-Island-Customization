@@ -101,6 +101,7 @@ def exercise(base, password, client, database):
     assert 'href="plugin.php?id=qqmusic"' in request("/")
     assert "QM-YcLDD-0.6.7.deb" in request("/")
     assert json.loads(request("/api.php"))["plugins"][0]["file"] == "QM-YcLDD-0.6.7.deb"
+    assert 'href="plugin.php?id=netease"' in request("/") and "NE-YcLDD-0.1.1.deb" in request("/")
     check_plugin(base)
     request("/plugin.php?id=other", expected=404)
     request("/plugin.php?id=qqmusic", method="POST", expected=405)
@@ -221,6 +222,18 @@ def check_plugin(base):
         assert not response.read() and int(response.headers["Content-Length"]) == len(data)
         assert response.headers.get_filename() == "QM-YcLDD-0.6.7.deb"
     print(f"QQ music DEB: GET, HEAD, filename and original SHA-256 passed, {len(data)} bytes")
+    path = base + "/plugin.php?id=netease"
+    name = "NE-YcLDD-0.1.1.deb"
+    digest = "b8c3dc75e363130163668785cc3d4700ba9935efb54f4885dcc853298fad936b"
+    for method in ("GET", "HEAD"):
+        with urllib.request.urlopen(urllib.request.Request(path, method=method), timeout=5) as response:
+            assert response.headers.get_filename() == name and int(response.headers["Content-Length"]) == 130180
+            body = response.read()
+            assert (hashlib.sha256(body).hexdigest() == digest if method == "GET" else body == b"")
+    with urllib.request.urlopen(base + "/api.php", timeout=5) as response:
+        plugin = next(p for p in json.load(response)["plugins"] if p["id"] == "netease")
+        assert plugin["file"] == name and plugin["version"] == "0.1.1" and plugin["sha256"] == digest
+    print("NetEase DEB: GET, HEAD, manifest, original SHA-256 and filename passed, 130180 bytes")
 
 
 def activate(base, code, status=200, key="a", device="98d008fd-6b86-418c-ba12-b8ae2ffa3acf"):
@@ -321,9 +334,15 @@ def check_management(base, request, fields, database, draft):
     assert "文字修订" in request("/") and "QM-YcLDD-0.6.8.deb" in request("/")
     assert downloaded_name("qqmusic") == "QM-YcLDD-0.6.8.deb"
     publish(dict(plugin,plugin_id="newplayer",name="测试播放器",revision=-1),files=upload)
-    assert len(feed()["plugins"])==2 and request("/plugin.php?id=newplayer",binary=True)==updated
+    assert len(feed()["plugins"])==3 and request("/plugin.php?id=newplayer",binary=True)==updated
     assert downloaded_name("newplayer") == "newplayer-0.6.8.deb"
-    print("Plugin updates: bad/same file rejected, new DEB, conflict, notes edit and second player passed")
+    original_ne = request("/plugin.php?id=netease", binary=True)
+    updated_ne = original_ne[:24] + b"1700000000  " + original_ne[36:]
+    publish(dict(plugin, plugin_id="netease", name="网易云音乐", version="0.1.2"),
+            files={"deb": ("different-name.deb", updated_ne)})
+    assert downloaded_name("netease") == "NE-YcLDD-0.1.2.deb" and request("/plugin.php?id=netease", binary=True) == updated_ne
+    assert downloaded_name("qqmusic") == "QM-YcLDD-0.6.8.deb"
+    print("Plugin updates: invalid/same file, conflicts, notes, QQ, NetEase, third player passed")
 
     assert "编辑与撤回" in panel("publish") and 'name="version" value="0.7.81"' in panel("publish")
     pkg = package_fixture(103)
@@ -654,9 +673,9 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             before = json.load(response)["release"]
             old_build = before["build"]
-            assert old_build in (103, 104, 105, 106, 107, 108, 109, 110)
+            assert old_build in (103, 104, 105, 106, 107, 108, 109, 110, 111)
         with sqlite3.connect(site / "data/releases.sqlite3") as db:
-            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6, 110: 6}[old_build],)
+            assert db.execute("PRAGMA user_version").fetchone() == ({103: 2, 104: 3, 105: 4, 106: 4, 107: 4, 108: 5, 109: 6, 110: 6, 111: 6}[old_build],)
             published = db.execute("SELECT published_at FROM release").fetchone()[0] if old_build >= 105 else None
             db.execute("UPDATE site SET avatar_url='https://images.example.test/p.png', avatar_revision=4")
             db.execute("UPDATE release SET required=1")
@@ -675,6 +694,7 @@ def upgrade_deployed_site(tmp, env, old_zip, old_login, new_zip):
         check_browser_login(base, secret)
         with urllib.request.urlopen(base + "/api.php", timeout=6) as response:
             after = json.load(response)
+            assert any(p["file"] == "NE-YcLDD-0.1.1.deb" for p in after["plugins"])
             assert after["access"]["enabled"] and not after["access"]["allowed"]
             if old_build >= 109:
                 assert activate(base, old_phrase)["allowed"]
@@ -786,7 +806,7 @@ def main():
                     db.execute("INSERT INTO activity (stamp,kind,address,model,os,version,build) "
                                "VALUES (?, 'download', '192.0.2.10', 'iPhone', '17.0', ?, ?)", (now, version, build))
                     db.execute("UPDATE totals SET downloads=1")
-                fixture = base64.b64encode(package_fixture(112)).decode()
+                fixture = base64.b64encode(package_fixture(113)).decode()
                 subprocess.run([sys.argv[3], base + "/", sys.argv[4]],
                                env=dict(os.environ, IK_LAYOUT_PASSWORD=password, IK_LAYOUT_PACKAGE=fixture),
                                check=True, timeout=50)

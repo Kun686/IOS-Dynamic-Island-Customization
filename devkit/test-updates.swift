@@ -193,6 +193,7 @@ struct UpdateTests {
         let feed = "https://updates.example.test/releases/api.php?channel=stable"
         let home = URL(string: "https://updates.example.test/releases/")!
         precondition(IKUpdateFeed.sitePage(feed) == home)
+        precondition(IKUpdateFeed.neteasePluginURL?.absoluteString == "https://sq.momowa.cn/plugin.php?id=netease")
         precondition(IKUpdateFeed.qqPluginURL?.absoluteString == "https://sq.momowa.cn/plugin.php?id=qqmusic")
         precondition(IKUpdateFeed.pluginsPage?.absoluteString == "https://sq.momowa.cn/#plugins")
         let hash = String(repeating: "b", count: 64)
@@ -216,6 +217,9 @@ struct UpdateTests {
         var qq = IKPluginRelease(id: "qqmusic", name: "QQ 音乐", version: "0.6.7", notes: "更新", sha256: hash,
                                  file: "QM-YcLDD-0.6.7.deb")
         precondition(qq.downloadName == "QM-YcLDD-0.6.7.deb" && qq.download == IKUpdateFeed.qqPluginURL)
+        let netease = IKPluginRelease(id: "netease", name: "网易云音乐", version: "0.1.1", notes: "更新", sha256: hash,
+                                      file: "NE-YcLDD-0.1.1.deb")
+        precondition(netease.downloadName == "NE-YcLDD-0.1.1.deb" && netease.download == IKUpdateFeed.neteasePluginURL)
         for name in ["../qm-0.6.7.deb", "QM-YcLDD-0.6.8.deb", "https://example.test/q-0.6.7.deb"] {
             qq.file = name
             precondition(qq.downloadName == nil && qq.download == IKUpdateFeed.qqPluginURL)
@@ -277,7 +281,7 @@ struct UpdateTests {
         let filtered = try IKUpdateFeed.decode(Data(malicious.utf8))
         precondition(filtered.plugins == nil && filtered.access == locked)
         print("Swift access: grant, denial, no secrets in shared cache, offline grace, revocation, disable and plugin routes passed")
-        print("Fixed download page, QQ DEB, portrait origin, cached About, malformed optional content and manual details passed")
+        print("Fixed download page, QQ and NetEase DEBs, portrait origin, cached About, malformed optional content and manual details passed")
     }
 
 }

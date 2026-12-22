@@ -416,6 +416,10 @@ static void testQQSeekLayout(IKMusicCenter *center) {
     }
     CGFloat previewY = CGRectGetMidY([active convertRect:active.bounds toView:host]);
     NSDictionary *onset = display(15, NO);
+    CALayer *band = active.superview.superview.layer;
+    CATransition *ink = (id)[band animationForKey:@"transition"];
+    check([ink isKindOfClass:CATransition.class] && [ink.type isEqual:kCATransitionFade] && fabs(ink.duration-0.24)<0.0001,
+          "the preview ink and neighbors fade on the same fixed row");
     CALayer *mask = [active valueForKey:@"fillMask"];
     check([onset[@"lyricTiming"] isEqual:@"word"] && [onset[@"wordCount"] intValue] == 2 && [onset[@"fillEnabled"] boolValue] &&
           mask && mask.transform.m11 < 0.02 && [[island valueForKey:@"lyricsAfter"] isEqual:future] &&
@@ -428,6 +432,11 @@ static void testQQSeekLayout(IKMusicCenter *center) {
     check(fabs(filledWidth - glyphWidth) < 0.2, "at the word boundary the mask ends at the first glyph's advance");
     check([display(8, NO)[@"lyricTiming"] isEqual:@"upcoming"] && [[active valueForKey:@"text"] isEqual:verse[1]],
           "rewinding into the gap reinstates its next unsung cue");
+    island.lyricEffect = 0;
+    display(15, NO);
+    check(![band animationForKey:@"transition"] && ![active.layer animationForKey:@"transition"],
+          "no motion skips the preview ink fade");
+    island.lyricEffect = 1;
     NSDictionary *last = display(45, NO);
     check([last[@"visibleAfter"] integerValue] == 0 && [last[@"visibleBefore"] integerValue] > 0 &&
           [[active valueForKey:@"text"] isEqual:verse.lastObject], "the final sung line has only genuine predecessors");
@@ -444,6 +453,102 @@ static void testQQSeekLayout(IKMusicCenter *center) {
     testNetworkHandoffLayout(center, controller, island);
 }
 #endif
+
+#import "netease-link-fixture.h"
+
+static void testNeteaseLink(IKMusicCenter *center) {
+    [center clearPlayerScope];
+    bundle = @"com.netease.cloudmusic";
+    playing = YES;
+    [IKPrefs shared].lyricShift = 0;
+    void (^system)(NSString *,NSString *,int) = ^(NSString *title,NSString *artist,int index) {
+        metadata = @{@"Title":title,@"Artist":artist,@"Duration":@30,@"ElapsedTime":@1.5,@"QueueIndex":@(index),@"PlaybackRate":@1};
+        [center refresh];
+    };
+    system(@"星图测试",@"合唱甲/合唱乙",1);
+    NSString *session = center.recording[@"playSession"];
+    QQFileClient *client = [QQFileClient new];
+    center.qqClient = client;
+    [center receiveQQSnapshot:NESnapshot(@"active")];
+    check([center.recording[@"playSession"] isEqual:session] && center.bridgeLines.count == 5 &&
+          [center.bridgeSource isEqual:@"neteaseLocal"] && [center.bridgeLyric isEqual:@"🌠星光"] && !center.bridgeLyricWords &&
+          center.lyricReading.source == IKPlaybackClockMetadata, "NetEase original rows with both credits and late metadata, no session reset");
+    check([settingsTarget()[@"mode"] isEqual:@"网易云音乐本机逐句时间轴"], "sentence-only HUD source");
+    [client complete:NECharacters()];
+    check(!center.bridgeLyricWords && center.qqPendingTimeline, "word file needs a new snapshot");
+    [center receiveQQSnapshot:NESnapshot(@"active")];
+    check(center.bridgeLyricWords.count == 2 && !center.bridgeLines[3][@"words"] && client.requests == 1, "confirmed file and line fallback");
+    system(@"🌠星光",@"合唱甲 / 合唱乙 / 星图测试",1);
+    check([center.title isEqual:@"星图测试"] && [center.artist isEqual:@"合唱甲/合唱乙"] &&
+          [center.recording[@"playSession"] isEqual:session], "lyric in title and original credit");
+    check([settingsTarget()[@"mode"] isEqual:@"网易云音乐本机逐字时间轴"] &&
+          [[IKMusicCenter playerPluginStatus].lastObject containsString:@"逐字时间轴"], "composite metadata pairs on settings side");
+    check(![center lyricTextFromReport:@"合唱甲 / 合唱乙 / 星图测试"] &&
+          [[center lyricTextFromReport:@"星图测试"] isEqual:@"星图测试"], "filter credits only");
+    [center publishHUDPlaybackSnapshot];
+    NSString *report = [IKMusicCenter playbackDiagnosticReport];
+    check([report containsString:@"网易云本机联动"] && [report containsString:@"wordLines=1"] &&
+          ![report containsString:@"星图测试"] && ![report containsString:@"合唱甲"] && ![report containsString:@"星光"], "private diagnostic categories");
+    for (NSDictionary *s in @[@{@"state":@"connection_error",@"transport_error":@{}},NESnapshot(@"waiting_for_document"),NESnapshot(@"static")]) {
+        [center receiveQQSnapshot:s];
+        check([center.bridgeSource isEqual:@"neteaseLocal"] && center.bridgeLyricWords.count == 2 &&
+              [center playbackReading].source == IKPlaybackClockSystem && client.requests == 1, "same score: offline, waiting or static");
+    }
+    for (NSString *state in @[@"waiting_for_track",@"recording_paused"]) {
+        [center receiveQQSnapshot:NESnapshot(state)];
+        check(!center.bridgeLyricWords && ![center.bridgeSource isEqual:@"neteaseLocal"], "no score while disabled or unidentified");
+        [center receiveQQSnapshot:NESnapshot(@"active")];
+    }
+    NSMutableDictionary *waiting = NEPacket(@"waiting_for_document");
+    waiting[@"observed_song"][@"title"] = @"另一首";
+    [center receiveQQSnapshot:NLSReadSnapshot(NEJSON(waiting),nil)];
+    check(![center.bridgeSource isEqual:@"neteaseLocal"], "waiting for another song releases the previous score");
+    system(@"星图测试",@"合唱甲/合唱乙",1);
+    for (NSString *field in @[@"title",@"artist",@"duration_ms"]) {
+        NSMutableDictionary *s = NEPacket(@"active");
+        if ([field isEqual:@"duration_ms"]) { s[field] = @45000; s[@"playback"][field] = @45000; }
+        else s[@"song"][field] = @"不符";
+        [center receiveQQSnapshot:NLSReadSnapshot(NEJSON(s),nil)];
+        check(![center.bridgeSource isEqual:@"neteaseLocal"], "different song, singer or duration");
+    }
+    [center clearPlayerScope];
+    system(@"🌠星光",@"合唱甲/合唱乙/星图测试",1);
+    center.qqClient = client;
+    NSString *provisional = center.recording[@"playSession"];
+    [center receiveQQSnapshot:NESnapshot(@"static")];
+    check(![provisional isEqual:center.recording[@"playSession"]] && [center.title isEqual:@"星图测试"] &&
+          [center.bridgeSource isEqual:@"neteaseLocal"] && [settingsTarget()[@"title"] isEqual:@"星图测试"],
+          "mid-song startup repairs the baseline once, including settings and static-only clocks");
+    session = center.recording[@"playSession"];
+    [client complete:NECharacters()];
+    check(!center.bridgeLyricWords, "static word file also waits for verification");
+    [center receiveQQSnapshot:NESnapshot(@"static")];
+    check(center.bridgeLyricWords.count == 2 && [session isEqual:center.recording[@"playSession"]], "same static binding confirmed");
+    system(@"多歌手新曲",@"合唱甲/合唱乙/星图测试",2);
+    check([center.title isEqual:@"多歌手新曲"] && [center.artist isEqual:@"合唱甲/合唱乙/星图测试"] && !center.bridgeLyricWords &&
+          ![center.bridgeSource isEqual:@"neteaseLocal"], "song change retracts old score and preserves ordinary artist list");
+    [center receiveQQSnapshot:NESnapshot(@"active")];
+    check(![center.bridgeSource isEqual:@"neteaseLocal"] && [center.title isEqual:@"多歌手新曲"], "late previous song cannot return");
+    [center clearPlayerScope];
+    system(@"星图测试",@"合唱甲/合唱乙",1);
+    center.qqClient = client;
+    [center receiveQQSnapshot:NESnapshot(@"active")];
+    [client complete:NECharacters()];
+    NSMutableDictionary *rebound = NEPacket(@"active");
+    rebound[@"binding_id"] = @"new-binding";
+    [center receiveQQSnapshot:NLSReadSnapshot(NEJSON(rebound),nil)];
+    check(!center.bridgeLyricWords && !center.qqPendingTimeline, "binding changed while unconfirmed");
+    NSMutableDictionary *instrumental = NEPacket(@"static");
+    instrumental[@"lyrics"][0][@"document"] = @{@"kind":@"instrumental",@"document_id":@"ne-doc",
+        @"lines":@[],@"line_count":@0,@"timed_lines":@0};
+    [center receiveQQSnapshot:NLSReadSnapshot(NEJSON(instrumental),nil)];
+    check(![center.bridgeSource isEqual:@"neteaseLocal"] && [[center qqLinkStatus][@"state"] isEqual:@"instrumental"] &&
+          !center.qqConfirmedTimeline, "instrumental revokes prior lyrics for the same song");
+    [center clearPlayerScope];
+    check(!center.linkCredit && !center.lastInfo && !center.qqClient && IKLinkPlayerFor(@"other") == IKLinkNone &&
+          IKLinkPlayerFor(@"com.tencent.QQMusic") == IKLinkQQ && IKLinkPlayerFor(bundle) == IKLinkNetease, "isolated player scope");
+    puts("NetEase HUD: binding, system fallback, metadata, mid-song startup, identity, switch, settings and diagnostics passed");
+}
 
 static void testQQLink(IKMusicCenter *center) {
     [center clearPlayerScope];
@@ -1373,7 +1478,7 @@ static void testNativeSync(void) {
           "wrapped method names and the field trace are validated before export");
     NSArray<NSString *> *status = [IKMusicCenter playerPluginStatus];
     check(status.count == 2 && [status[0] hasPrefix:@"QQ 音乐：插件 0.6.8 已接入即时上报"] && [status[0] containsString:@"已读到整首歌词"] &&
-          [status[1] hasPrefix:@"网易云音乐：未读到插件启动记录"], "settings page status per player");
+          [status[1] hasPrefix:@"网易云音乐：暂无本机联动状态"], "settings page status per player");
     check([status[0] containsString:@"这是旧版插件，请换成与主 App 同版本的插件"], "an old plugin build is called out");
     NSMutableDictionary *current = [native mutableCopy];
     current[@"build"] = @"0.7.0";
@@ -1673,6 +1778,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     testPublishedHandoff(m,@(argv[1]),@"com.netease.cloudmusic",@"netease");
     testKaraokeBridge(m,@"com.tencent.QQMusic");
     testQQLink(m);
+    testNeteaseLink(m);
     testQQSystemCorrections(m, nil);
     testReportedFill(m);
     testLiveHandoff(m);

@@ -1,0 +1,44 @@
+{
+  "title": "星图测试",
+  "artist": "合唱甲/合唱乙",
+  "lyrics": [
+    "作词：测试甲",
+    "作曲：测试乙",
+    "🌠星光",
+    "下一行",
+    "尾声"
+  ],
+  "timing": [
+    null,
+    null,
+    {
+      "characters": [
+        [
+          "🌠",
+          1000,
+          2000
+        ],
+        [
+          "星",
+          null,
+          null
+        ],
+        [
+          "光",
+          null,
+          null
+        ]
+      ],
+      "groups": [
+        {
+          "text": "星光",
+          "first_character": 1,
+          "start_ms": 2000,
+          "end_ms": 4000
+        }
+      ]
+    },
+    null,
+    null
+  ]
+}

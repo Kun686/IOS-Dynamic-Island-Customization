@@ -10,7 +10,11 @@
 		157150000000000000000021 /* IKQQMusicLink.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000020 /* IKQQMusicLink.m */; };
 		157150000000000000000022 /* IKQQMusicLink.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000020 /* IKQQMusicLink.m */; };
 		157150000000000000000011 /* QLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000010 /* QLSProtocol.m */; };
+		A11090000000000000000021 /* IKNeteaseLink.m in Sources */ = {isa = PBXBuildFile; fileRef = A11090000000000000000020 /* IKNeteaseLink.m */; };
+		A11090000000000000000011 /* NLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = A11090000000000000000010 /* NLSProtocol.m */; };
 		157150000000000000000012 /* QLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000010 /* QLSProtocol.m */; };
+		A11090000000000000000022 /* IKNeteaseLink.m in Sources */ = {isa = PBXBuildFile; fileRef = A11090000000000000000020 /* IKNeteaseLink.m */; };
+		A11090000000000000000012 /* NLSProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = A11090000000000000000010 /* NLSProtocol.m */; };
 		157150000000000000000001 /* QLSClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000000 /* QLSClient.m */; };
 		157150000000000000000002 /* QLSClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 157150000000000000000000 /* QLSClient.m */; };
 		CC2A77302B6AADB400796650 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CC2A772F2B6AADB400796650 /* Settings.bundle */; };
@@ -136,6 +140,8 @@
 /* Begin PBXFileReference section */
 		157150000000000000000020 /* IKQQMusicLink.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IKQQMusicLink.m; sourceTree = "<group>"; };
 		157150000000000000000010 /* QLSProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = QLSProtocol.m; sourceTree = "<group>"; };
+		A11090000000000000000020 /* IKNeteaseLink.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IKNeteaseLink.m; sourceTree = "<group>"; };
+		A11090000000000000000010 /* NLSProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NLSProtocol.m; sourceTree = "<group>"; };
 		157150000000000000000000 /* QLSClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = QLSClient.m; sourceTree = "<group>"; };
 		0F43B7702B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/Localizable.strings; sourceTree = "<group>"; };
 		0F43B7712B60D397003A435D /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = ../Resources/es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -370,6 +376,8 @@
 				CC9130B42B62A33A006E3280 /* IKIslandView.m */,
 				157150000000000000000000 /* QLSClient.m */,
 				157150000000000000000010 /* QLSProtocol.m */,
+				A11090000000000000000020 /* IKNeteaseLink.m */,
+				A11090000000000000000010 /* NLSProtocol.m */,
 				157150000000000000000020 /* IKQQMusicLink.m */,
 				CC9130B62B62A33A006E3280 /* IKMusicCenter.m */,
 				1B8600B62B62A33A006E3280 /* IKLyricsTimeline.m */,
@@ -608,6 +616,8 @@
 				CC9130C12B62A33A006E3280 /* IKIslandView.m in Sources */,
 				157150000000000000000001 /* QLSClient.m in Sources */,
 				157150000000000000000011 /* QLSProtocol.m in Sources */,
+				A11090000000000000000021 /* IKNeteaseLink.m in Sources */,
+				A11090000000000000000011 /* NLSProtocol.m in Sources */,
 				157150000000000000000021 /* IKQQMusicLink.m in Sources */,
 				CC9130C32B62A33A006E3280 /* IKMusicCenter.m in Sources */,
 				1B8600C32B62A33A006E3280 /* IKLyricsTimeline.m in Sources */,
@@ -664,6 +674,8 @@
 				CC9130C62B62A33A006E3280 /* IKIslandView.m in Sources */,
 				157150000000000000000002 /* QLSClient.m in Sources */,
 				157150000000000000000012 /* QLSProtocol.m in Sources */,
+				A11090000000000000000022 /* IKNeteaseLink.m in Sources */,
+				A11090000000000000000012 /* NLSProtocol.m in Sources */,
 				157150000000000000000022 /* IKQQMusicLink.m in Sources */,
 				CC9130C82B62A33A006E3280 /* IKMusicCenter.m in Sources */,
 				1B8600C82B62A33A006E3280 /* IKLyricsTimeline.m in Sources */,

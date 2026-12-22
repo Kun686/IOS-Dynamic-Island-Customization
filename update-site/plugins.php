@@ -9,11 +9,18 @@ const PLAYER_PLUGINS = [
         'notes' => '支持歌词、逐字时间与播放进度联动。',
         'help' => '在「文件 → 下载」找到 DEB。在 TrollFools 选择 QQ 音乐，移除旧版联动插件后选择新包。重新打开 QQ 音乐，开启采集和外部联动，再打开完整歌词页。',
     ],
+    'netease' => [
+        'name' => '网易云音乐', 'version' => '0.1.1',
+        'sha256' => 'b8c3dc75e363130163668785cc3d4700ba9935efb54f4885dcc853298fad936b',
+        'notes' => '在灵动岛上同步网易云歌词，支持逐字填色。',
+        'help' => '在「文件 → 下载」找到 DEB。在 TrollFools 中选网易云音乐，移除旧版联动插件后选择新包。重新打开网易云音乐，看到「歌词导出」浮钮后，确认采集和外部联动已开启。播放时打开歌词页，等待匹配。',
+    ],
 ];
 
 function plugin_filename(string $id, string $version): string
 {
-    return ($id === 'qqmusic' ? 'QM-YcLDD' : $id) . '-' . $version . '.deb';
+    $prefix = ['qqmusic'=>'QM-YcLDD', 'netease'=>'NE-YcLDD'];
+    return ($prefix[$id] ?? $id) . '-' . $version . '.deb';
 }
 
 function player_plugins(PDO $db): array

@@ -7,6 +7,8 @@
 #import "IKPrefs.h"
 #import "IKNetLyrics.h"
 #import "IKQQMusicLink.h"
+#import "IKNeteaseLink.h"
+#import "NLSProtocol.h"
 #import "QLSClient.h"
 #import "QLSProtocol.h"
 #import "QMLPublishedLine.h"
@@ -24,9 +26,43 @@ static double IKNumber(id value) {
     return isfinite(n) ? n : 0;
 }
 
-static NSDictionary *IKSystemTrack(NSDictionary *d, NSString *bundle, NSString **singleLine) {
+typedef NS_ENUM(NSInteger, IKLinkPlayer) { IKLinkNone, IKLinkQQ, IKLinkNetease };
+
+static IKLinkPlayer IKLinkPlayerFor(NSString *bid) {
+    if ([bid.lowercaseString isEqual:@"com.tencent.qqmusic"]) return IKLinkQQ;
+    if ([bid.lowercaseString isEqual:@"com.netease.cloudmusic"]) return IKLinkNetease;
+    return IKLinkNone;
+}
+
+static BOOL IKLinkMatchesTrack(NSDictionary *snapshot, NSDictionary *track, NSString *bid) {
+    return IKLinkPlayerFor(bid) == IKLinkNetease ? IKNeteaseMatchesTrack(snapshot,track,bid)
+                                                 : IKQQMusicMatchesTrack(snapshot,track,bid);
+}
+
+static NSArray *IKLinkDocumentKey(IKLinkPlayer player, NSDictionary *snapshot) {
+    return player == IKLinkNetease ? IKNeteaseDocumentKey(snapshot) : IKQQMusicDocumentKey(snapshot);
+}
+
+static NSDictionary *IKLinkTimeline(IKLinkPlayer player, NSDictionary *snapshot) {
+    return player == IKLinkNetease ? IKNeteaseTimeline(snapshot) : IKQQMusicTimeline(snapshot);
+}
+
+static NSDictionary *IKLinkReadCharacters(IKLinkPlayer player, NSDictionary *snapshot, NSData *data, NSString **reason) {
+    return player == IKLinkNetease ? IKNeteaseReadCharacters(snapshot,data,reason) : IKQQMusicReadCharacters(snapshot,data,reason);
+}
+
+static NSDictionary *IKLinkPresentation(IKLinkPlayer player, NSDictionary *snapshot) {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    return player == IKLinkNetease ? NLSPresentation(snapshot,now) : QLSPresentation(snapshot,now);
+}
+
+static NSDictionary *IKSystemTrack(NSDictionary *d, NSString *bundle, NSString **singleLine, NSDictionary *credit) {
     NSString *title = IKLyricString(d[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoTitle], 512);
     NSString *artist = IKLyricString(d[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoArtist], 512);
+    if (IKLinkPlayerFor(bundle) == IKLinkNetease && IKNeteaseResolveCredit(title,artist,credit,singleLine)) {
+        title = credit[@"title"];
+        artist = credit[@"artist"];
+    }
     // QQ puts “song — artist” in either field and the current lyric in the other.
     if ([bundle.lowercaseString isEqual:@"com.tencent.qqmusic"] && title && artist) {
         BOOL inTitle = [title containsString:@" — "], inArtist = [artist containsString:@" — "];
@@ -49,7 +85,7 @@ static NSDictionary *IKSystemTrack(NSDictionary *d, NSString *bundle, NSString *
 }
 
 static BOOL IKSupportedPlayer(NSString *bid) {
-    return [@[@"com.tencent.qqmusic", @"com.netease.cloudmusic"] containsObject:bid.lowercaseString ?: @""];
+    return IKLinkPlayerFor(bid) != IKLinkNone;
 }
 
 static NSString *IKPlayerLyricsPath(NSString *bundleID) {
@@ -206,6 +242,9 @@ static NSString *IKPlaybackClockName(IKPlaybackClockSource source) {
 }
 
 @interface IKMusicCenter ()
+@property(nonatomic, copy) NSDictionary *linkCredit, *lastInfo;
+@property(nonatomic, copy) NSString *previousNeteaseBinding;
+// One active local player at a time. The qq-prefixed state is shared by both protocols.
 @property(nonatomic, strong) QLSClient *qqClient;
 @property(nonatomic, copy) NSDictionary *qqSnapshot, *qqTimeline;
 @property(nonatomic) BOOL qqLinkEnabled;
@@ -395,18 +434,27 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
 }
 
 - (void)updateQQLink {
-    if (!self.qqLinkEnabled || ![self.mediaApplicationID.lowercaseString isEqual:@"com.tencent.qqmusic"]) return;
-    if (self.qqClient) return;
-    self.qqClient = [QLSClient new];
+    IKLinkPlayer player = IKLinkPlayerFor(self.mediaApplicationID);
+    if (!self.qqLinkEnabled || player == IKLinkNone || self.qqClient) return;
+    QLSClient *client = [QLSClient new];
+    self.qqClient = client;
     __weak IKMusicCenter *weakSelf = self;
-    self.qqClient.onSnapshot = ^(NSDictionary *snapshot) { [weakSelf receiveQQSnapshot:snapshot]; };
-    [self.qqClient start:QLSDirectConnection()];
+    __weak QLSClient *weakClient = client;
+    client.onSnapshot = ^(NSDictionary *snapshot) {
+        IKMusicCenter *center = weakSelf;
+        if (center.qqClient && center.qqClient == weakClient && IKLinkPlayerFor(center.mediaApplicationID) == player)
+            [center receiveQQSnapshot:snapshot];
+    };
+    if (player == IKLinkNetease) {
+        client.reader = ^NSDictionary *(NSData *data, NSError **error) { return NLSReadSnapshot(data,error); };
+        [client start:NLSDirectConnection()];
+    } else [client start:QLSDirectConnection()];
 }
 
 - (NSDictionary *)matchedQQPresentation {
-    if (![self.qqTimeline[@"lines"] count] || !IKQQMusicMatchesTrack(self.qqSnapshot, self.recording, self.mediaApplicationID)) return nil;
+    if (![self.qqTimeline[@"lines"] count] || !IKLinkMatchesTrack(self.qqSnapshot, self.recording, self.mediaApplicationID)) return nil;
     // A matching document can outlive the clock in its last response.
-    return QLSPresentation(self.qqSnapshot, NSProcessInfo.processInfo.systemUptime);
+    return IKLinkPresentation(IKLinkPlayerFor(self.mediaApplicationID),self.qqSnapshot);
 }
 
 - (BOOL)qqClockPredatesSystemChange {
@@ -418,6 +466,8 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
 - (NSDictionary *)qqPresentation {
     // Only a post-correction observation may select the cue or drive its fill.
     if (self.qqContinuityBlock || [self qqClockPredatesSystemChange]) return nil;
+    if (IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease &&
+        ([self.qqPollState isEqual:@"connection_error"] || [self.qqPollState isEqual:@"invalid_response"])) return nil;
     NSDictionary *matched = [self matchedQQPresentation];
     return [matched[@"available"] boolValue] ? matched : nil;
 }
@@ -430,10 +480,10 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     if (![s[@"state"] hasPrefix:@"waiting_"] || !s[@"observed_playback"] || [details[@"preview"] isEqual:@YES]) return nil;
     NSDictionary *clock = s[@"observed_playback"];
     NSDictionary *identity = @{@"song":s[@"observed_song"] ?: @{}, @"duration_ms":clock[@"duration_ms"]};
-    if (!IKQQMusicMatchesTrack(identity, self.recording, self.mediaApplicationID)) return nil;
+    if (!IKLinkMatchesTrack(identity, self.recording, self.mediaApplicationID)) return nil;
     double observed = [s[@"server_uptime_seconds"] doubleValue] - [clock[@"sample_age_ms"] doubleValue] / 1000;
     if (observed + 0.002 < self.systemDiscontinuity) return nil;
-    NSDictionary *value = QLSPresentation(s, NSProcessInfo.processInfo.systemUptime);
+    NSDictionary *value = IKLinkPresentation(IKLinkPlayerFor(self.mediaApplicationID),s);
     return [value[@"clock_available"] boolValue] ? value : nil;
 }
 
@@ -448,6 +498,18 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
 // a new reply says about the score independently of the age of its playhead.
 - (NSString *)qqBlockForSnapshot:(NSDictionary *)s {
     NSString *state = s[@"state"];
+    if (IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease) {
+        if ([[s[@"lyrics"] firstObject][@"document"][@"kind"] isEqual:@"instrumental"]) return @"unavailable";
+        if ([s[@"available"] boolValue]) return nil;
+        if ([state isEqual:@"static"]) return IKNeteaseMatchesTrack(s,self.recording,self.mediaApplicationID) ? nil : @"identity";
+        if (![state isEqual:@"waiting_for_document"]) return @"unavailable";
+        if (![self.qqConfirmedScore[@"capture_session"] isEqual:s[@"capture_session"]]) return @"capture";
+        double ms = IKNumber(s[@"observed_playback"][@"duration_ms"]);
+        if (ms <= 0) ms = IKNumber(s[@"duration_ms"]);
+        if (ms <= 0) ms = IKNumber(self.qqConfirmedScore[@"duration_ms"]);
+        NSDictionary *observed = @{@"song":s[@"observed_song"] ?: @{}, @"duration_ms":@(ms)};
+        return IKNeteaseMatchesTrack(observed,self.recording,self.mediaApplicationID) ? nil : @"identity";
+    }
     NSDictionary *details = [s[@"diagnostics"] isKindOfClass:NSDictionary.class] ? s[@"diagnostics"] : nil;
     if ([state isEqual:@"preview"] || [details[@"preview"] isEqual:@YES]) return @"preview";
     if ([s[@"available"] boolValue]) return nil;
@@ -464,7 +526,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     NSDictionary *info = @{(__bridge NSString *)kMRMediaRemoteNowPlayingInfoTitle:fields[@"title"] ?: @"",
                            (__bridge NSString *)kMRMediaRemoteNowPlayingInfoArtist:fields[@"artist"] ?: @"",
                            (__bridge NSString *)kMRMediaRemoteNowPlayingInfoDuration:fields[@"duration_seconds"] ?: @0};
-    NSDictionary *observed = IKSystemTrack(info, self.mediaApplicationID, NULL);
+    NSDictionary *observed = IKSystemTrack(info, self.mediaApplicationID, NULL, nil);
     for (NSString *key in @[@"title", @"artist"])
         if ([observed[key] length] && ![observed[key] isEqual:self.recording[key]]) return @"identity";
     double duration = [observed[@"duration"] doubleValue];
@@ -479,7 +541,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     if (!self.qqConfirmedTimeline) return @"noScore";
     if (![self.qqConfirmedSession isEqual:self.recording[@"playSession"]]) return @"session";
     if (![self.qqConfirmedScore[@"capture_session"] isEqual:self.qqSnapshot[@"capture_session"]]) return @"capture";
-    if (!IKQQMusicMatchesTrack(self.qqConfirmedScore, self.recording, self.mediaApplicationID)) return @"identity";
+    if (!IKLinkMatchesTrack(self.qqConfirmedScore, self.recording, self.mediaApplicationID)) return @"identity";
     return self.systemHasPosition ? nil : @"noClock";
 }
 
@@ -489,18 +551,23 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
 }
 
 - (NSDictionary *)qqLinkStatus {
-    if (![self.mediaApplicationID.lowercaseString isEqual:@"com.tencent.qqmusic"] ||
-        !(self.qqClient || self.qqPollState)) return nil;
+    IKLinkPlayer player = IKLinkPlayerFor(self.mediaApplicationID);
+    if (player == IKLinkNone || !(self.qqClient || self.qqPollState)) return nil;
     NSDictionary *timeline = [self usableQQTimeline];
     NSString *state = self.qqPollState ?: @"connecting";
     if (([state isEqual:@"connection_error"] || [state isEqual:@"invalid_response"]) && self.qqLastResponseAt > 0 &&
         NSProcessInfo.processInfo.systemUptime - self.qqLastResponseAt < 4) state = @"reconnecting";
-    BOOL matched = timeline || IKQQMusicMatchesTrack(self.qqSnapshot,self.recording,self.mediaApplicationID) || [self qqWaitingPresentation] != nil;
-    if (!timeline && ([state isEqual:@"active"] || [state isEqual:@"gap"])) state = matched ? @"stale" : @"waiting_for_song_identity";
+    BOOL matched = timeline || IKLinkMatchesTrack(self.qqSnapshot,self.recording,self.mediaApplicationID) || [self qqWaitingPresentation] != nil;
+    if (!timeline && player == IKLinkNetease && ([state isEqual:@"active"] || [state isEqual:@"gap"] || [state isEqual:@"static"])) {
+        NSDictionary *doc = [self.qqSnapshot[@"lyrics"] firstObject][@"document"];
+        if (matched && [doc[@"kind"] isEqual:@"instrumental"]) state = @"instrumental";
+        else if (!matched || !self.qqTimeline) state = @"waiting_for_document";
+        else if (![state isEqual:@"static"]) state = @"stale";
+    } else if (!timeline && ([state isEqual:@"active"] || [state isEqual:@"gap"])) state = matched ? @"stale" : @"waiting_for_song_identity";
     NSMutableDictionary *status = [@{@"state":state, @"matched":@(matched),
         @"ready":@(timeline != nil), @"wordLines":@(IKKaraokeLineCount(timeline[@"lines"])),
         @"file":(timeline && ![self.qqSnapshot[@"available"] boolValue]) ? (self.qqConfirmedFile ? @"cached" : @"cachedLines") : self.qqFileState ?: @"waiting"} mutableCopy];
-    if (!timeline && [state hasPrefix:@"waiting_"] && [state isEqual:self.qqSnapshot[@"state"]]) {
+    if (player == IKLinkQQ && !timeline && [state hasPrefix:@"waiting_"] && [state isEqual:self.qqSnapshot[@"state"]]) {
         NSDictionary *details = self.qqSnapshot[@"diagnostics"];
         id direct = [details isKindOfClass:NSDictionary.class] ? details[@"direct_link"] : nil;
         id reason = [direct isKindOfClass:NSDictionary.class] ? direct[@"reason"] : nil;
@@ -519,9 +586,16 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     self.qqFileState = nil;
 }
 
+// A static original still has a verifiable binding. Only the system can supply its playhead.
+- (BOOL)matchedStaticScore {
+    return IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease && [self.qqSnapshot[@"state"] isEqual:@"static"] &&
+        !self.qqContinuityBlock && [self.qqTimeline[@"lines"] count] &&
+        IKNeteaseMatchesTrack(self.qqSnapshot,self.recording,self.mediaApplicationID);
+}
+
 - (void)requestQQCharacters {
     if (!self.qqClient || self.qqFetching || self.qqCharactersLoaded || self.qqPendingTimeline ||
-        NSProcessInfo.processInfo.systemUptime < self.qqFetchAfter || ![self qqPresentation]) return;
+        NSProcessInfo.processInfo.systemUptime < self.qqFetchAfter || (![self qqPresentation] && ![self matchedStaticScore])) return;
     NSDictionary *requestedSnapshot = self.qqSnapshot;
     NSArray *key = self.qqDocumentKey;
     NSUInteger generation = ++self.qqRequestGeneration;
@@ -533,7 +607,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
         if (!self || generation != self.qqRequestGeneration || ![key isEqual:self.qqDocumentKey]) return;
         self.qqFetching = NO;
         NSString *reason = nil;
-        NSDictionary *timeline = error ? nil : IKQQMusicReadCharacters(requestedSnapshot, data, &reason);
+        NSDictionary *timeline = error ? nil : IKLinkReadCharacters(IKLinkPlayerFor(self.mediaApplicationID), requestedSnapshot, data, &reason);
         if (timeline) {
             // Never publish directly from the file response: the next snapshot must
             // confirm session, binding, document, song and every original line.
@@ -548,8 +622,35 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     }];
 }
 
+- (void)adoptLinkCredit:(NSDictionary *)snapshot {
+    NSDictionary *song = snapshot[@"song"] ?: snapshot[@"observed_song"];
+    NSString *artist = IKLyricString(song[@"artist"],512), *title = IKLyricString(song[@"title"],512);
+    if (!artist || !title) return;
+    NSDictionary *credit = @{@"artist":artist, @"title":title};
+    if ([credit isEqual:self.linkCredit]) return;
+    NSString *rawArtist = IKLyricString(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoArtist],512);
+    BOOL was = IKNeteaseResolveCredit(nil,rawArtist,self.linkCredit,NULL) != nil;
+    BOOL now = IKNeteaseResolveCredit(nil,rawArtist,credit,NULL) != nil;
+    BOOL agrees = [self.recording[@"title"] isEqual:title] && [self.recording[@"artist"] isEqual:artist];
+    // A delayed reply from the previous song must not relabel a new system track.
+    double ms = IKNumber(snapshot[@"duration_ms"]);
+    double seconds = IKNumber(self.lastInfo[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoDuration]);
+    if (ms > 0 && seconds > 0 && fabs(ms/1000 - seconds) >= 1) return;
+    if (!agrees && [self.previousNeteaseBinding isEqual:snapshot[@"binding_id"]]) return;
+    if (!now && !agrees && !was) return;
+    self.linkCredit = credit;
+    if ((now && !agrees) || (was && !now)) {
+        [self.tracker observe:nil album:nil queueIndex:nil position:nil bundle:nil];
+        self.pairedBase = nil;
+        [self applyInfo:self.lastInfo playing:self.isPlaying];
+    }
+}
+
 - (void)receiveQQSnapshot:(NSDictionary *)snapshot {
-    if (![self.mediaApplicationID.lowercaseString isEqual:@"com.tencent.qqmusic"]) return;
+    IKLinkPlayer player = IKLinkPlayerFor(self.mediaApplicationID);
+    if (player == IKLinkNone) return;
+    if (snapshot[@"schema"] && ![snapshot[@"schema"] isEqual:player == IKLinkNetease ? NCLLiveSchema : @"qqmusic_live_v1"]) return;
+    if (player == IKLinkNetease) [self adoptLinkCredit:snapshot];
     NSDictionary *before = [self qqPresentation];
     NSDictionary *oldTimeline = self.qqTimeline;
     double oldRate = [self.qqSnapshot[@"playback"][@"rate"] doubleValue];
@@ -566,18 +667,24 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     BOOL missedObservation = transportFailure && ![http isEqual:@401] && ![http isEqual:@403] &&
         ([self.qqPollState isEqual:@"connection_error"] || [self.qqPollState isEqual:@"invalid_response"]);
     if (!missedObservation) {
-        NSArray *key = IKQQMusicDocumentKey(snapshot);
+        NSArray *key = IKLinkDocumentKey(player,snapshot);
         NSDictionary *score = key.firstObject;
         BOOL sameDocument = key && [key isEqual:self.qqDocumentKey];
         self.qqContinuityBlock = [self qqBlockForSnapshot:snapshot];
         self.qqSnapshot = snapshot;
+        if (player == IKLinkNetease && [[snapshot[@"lyrics"] firstObject][@"document"][@"kind"] isEqual:@"instrumental"]) {
+            self.qqConfirmedTimeline = nil;
+            self.qqConfirmedScore = nil;
+            self.qqConfirmedSession = nil;
+            self.qqConfirmedFile = NO;
+        }
         if (!sameDocument) {
             [self resetQQCharacters];
             self.qqDocumentKey = key;
             BOOL cached = [score isEqual:self.qqConfirmedScore] &&
                 [self.qqConfirmedSession isEqual:self.recording[@"playSession"]] &&
-                IKQQMusicMatchesTrack(snapshot, self.recording, self.mediaApplicationID);
-            self.qqTimeline = cached ? self.qqConfirmedTimeline : IKQQMusicTimeline(snapshot);
+                IKLinkMatchesTrack(snapshot, self.recording, self.mediaApplicationID);
+            self.qqTimeline = cached ? self.qqConfirmedTimeline : IKLinkTimeline(player,snapshot);
             self.qqCharactersLoaded = cached && self.qqConfirmedFile;
             if (self.qqCharactersLoaded) self.qqFileState = @"cached";
             if (key && !cached) {
@@ -586,7 +693,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
                 self.qqConfirmedSession = nil;
                 self.qqConfirmedFile = NO;
             }
-        } else if (self.qqPendingTimeline && [self qqPresentation]) {
+        } else if (self.qqPendingTimeline && ([self qqPresentation] || [self matchedStaticScore])) {
             self.qqTimeline = self.qqPendingTimeline;
             self.qqPendingTimeline = nil;
             self.qqCharactersLoaded = YES;
@@ -596,7 +703,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     NSDictionary *after = [self qqPresentation];
     // A matched snapshot already contains a complete sentence score. Word
     // timings can replace it only after the separate file is confirmed above.
-    if (after && !transportFailure && self.qqConfirmedTimeline != self.qqTimeline) {
+    if ((after || [self matchedStaticScore]) && !transportFailure && self.qqConfirmedTimeline != self.qqTimeline) {
         self.qqConfirmedTimeline = self.qqTimeline;
         self.qqConfirmedScore = self.qqDocumentKey.firstObject;
         self.qqConfirmedSession = self.recording[@"playSession"];
@@ -642,7 +749,7 @@ static void IKNetPrefsChanged(CFNotificationCenterRef center, void *observer, CF
     if (qq) {
         reading.position = [qq[@"position_ms"] doubleValue] / 1000;
         reading.rate = [self.qqSnapshot[@"playback"][@"rate"] doubleValue];
-        reading.source = IKPlaybackClockItem;
+        reading.source = IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? IKPlaybackClockMetadata : IKPlaybackClockItem;
     } else if (self.qqConfirmedTimeline && [self usableQQTimeline]) {
         reading.position = [self.clock positionAt:NSProcessInfo.processInfo.systemUptime];
         reading.rate = self.clock.speed;
@@ -712,7 +819,7 @@ static NSURL *IKActiveRecordingDirectory(void) {
 - (NSString *)currentLyricSource {
     if (self.bridgeSource) return self.bridgeSource;
     if (self.playerLine.length && NSProcessInfo.processInfo.systemUptime <= self.playerLineExpiry) return @"playerLine";
-    if (self.qqPublishedLine && self.reportedLyricCue) return @"qqLine";
+    if (self.qqPublishedLine && self.reportedLyricCue) return IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? @"neteaseLine" : @"qqLine";
     if (self.qqSystemLine.length || self.tracker.carLyric.length) return @"systemLine";
     return @"none";
 }
@@ -739,7 +846,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
     NSString *provider = [self activeNetProvider];
     if (provider) status[@"netProvider"] = provider;
     NSDictionary *link = [self qqLinkStatus];
-    if (link) status[@"qqLink"] = link;
+    if (link) status[IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? @"neteaseLink" : @"qqLink"] = link;
+    if (self.linkCredit) status[@"neteaseCredit"] = self.linkCredit;
     [self.activeRecordingPublisher publishSnapshot:status];
 }
 
@@ -857,6 +965,8 @@ static NSURL *IKActiveRecordingDirectory(void) {
 }
 
 - (NSString *)lyricTextFromReport:(NSString *)text {
+    if (IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease &&
+        IKNeteaseResolveCredit(nil,text,self.recording,NULL)) return nil;
     // A metadata echo is neither a current cue nor a line to show in history.
     if (text.length && [self.mediaApplicationID.lowercaseString isEqual:@"com.tencent.qqmusic"] &&
         ([text isEqual:self.recording[@"title"]] || [text isEqual:self.recording[@"artist"]] ||
@@ -991,8 +1101,9 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     for (NSString *name in @[@"app", @"recording", @"imports", @"qq", @"player", @"legacy", @"network"]) {
         if ([old[name] isEqual:current[name]]) continue;
         if ([name isEqual:@"qq"]) {
-            NSString *change = old[name] == NSNull.null ? @"qqOn" : current[name] == NSNull.null ? @"qqOff" : @"qqRevision";
-            [reasons addObject:change];
+            NSString *prefix = IKLinkPlayerFor(current[@"app"]) == IKLinkNetease ? @"ne" : @"qq";
+            NSString *change = old[name] == NSNull.null ? @"On" : current[name] == NSNull.null ? @"Off" : @"Revision";
+            [reasons addObject:[prefix stringByAppendingString:change]];
         } else {
             [reasons addObject:name];
         }
@@ -1072,7 +1183,8 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
         }
     }
     NSDictionary *qq = [self usableQQTimeline];
-    NSString *netBlock = qq ? @"qq" : @"noScore";
+    BOOL netease = IKLinkPlayerFor(bid) == IKLinkNetease;
+    NSString *netBlock = qq ? (netease ? @"ne" : @"qq") : @"noScore";
     if (!qq && self.netTimeline) netBlock = [self networkBlockForReport:reported reading:[self playbackReading]];
     NSDictionary *net = netBlock ? nil : self.netTimeline;
     NSString *legacy = [IKDataDir stringByAppendingPathComponent:@"lyrics.plist"];
@@ -1134,7 +1246,9 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
                 d = IKImportedTimeline(d, self.duration, &failure);
                 if (!d) { self.importFailure = failure; continue; }
             }
-            NSArray *rows = IKNormalizeLyricLines(d[@"lines"] ?: d[@"timeline"] ?: d[@"lyricsLines"], ms, self.duration);
+            // The local adapter already normalized the original. A second generic pass merges simultaneous credits.
+            NSArray *rows = i == qqIndex && netease ? d[@"lines"] :
+                IKNormalizeLyricLines(d[@"lines"] ?: d[@"timeline"] ?: d[@"lyricsLines"], ms, self.duration);
             if (!rows.count) rows = IKParseTimedLyrics(d[@"lrc"] ?: d[@"lyrics"], self.duration);
             BOOL single = NO;
             if (!rows.count && !fromNet && [d[@"current"] ?: d[@"lyric"] isKindOfClass:NSString.class]) {
@@ -1150,7 +1264,7 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
                 }
             }
             if (!rows.count) continue;
-            NSString *kind = i < qqIndex ? @"import" : i == qqIndex ? @"qqLocal" : i == playerIndex ? @"player" : fromNet ? @"net" : @"legacy";
+            NSString *kind = i < qqIndex ? @"import" : i == qqIndex ? d[@"source"] : i == playerIndex ? @"player" : fromNet ? @"net" : @"legacy";
             NSString *source = kind, *field = @"";
             if (i == playerIndex) {
                 source = IKMetadataSymbol(d[@"source"]) ? d[@"source"] : @"player";
@@ -1172,10 +1286,10 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
         }
         self.lyricTimelineID = chosen ? NSUUID.UUID.UUIDString : nil;
         if (chosen || IKSupportedPlayer(bid)) {
-            NSString *drop = [[reason componentsSeparatedByString:@","] containsObject:@"qqOff"] ? [self qqSystemTimelineBlock] : nil;
+            NSString *drop = [[reason componentsSeparatedByString:@","] containsObject:netease ? @"neOff" : @"qqOff"] ? [self qqSystemTimelineBlock] : nil;
             [IKPrefs log:[NSString stringWithFormat:@"lyrics timeline app=%@ source=%@%@ lines=%lu karaoke=%d reload=%@%@%@",
                           bid, chosen[@"source"] ?: @"none", chosen[@"field"] ?: @"", (unsigned long)self.bridgeLines.count,
-                          IKKaraokeLineCount(self.bridgeLines) > 0, reason, drop ? [@" qqDrop=" stringByAppendingString:drop] : @"",
+                          IKKaraokeLineCount(self.bridgeLines) > 0, reason, drop ? [(netease ? @" neDrop=" : @" qqDrop=") stringByAppendingString:drop] : @"",
                           withdrewNetwork ? [@" netDrop=" stringByAppendingString:netBlock] : @""]];
         }
         if (self.importFailure && ![self.importFailure isEqual:previousImportFailure] && IKSupportedPlayer(bid))
@@ -1353,14 +1467,15 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
         BOOL useNetwork = [self networkBlockForReport:self.reportedLyric reading:reading] == nil;
         reconsider = useNetwork != (self.loadedKey[@"network"] != NSNull.null);
     }
-    if (reconsider || ([self.bridgeSource isEqual:@"qqLocal"] && !qq)) {
+    BOOL local = [self.bridgeSource isEqual:@"qqLocal"] || [self.bridgeSource isEqual:@"neteaseLocal"];
+    if (reconsider || (local && !qq)) {
         [self refreshLyricsBridge];
         return;
     }
     double pos = reading.position + [self lyricShift];
     NSUInteger index = IKCurrentLyricIndex(self.bridgeLines, pos);
     NSUInteger next = IKNextLyricIndex(self.bridgeLines, pos);
-    if (index == NSNotFound && [self.bridgeSource isEqual:@"qqLocal"] && next && next < self.bridgeLines.count) {
+    if (index == NSNotFound && local && next && next < self.bridgeLines.count) {
         double end = [self.bridgeLines[next - 1][@"end"] doubleValue];
         double gap = [self.bridgeLines[next][@"start"] doubleValue] - end;
         // A brief breath holds the finished line. The next cue still starts at its own time.
@@ -1490,7 +1605,7 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
     sample[@"publishedAt"] = @(now);
     sample[@"publishedWall"] = @(wall);
     NSDictionary *link = [self qqLinkStatus];
-    if (link) sample[@"qqLink"] = link;
+    if (link) sample[IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? @"neteaseLink" : @"qqLink"] = link;
     if (IKSupportedPlayer(self.mediaApplicationID)) {
         NSDictionary *status = self.playerReadStatus ?: (self.playerPath.length ? @{@"stage":@"waiting", @"errno":@0}
                                                                                 : @{@"stage":@"no-container", @"errno":@(ENOENT)});
@@ -1508,7 +1623,22 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
 
 - (void)applyInfo:(NSDictionary *)info playing:(BOOL)playing {
     NSString *singleLine = nil;
-    NSDictionary *raw = IKSystemTrack(info, self.mediaApplicationID, &singleLine);
+    if (IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease) {
+        self.lastInfo = info;
+        if (self.linkCredit) {
+            // A new artist list can literally equal the previous "artist/title" pair.
+            NSNumber *slot = info[(__bridge NSString *)kMRMediaRemoteNowPlayingInfoQueueIndex];
+            NSDictionary *plain = IKSystemTrack(info,self.mediaApplicationID,NULL,nil);
+            double duration = [plain[@"duration"] doubleValue];
+            if ((self.queueIndex && [slot isKindOfClass:NSNumber.class] && ![slot isEqual:self.queueIndex]) ||
+                IKConflictingRecordingIDs(self.recording,plain) ||
+                (duration > 0 && self.duration > 0 && fabs(duration-self.duration) >= 1)) {
+                self.previousNeteaseBinding = self.qqSnapshot[@"binding_id"];
+                self.linkCredit = nil;
+            }
+        }
+    }
+    NSDictionary *raw = IKSystemTrack(info, self.mediaApplicationID, &singleLine, self.linkCredit);
     if (![singleLine isEqual:self.qqSystemLine]) self.qqSystemLineAt = NSProcessInfo.processInfo.systemUptime;
     self.qqSystemLine = singleLine;
     if (!raw && info.count && self.tracker.recording) raw = @{};
@@ -1553,7 +1683,7 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
             self.qqSnapshot = nil;
             self.qqTimeline = nil;
             self.qqWasReady = NO;
-            if (self.qqLastResponseAt && now - self.qqLastResponseAt < 4) self.qqPollState = @"waiting_for_song_identity";
+            if (self.qqLastResponseAt && now - self.qqLastResponseAt < 4) self.qqPollState = IKLinkPlayerFor(self.mediaApplicationID) == IKLinkNetease ? @"waiting_for_document" : @"waiting_for_song_identity";
             self.qqConfirmedScore = nil;
             self.qqConfirmedTimeline = nil;
             self.qqConfirmedSession = nil;
@@ -1579,6 +1709,9 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
 }
 
 - (void)clearPlayerScope {
+    self.lastInfo = nil;
+    self.linkCredit = nil;
+    self.previousNeteaseBinding = nil;
     [self resetQQCharacters];
     self.qqDocumentKey = nil;
     self.qqWasReady = NO;
@@ -1674,11 +1807,11 @@ static NSString *IKTimelineReloadReason(NSDictionary *old, NSDictionary *current
 }
 
 static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
-    NSDictionary *raw = IKSystemTrack(info, bid, NULL);
+    NSDictionary *hud = IKReadLiveLyrics(IKActiveRecordingDirectory());
+    NSDictionary *raw = IKSystemTrack(info, bid, NULL, hud[@"neteaseCredit"]);
     NSString *playerPath = IKPlayerLyricsPath(bid);
     NSDictionary *memory = IKReadPlayerPacket(playerPath, NULL);
     NSDictionary *live = memory ? memory[@"recording"] : IKSnapshot(IKAdjacentFile(playerPath,@"recording.plist"));
-    NSDictionary *hud = IKReadLiveLyrics(IKActiveRecordingDirectory());
     NSDictionary *hudRecording = hud ? hud[@"recording"] : IKSnapshot([IKDataDir stringByAppendingPathComponent:@"active-recording.plist"]);
     NSDictionary *base = nil;
     for (NSDictionary *candidate in @[hudRecording ?: @{}, live ?: @{}]) {
@@ -1708,6 +1841,10 @@ static NSDictionary *IKImportTarget(NSString *bid, NSDictionary *info) {
         target[@"mode"] = @"本机联动 · 系统播放信息当前句";
     if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"qqLine"])
         target[@"mode"] = @"QQ 音乐已发布当前句 · 句时长估算";
+    if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"neteaseLine"])
+        target[@"mode"] = @"网易云音乐已发布当前句 · 句时长估算";
+    if (sameHUD && [hud[@"source"] isEqual:@"neteaseLocal"])
+        target[@"mode"] = [hud[@"neteaseLink"][@"wordLines"] unsignedIntegerValue] > 0 ? @"网易云音乐本机逐字时间轴" : @"网易云音乐本机逐句时间轴";
     if (!hasLines && sameHUD && [hud[@"source"] isEqual:@"net"]) {
         NSString *provider = IKNetProviderName(hud[@"netProvider"]);
         target[@"mode"] = provider ? [NSString stringWithFormat:@"联网时间轴（%@）", provider] : @"联网时间轴";
@@ -1839,7 +1976,7 @@ static NSString *IKHUDPlaybackSummary(NSDictionary *sample) {
             [sample[@"last"] doubleValue], [sample[@"selected"] unsignedLongValue], [sample[@"state"] longValue],
             [sample[@"visible"] boolValue], [sample[@"hiddenRows"] unsignedLongValue], [sample[@"lyricText"] boolValue],
             [sample[@"lyricRow"] isKindOfClass:NSNumber.class] ? [sample[@"lyricRow"] unsignedLongValue] : 0UL];
-    if ([@[@"systemLine", @"playerLine", @"qqLine", @"player", @"qqLocal", @"import", @"legacy", @"net", @"none"] containsObject:sample[@"lyricSource"] ?: @""])
+    if ([@[@"systemLine", @"playerLine", @"qqLine", @"neteaseLine", @"player", @"qqLocal", @"neteaseLocal", @"import", @"legacy", @"net", @"none"] containsObject:sample[@"lyricSource"] ?: @""])
         summary = [summary stringByAppendingFormat:@"\n  lyricSource=%@", sample[@"lyricSource"]];
     if ([sample[@"lyricSource"] isEqual:@"net"] && IKNetProviderName(sample[@"netProvider"]))
         summary = [summary stringByAppendingFormat:@" provider=%@（%@）", sample[@"netProvider"], IKNetProviderName(sample[@"netProvider"])];
@@ -1897,27 +2034,30 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"YcLDD 播放诊断 " stringByAppendingString:release]];
     NSDictionary *hud = IKHUDPlaybackSample();
     NSDictionary *bridge = [hud[@"bridge"] isKindOfClass:NSDictionary.class] ? hud[@"bridge"] : nil;
-    NSDictionary *qq = [hud[@"qqLink"] isKindOfClass:NSDictionary.class] ? hud[@"qqLink"] : nil;
-    if (qq) {
+    for (NSString *key in @[@"qqLink", @"neteaseLink"]) {
+        NSDictionary *link = hud[key];
+        if (![link isKindOfClass:NSDictionary.class]) continue;
+        BOOL netease = [key isEqual:@"neteaseLink"];
         NSDictionary *files = @{@"requesting":@"正在读取逐字文件", @"confirming":@"文件已返回，等待确认绑定",
             @"confirmed":@"逐字文件已确认", @"cached":@"复用本曲已确认的文件", @"cachedLines":@"复用本曲已确认的逐句时间轴",
             @"pending":@"插件正在准备原文",
             @"http503":@"插件暂未提供逐字文件（503）", @"requestError":@"逐字文件请求失败",
             @"format":@"逐字文件格式校验失败", @"identity":@"逐字文件曲目信息不一致", @"count":@"逐字文件行数不一致",
             @"line":@"逐字文件行文本不匹配或超长", @"waiting":@"尚未取得已关联的逐字文件"};
-        NSString *fileState = files[qq[@"file"] ?: @""];
-        NSString *document = IKQQDocumentStatus(qq[@"documentMatch"]);
-        if (document && ![qq[@"ready"] boolValue]) fileState = [@"插件最近一次文档匹配 · " stringByAppendingString:document];
-        [parts addObject:[NSString stringWithFormat:@"QQ 本机联动 %@ matched=%d ready=%d wordLines=%lu%@",
-            QLSStateMessage(qq[@"state"]), [qq[@"matched"] boolValue], [qq[@"ready"] boolValue],
-            (unsigned long)[qq[@"wordLines"] unsignedIntegerValue],
+        NSString *fileState = files[link[@"file"] ?: @""];
+        NSString *document = netease ? nil : IKQQDocumentStatus(link[@"documentMatch"]);
+        if (document && ![link[@"ready"] boolValue]) fileState = [@"插件最近一次文档匹配 · " stringByAppendingString:document];
+        [parts addObject:[NSString stringWithFormat:@"%@ %@ matched=%d ready=%d wordLines=%lu%@",
+            netease ? @"网易云本机联动" : @"QQ 本机联动", netease ? IKNeteaseStateMessage(link[@"state"]) : QLSStateMessage(link[@"state"]),
+            [link[@"matched"] boolValue], [link[@"ready"] boolValue], (unsigned long)[link[@"wordLines"] unsignedIntegerValue],
             fileState ? [@" · " stringByAppendingString:fileState] : @""]];
     }
     for (NSString *bid in @[@"com.tencent.QQMusic",@"com.netease.cloudmusic"]) {
         NSString *path = IKPlayerLyricsPath(bid);
         NSDictionary *launch = IKSnapshot(IKAdjacentFile(path,IKPlaybackLaunchName));
-        // QMLyricProbe publishes over the local API, and has no YcLDD launch file.
-        if ([bid isEqual:@"com.tencent.QQMusic"] && qq && !launch && !IKSnapshot(IKAdjacentFile(path,IKNativeSyncName)))
+        // The local HTTP plugins do not create legacy adapter records.
+        NSDictionary *link = hud[IKLinkPlayerFor(bid) == IKLinkNetease ? @"neteaseLink" : @"qqLink"];
+        if (link && !launch && !IKSnapshot(IKAdjacentFile(path,IKNativeSyncName)))
             continue;
         NSDictionary *phases = @{@"loaded":@"已加载，等待播放器前台及首次采样", @"idle":@"采样成功，暂未播放",
             @"sampling":@"收到播放信息", @"read-error":@"读取播放信息异常", @"sample-error":@"处理播放样本异常",
@@ -1935,7 +2075,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         NSString *denied = path ? IKReadDenied(IKAdjacentFile(path,IKPlaybackLaunchName)) : nil;
         NSString *missing = denied ? [@"启动记录存在，但" stringByAppendingString:denied] : @"未读到启动记录";
         [parts addObject:[NSString stringWithFormat:@"%@ 适配器最后记录=%@%@%@",
-            ([bid isEqual:@"com.tencent.QQMusic"] ? @"com.tencent.QQMusic 旧版联动插件" : bid), phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
+            [bid stringByAppendingString:@" 旧版联动插件"], phase ?: (path ? missing : @"播放器容器不可用"), when, version]];
         if ([bridge[@"app"] isKindOfClass:NSString.class] && [bridge[@"app"] caseInsensitiveCompare:bid] == NSOrderedSame) {
             NSDictionary *status = [bridge[@"status"] isKindOfClass:NSDictionary.class] ? bridge[@"status"] : nil;
             NSString *brief = IKLyricTransportSummary(status);
@@ -1979,10 +2119,10 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
         "|system island monitor: (?:started|class unavailable, using worst-case widths)"
         "|system island frames:(?: \\{\\{-?[0-9.]{1,8}, -?[0-9.]{1,8}\\}, \\{[0-9.]{1,8}, [0-9.]{1,8}\\}\\}){0,4}"
         "|lyrics timeline app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) source=[A-Za-z]{1,24}(?: key=[A-Za-z0-9_.-]{1,96})? lines=\\d{1,4}(?: karaoke=[01])?"
-        "(?: reload=(?:initial|(?:app|recording|imports|qqOn|qqOff|qqRevision|player|legacy|network)"
-        "(?:,(?:app|recording|imports|qqOn|qqOff|qqRevision|player|legacy|network)){0,6}))?"
-        "(?: qqDrop=(?:preview|unavailable|capture|identity|session|noScore|noClock))?"
-        "(?: netDrop=(?:disabled|session|identity|noClock|unconfirmed|localConflict|qq|noScore))?"
+        "(?: reload=(?:initial|(?:app|recording|imports|qqOn|qqOff|qqRevision|neOn|neOff|neRevision|player|legacy|network)"
+        "(?:,(?:app|recording|imports|qqOn|qqOff|qqRevision|neOn|neOff|neRevision|player|legacy|network)){0,6}))?"
+        "(?: (?:qq|ne)Drop=(?:preview|unavailable|capture|identity|session|noScore|noClock))?"
+        "(?: netDrop=(?:disabled|session|identity|noClock|unconfirmed|localConflict|qq|ne|noScore))?"
         "|net lyrics app=(?i:com\\.tencent\\.qqmusic|com\\.netease\\.cloudmusic) provider=(?:qq|netease) result=(?:hit|miss|error|cached) lines=\\d{1,4} dt=(?:-|\\d{1,3}\\.\\d)(?: reason=(?:no-match|no-lyrics|no-timeline|lyric-mismatch|instrumental|api|http|network|bad-response|bad-request))?)$";
     NSRegularExpression *events = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
     NSMutableArray<NSString *> *entries = [NSMutableArray array];
@@ -2015,12 +2155,13 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
     NSDictionary *names = @{@"com.tencent.QQMusic":@"QQ 音乐", @"com.netease.cloudmusic":@"网易云音乐"};
     double wall = NSDate.date.timeIntervalSince1970;
     for (NSString *bid in @[@"com.tencent.QQMusic", @"com.netease.cloudmusic"]) {
-        NSDictionary *link = hud[@"qqLink"];
-        if ([bid isEqual:@"com.tencent.QQMusic"] && [link isKindOfClass:NSDictionary.class]) {
-            NSString *state = QLSStateMessage(link[@"state"]);
+        BOOL netease = IKLinkPlayerFor(bid) == IKLinkNetease;
+        NSDictionary *link = hud[netease ? @"neteaseLink" : @"qqLink"];
+        if ([link isKindOfClass:NSDictionary.class]) {
+            NSString *state = netease ? IKNeteaseStateMessage(link[@"state"]) : QLSStateMessage(link[@"state"]);
             NSString *timing = [link[@"ready"] boolValue]
                 ? ([link[@"wordLines"] unsignedIntegerValue] ? @" · 逐字时间轴" : @" · 逐句时间轴") : @"";
-            [lines addObject:[NSString stringWithFormat:@"QQ 音乐：%@%@", state, timing]];
+            [lines addObject:[NSString stringWithFormat:@"%@：%@%@", names[bid], state, timing]];
             continue;
         }
         NSString *path = IKPlayerLyricsPath(bid);
@@ -2046,8 +2187,7 @@ static void IKWaitForHUDPlaybackSnapshot(double requestedAt, void (^completion)(
                 brief = [NSString stringWithFormat:@"插件记录无法读取：%@。当前加载状态未知", denied];
             else brief = [launch[@"phase"] isKindOfClass:NSString.class]
                 ? @"有启动记录，尚未读到即时上报记录"
-                : ([bid isEqual:@"com.tencent.QQMusic"] ? @"暂无本机联动状态，播放时可查看连接情况"
-                                                  : @"未读到插件启动记录，可用系统进度与本地歌词");
+                : @"暂无本机联动状态，播放时可查看连接情况";
         }
         [lines addObject:[NSString stringWithFormat:@"%@：%@", names[bid], brief]];
     }

@@ -16,6 +16,8 @@ NSString *IKRecordingFile(NSString *bundleID, NSDictionary *track);
 // 每一行：text、start、end、displayEnd、clearAfter；QRC / YRC 这类卡拉 OK 歌词还有 words：
 // 每个字的 start、end（秒，整首歌里的绝对时间）和它在 text 里的 location、length（UTF-16）。岛按它逐字填色
 NSArray<NSDictionary *> *IKParseTimedLyrics(NSString *text, double duration);
+// A single-language original can contain several credits at the same timestamp.
+NSArray<NSDictionary *> *IKNormalizeOriginalLines(NSArray *lines, double duration);
 NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds, double duration);
 // 带每个字时间的行数
 NSUInteger IKKaraokeLineCount(NSArray<NSDictionary *> *lines);

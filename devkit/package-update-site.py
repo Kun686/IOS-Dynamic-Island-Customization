@@ -30,7 +30,7 @@ def package(app, output):
     release = {"version": version, "build": build, "mode": "optional",
                "published_at": int(time.time()),
                "downloadURL": "https://sq.momowa.cn/download.php?file=" + digest,
-               "notes": "QQ 音乐插件更名为 QM-YcLDD。\n已安装同版本插件的用户无需重装。\n手写启动链接请改用 ycldd://on。", "sha256": digest}
+               "notes": "新增网易云音乐歌词联动，可在「歌词」里下载插件。\n换句时新旧歌词错开淡入淡出，间奏结束时歌词原地开始填色。", "sha256": digest}
     php = """$data=json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
              $hash=password_hash($data['password'], PASSWORD_DEFAULT);
              echo "<?php\\nreturn ",var_export(['adminHash'=>$hash, 'accessHash'=>password_hash($data['passphrase'], PASSWORD_DEFAULT), 'release'=>$data['release'], 'seedPackage'=>true], true),";\\n";"""
@@ -67,6 +67,7 @@ def package(app, output):
             for name in files:
                 archive.write(site / name, "update-site/" + name)
             archive.write(site.parent / "players/QQMusic-LICENSE.md", "update-site/plugins/QQMusic-LICENSE.md")
+            archive.write(site.parent / "players/NetEase-LICENSE.md", "update-site/plugins/NetEase-LICENSE.md")
             archive.writestr("update-site/deployment.php", config)
             archive.writestr("update-site/data/seed.tipa", payload, compress_type=ZIP_STORED)
         # Publish the matching pair without replacing a previous owner's password.

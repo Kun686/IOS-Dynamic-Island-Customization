@@ -139,6 +139,7 @@ enum IKUpdateFeed {
     static let installed = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
     static let bundledAddress = Bundle.main.object(forInfoDictionaryKey: "IKUpdateManifestURL") as? String ?? "https://sq.momowa.cn/api.php"
     static let defaultAvatarURL = URL(string: "https://sq.momowa.cn/about-default.png")!
+    static let neteasePluginURL = sitePage(bundledAddress).flatMap { URL(string: "plugin.php?id=netease", relativeTo: $0)?.absoluteURL }
     static let qqPluginURL = sitePage(bundledAddress).flatMap { URL(string: "plugin.php?id=qqmusic", relativeTo: $0)?.absoluteURL }
     static let pluginsPage = sitePage(bundledAddress).flatMap { URL(string: "#plugins", relativeTo: $0)?.absoluteURL }
     static let file = URL(fileURLWithPath: IKPreferencePathInLibrary("/var/mobile/Library", "updates"))

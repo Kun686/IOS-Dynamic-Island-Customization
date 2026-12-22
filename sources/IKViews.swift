@@ -1385,7 +1385,7 @@ struct LyricView: View {
         } header: {
             Text("歌词来源（播放器原生同步）")
         } footer: {
-            Text("在「文件」→「下载」找到 .deb 文件。更新前先移除旧插件。QQ 音乐用户可用 TrollFools 选择对应的播放器和 DEB，再在插件菜单开启采集和外部联动。播放歌曲并打开一次完整歌词页，上方会显示联动状态。\n有字词时间时按字填色，有句时间时按句填色。只有当前句时，会按歌词出现的位置和最近的换句间隔估算进度。\n上面的内部读取开关用于原有 YcLDD 插件。网易云音乐继续使用 YcLDD-NetEase.dylib。手动选择歌词文件仍可绑定本地时间轴。")
+            Text("在「文件 → 下载」找到 DEB。用 TrollFools 选择 QQ 音乐或网易云音乐，移除旧版联动插件后注入对应的 DEB。重新打开播放器，开启采集和外部联动。网易云音乐出现「歌词导出」浮钮表示插件已加载。播放时打开歌词页，等待匹配。\n有字词时间时逐字填色，只有句时间时按句填色。只有当前句时，按歌词出现的位置和最近换句间隔估算进度。\n内部读取开关仅用于旧版 YcLDD 适配器。手动绑定的本地歌词优先。")
         }
     }
 
@@ -2016,6 +2016,11 @@ struct IKPluginDownloads: View {
                 Label("下载 QQ 音乐插件 QM-YcLDD", systemImage: "arrow.down.circle")
             }
         }
+        if updates.plugins.isEmpty, let plugin = IKUpdateFeed.neteasePluginURL {
+            Link(destination: plugin) {
+                Label("下载网易云音乐插件 NE-YcLDD", systemImage: "arrow.down.circle")
+            }
+        }
         ForEach(updates.plugins) { plugin in
             IKPluginDownloadRow(plugin: plugin)
         }
@@ -2385,11 +2390,11 @@ struct IKFlyPreview: UIViewRepresentable {
 // 更新内容和更新检查的落点。每次发版改 current，把上一版的概要挪到 previous 的最前面
 enum IKReleaseNotes {
     static let current: [String] = [
-        "QQ 音乐插件更名为 QM-YcLDD。",
-        "已安装同版本插件的用户无需重装。",
-        "手写启动链接请改用 ycldd://on。",
+        "新增网易云音乐歌词联动，可在「歌词」里下载插件。",
+        "换句时新旧歌词错开淡入淡出，间奏结束时歌词原地开始填色。",
     ]
     static let previous: [(version: String, summary: String)] = [
+        ("0.7.89", "QQ 音乐联动插件更名为 QM-YcLDD，手写启动链接改用 ycldd://on"),
         ("0.7.88", "应用和安装包统一使用「灵动岛」名称"),
         ("0.7.87", "减少横屏通知对触控的干扰，支持联动插件更新和授权码激活"),
         ("0.7.86", "新增联动插件下载、可配置的关于页，修正更新说明串版"),

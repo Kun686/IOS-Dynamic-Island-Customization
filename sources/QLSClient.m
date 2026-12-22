@@ -82,17 +82,18 @@
         NSString *message=@"未收到完整歌词文件，请确认 QQ 音乐正在播放";
         if (_httpStatus==401 || _httpStatus==404) message=@"请将 QQ 音乐内的歌词插件更新到 0.6.7 或更高版本";
         if (_httpStatus==503) message=@"QQ 音乐暂时无法提供当前歌曲文件";
+        if (self.reader) message=@"未收到完整歌词文件，请检查播放器的外部联动";
         _task=nil;_body=nil;_failure=nil;_lyricsCompletion=nil;_fetchingLyrics=NO;_nextPoll=0;
-        finish(data,data ? nil : [NSError errorWithDomain:@"QQLyricSync" code:_httpStatus userInfo:@{NSLocalizedDescriptionKey:message}]);
+        finish(data,data ? nil : [NSError errorWithDomain:self.reader ? @"LocalLyricSync" : @"QQLyricSync" code:_httpStatus userInfo:@{NSLocalizedDescriptionKey:message}]);
         return;
     }
     NSError *validation=nil;
-    NSDictionary *snapshot=(!error && !_failure) ? QLSReadSnapshot(_body,&validation) : nil;
+    NSDictionary *snapshot=(!error && !_failure) ? (self.reader ? self.reader(_body,&validation) : QLSReadSnapshot(_body,&validation)) : nil;
     if (!snapshot) {
         NSMutableDictionary *detail=[@{@"http_status":@(_httpStatus),@"body_bytes":@(_body.length)} mutableCopy];
         if (error) {detail[@"domain"]=error.domain;detail[@"code"]=@(error.code);}
         if (validation) detail[@"validation"]=validation.localizedDescription;
-        snapshot=@{@"schema":@"qqmusic_live_v1",@"available":@NO,
+        snapshot=@{@"schema":_profile[@"schema"] ?: @"qqmusic_live_v1",@"available":@NO,
             @"state":_failure ?: (error ? @"connection_error" : @"invalid_response"),@"transport_error":detail};
     }
     NSMutableDictionary *measured=[snapshot mutableCopy];

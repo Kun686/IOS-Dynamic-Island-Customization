@@ -33,8 +33,8 @@ NSArray *IKQQMusicDocumentKey(NSDictionary *snapshot) {
     return @[score, snapshot[@"binding_id"]];
 }
 
-static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file, NSString **reason) {
-    NSDictionary *document = IKQQOriginal(snapshot);
+NSDictionary *IKLinkTimelineFromDocument(NSDictionary *snapshot, NSDictionary *document, NSDictionary *file,
+                                         NSString *bundleID, NSString *source, NSArray *documentKey, NSString **reason) {
     if (!document) return nil;
     NSArray *lines = document[@"lines"];
     NSDictionary *song = snapshot[@"song"];
@@ -96,10 +96,16 @@ static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file, NS
         [rows addObject:row];
     }
     double duration = [snapshot[@"duration_ms"] doubleValue] / 1000;
-    NSArray *normalized = IKNormalizeLyricLines(rows, NO, duration);
-    return @{@"bundleID":@"com.tencent.QQMusic", @"source":@"qqLocal", @"active":@YES,
+    NSArray *normalized = [source isEqual:@"neteaseLocal"] ? IKNormalizeOriginalLines(rows, duration)
+                                                           : IKNormalizeLyricLines(rows, NO, duration);
+    return @{@"bundleID":bundleID, @"source":source, @"active":@YES,
              @"title":song[@"title"], @"artist":song[@"artist"] ?: @"", @"duration":@(duration),
-             @"lines":normalized, @"revision":@[IKQQMusicDocumentKey(snapshot), file ?: NSNull.null]};
+             @"lines":normalized, @"revision":@[documentKey, file ?: NSNull.null]};
+}
+
+static NSDictionary *IKQQTimeline(NSDictionary *snapshot, NSDictionary *file, NSString **reason) {
+    return IKLinkTimelineFromDocument(snapshot, IKQQOriginal(snapshot), file, @"com.tencent.QQMusic",
+                                      @"qqLocal", IKQQMusicDocumentKey(snapshot), reason);
 }
 
 NSDictionary *IKQQMusicTimeline(NSDictionary *snapshot) {

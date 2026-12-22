@@ -673,7 +673,7 @@ NSUInteger IKKaraokeLineCount(NSArray<NSDictionary *> *lines) {
     return count;
 }
 
-NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds, double duration) {
+static NSArray<NSDictionary *> *IKNormalizeLines(NSArray *lines, BOOL milliseconds, double duration, BOOL original) {
     if (![lines isKindOfClass:NSArray.class] || lines.count > 4000) return @[];
     NSMutableArray<NSDictionary *> *cues = [NSMutableArray array];
     for (NSDictionary *item in lines) {
@@ -689,7 +689,7 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
             end = length > 0 ? start + length : HUGE_VAL;
         }
         // Word locations are UTF-16 offsets into the exact source text.
-        NSString *plain = [item[@"words"] isKindOfClass:NSArray.class] ? text : (IKLyricString(text, 2048) ?: @"");
+        NSString *plain = original || [item[@"words"] isKindOfClass:NSArray.class] ? text : (IKLyricString(text, 2048) ?: @"");
         NSMutableDictionary *cue = [@{@"start":@(start), @"end":@(end), @"text":plain,
                                       @"clearAfter":@([item[@"clearAfter"] isEqual:@YES])} mutableCopy];
         NSArray *words = IKNormalizedWords(item[@"words"], ms, plain.length);
@@ -702,7 +702,7 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
     // Some players put a translation at the same timestamp. Keep the first nonempty original.
     NSMutableArray *unique = [NSMutableArray array];
     for (NSDictionary *cue in cues) {
-        if ([unique.lastObject[@"start"] isEqual:cue[@"start"]]) {
+        if (!original && [unique.lastObject[@"start"] isEqual:cue[@"start"]]) {
             if (![unique.lastObject[@"text"] length]) unique[unique.count-1] = cue;
         } else [unique addObject:cue];
     }
@@ -711,7 +711,7 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
         NSDictionary *cue = unique[i];
         double start = [cue[@"start"] doubleValue], end = [cue[@"end"] doubleValue];
         double limit = i+1 < unique.count ? [unique[i+1][@"start"] doubleValue] : duration;
-        if (limit > start) end = MIN(end, limit);
+        if (limit > start || (original && i+1 < unique.count)) end = MIN(end, limit);
         if (!isfinite(end)) end = start + 4;
         if (![cue[@"text"] length]) continue;
         NSDictionary *next = i+1 < unique.count ? unique[i+1] : nil;
@@ -724,6 +724,14 @@ NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds
         [result addObject:row];
     }
     return result;
+}
+
+NSArray<NSDictionary *> *IKNormalizeLyricLines(NSArray *lines, BOOL milliseconds, double duration) {
+    return IKNormalizeLines(lines, milliseconds, duration, NO);
+}
+
+NSArray<NSDictionary *> *IKNormalizeOriginalLines(NSArray *lines, double duration) {
+    return IKNormalizeLines(lines, NO, duration, YES);
 }
 
 @interface IKQRCText : NSObject <NSXMLParserDelegate>
