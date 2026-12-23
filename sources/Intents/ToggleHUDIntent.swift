@@ -10,10 +10,10 @@ import AppIntents
 
 @available(iOS 16, *)
 struct ToggleHUDIntent: AppIntent {
-    static let title: LocalizedStringResource = "Toggle HUD"
+    static let title: LocalizedStringResource = "Toggle 灵动岛"
 
     static let description = IntentDescription(
-        "Toggle the network speed HUD.",
+        "Show or hide the 灵动岛 overlay.",
         categoryName: "Utility",
         searchKeywords: [
             "toggle",
@@ -23,7 +23,9 @@ struct ToggleHUDIntent: AppIntent {
     )
 
     func perform() async throws -> some IntentResult {
-        SetHUDEnabled(!IsHUDEnabled())
+        let starting = !IsHUDEnabled()
+        if starting && IKUpdateAccess.cachedRequirement { return .result(value: false) }
+        SetHUDEnabled(starting)
         return .result(value: true)
     }
 }

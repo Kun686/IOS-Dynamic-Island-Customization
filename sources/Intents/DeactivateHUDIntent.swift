@@ -10,10 +10,10 @@ import AppIntents
 
 @available(iOS 16, *)
 struct DeactivateHUDIntent: AppIntent {
-    static let title: LocalizedStringResource = "Exit HUD"
+    static let title: LocalizedStringResource = "Stop 灵动岛"
 
     static let description = IntentDescription(
-        "Deactivate the network speed HUD.",
+        "Hide the 灵动岛 overlay.",
         categoryName: "Utility",
         searchKeywords: [
             "deactivate",

@@ -8,9 +8,8 @@
 #import "MainApplicationDelegate.h"
 #import "MainApplication.h"
 #import "RootViewController.h"
-
 #import "HUDHelper.h"
-#import "TrollSpeed-Swift.h"
+#import "YcLDD-Swift.h"
 
 @implementation MainApplicationDelegate {
     RootViewController *_rootViewController;
@@ -25,7 +24,7 @@
 
 - (BOOL)application:(UIApplication *)application openURL:(nonnull NSURL *)url options:(nonnull NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options
 {
-    if ([url.scheme isEqualToString:@"trollspeed"]) {
+    if ([url.scheme.lowercaseString isEqualToString:@"ycldd"]) {
         if ([url.host isEqualToString:@"toggle"]) {
             [self setupAndNotifyToggleHUDAfterLaunchWithAction:nil];
             return YES;
@@ -42,7 +41,7 @@
 
 - (void)application:(UIApplication *)application performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL succeeded))completionHandler
 {
-    if ([shortcutItem.type isEqualToString:@"ch.xxtou.shortcut.toggle-hud"])
+    if ([shortcutItem.type isEqualToString:@"com.YiChen.LDDMH.shortcut.toggle-hud"])
     {
         [self setupAndNotifyToggleHUDAfterLaunchWithAction:nil];
     }
@@ -51,7 +50,7 @@
 - (void)setupAndNotifyToggleHUDAfterLaunchWithAction:(NSString *)action
 {
     if (!_rootViewController) {
-        // IslandKit 界面下没有原来的主界面，快捷方式和 URL 直接开关悬浮进程
+        // YcLDD 界面下没有原来的主界面，快捷方式和 URL 直接开关悬浮进程
         if ([action isEqualToString:kToggleHUDAfterLaunchNotificationActionToggleOn]) SetHUDEnabled(YES);
         else if ([action isEqualToString:kToggleHUDAfterLaunchNotificationActionToggleOff]) SetHUDEnabled(NO);
         else SetHUDEnabled(!IsHUDEnabled());
@@ -72,8 +71,9 @@
 
     self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     if (@available(iOS 16.0, *)) {
-        // IslandKit：直接进入自己的界面，不再经过 TrollSpeed 原来的主界面
+        // YcLDD：直接进入自己的界面，不再经过 TrollSpeed 原来的主界面
         [self.window setRootViewController:[IKSettingsFactory makeSettingsViewController]];
+        [self prepareSettingsWindow];
     } else {
         _rootViewController = [[RootViewController alloc] init];
         [self.window setRootViewController:_rootViewController];
@@ -83,13 +83,27 @@
     return YES;
 }
 
+- (void)prepareSettingsWindow {
+    if (@available(iOS 16.0, *)) {
+        UIViewController *page = self.window.rootViewController;
+        if (page) [IKSettingsFactory prepareSettingsSurface:self.window page:page];
+    }
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    [self prepareSettingsWindow];
+}
+
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    // UIKit snapshots the settings window after this callback returns.
+    [self prepareSettingsWindow];
+}
+
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     log_debug(OS_LOG_DEFAULT, "- [MainApplicationDelegate applicationDidBecomeActive:%{public}@]", application);
 
-    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^(void) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        [strongSelf->_rootViewController reloadMainButtonState];
+        [self->_rootViewController reloadMainButtonState];
     });
 }
 

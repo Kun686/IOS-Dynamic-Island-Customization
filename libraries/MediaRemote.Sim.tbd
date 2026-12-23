@@ -1,0 +1,29 @@
+--- !tapi-tbd-v3
+archs:                 [ arm64, x86_64 ]
+platform:              ios
+flags:                 [ flat_namespace ]
+install-name:          /System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote
+current-version:       1
+compatibility-version: 1
+objc-constraint:       retain_release
+exports:
+  - archs:                [ arm64, x86_64 ]
+    symbols:              [ _MRMediaRemoteGetNowPlayingApplicationDisplayID,
+                            _MRMediaRemoteGetNowPlayingApplicationIsPlaying,
+                            _MRMediaRemoteGetNowPlayingInfo,
+                            _MRMediaRemoteRegisterForNowPlayingNotifications,
+                            _kMRMediaRemoteNowPlayingApplicationDidChangeNotification,
+                            _kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification,
+                            _kMRMediaRemoteNowPlayingInfoAlbum,
+                            _kMRMediaRemoteNowPlayingInfoArtist,
+                            _kMRMediaRemoteNowPlayingInfoArtworkData,
+                            _kMRMediaRemoteNowPlayingInfoDidChangeNotification,
+                            _kMRMediaRemoteNowPlayingInfoDuration,
+                            _kMRMediaRemoteNowPlayingInfoElapsedTime,
+                            _kMRMediaRemoteNowPlayingInfoExternalContentIdentifier,
+                            _kMRMediaRemoteNowPlayingInfoPlaybackRate,
+                            _kMRMediaRemoteNowPlayingInfoQueueIndex,
+                            _kMRMediaRemoteNowPlayingInfoTimestamp,
+                            _kMRMediaRemoteNowPlayingInfoTitle,
+                            _kMRMediaRemoteNowPlayingInfoUniqueIdentifier ]
+...

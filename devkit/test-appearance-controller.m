@@ -1,0 +1,754 @@
+#import "IKController.h"
+#import "HUDMainWindow.h"
+#import "HarnessStubs.h"
+#import "IKPrefs.h"
+#import "IKIslandView.h"
+#import <objc/runtime.h>
+// Exercise the shipping plist reader and controller against a local fixture.
+static NSString *fixtureDirectory;
+#undef IKDataDir
+#undef IKPrefsPath
+#define IKDataDir fixtureDirectory
+#define IKPrefsPath [fixtureDirectory stringByAppendingPathComponent:@"appearance.plist"]
+#import "../sources/IKPrefs.m"
+
+// The command-line Catalyst fixture has no UIWindowScene. Observe the layer
+// switch and use a real view hierarchy to exercise overlapping hit regions.
+@interface IKTouchLayer : CALayer
+@property (nonatomic) BOOL receivedHitTesting;
+@end
+@implementation IKTouchLayer
+- (void)setAllowsHitTesting:(BOOL)enabled { self.receivedHitTesting = enabled; }
+@end
+@interface IKTouchHost : UIView
+@end
+@implementation IKTouchHost
++ (Class)layerClass { return IKTouchLayer.class; }
+@end
+
+@interface IKController (TapFixture)
+- (void)refreshLyricText;
+- (CGRect)frameForState:(IKState)state musicOn:(BOOL)musicOn;
+- (void)tapped:(UITapGestureRecognizer *)gesture;
+- (void)dismissNotification;
+- (void)longPressed:(UILongPressGestureRecognizer *)gesture;
+- (void)pannedNotification:(UIPanGestureRecognizer *)gesture;
+- (void)setNotificationPreviewForDuration:(NSTimeInterval)remaining;
+- (void)expireNotification:(NSUInteger)token;
+@end
+@interface IKHeldPress : UILongPressGestureRecognizer
+@end
+@implementation IKHeldPress
+- (UIGestureRecognizerState)state { return UIGestureRecognizerStateBegan; }
+@end
+@interface IKTestPan : UIPanGestureRecognizer
+@property (nonatomic) UIGestureRecognizerState testState;
+@property (nonatomic) CGPoint movement, speed;
+@end
+@implementation IKTestPan
+- (UIGestureRecognizerState)state { return self.testState; }
+- (CGPoint)translationInView:(UIView *)view { return self.movement; }
+- (CGPoint)velocityInView:(UIView *)view { return self.speed; }
+@end
+
+@interface IKFlyByStage (Fixture)
+- (void)pumpAt:(CFTimeInterval)time;
+@end
+
+static NSUInteger checks;
+static void check(BOOL ok, const char *message) {
+    if (!ok) { fprintf(stderr, "FAIL %s\n", message); exit(1); }
+    checks++;
+}
+
+static void installSystemFrames(NSArray<NSValue *> *frames) {
+    [HarnessHUD setSystemFrames:frames];
+    double deadline = CACurrentMediaTime() + 1;
+    while (![IKSystemIslandMonitor.shared.frames isEqual:frames] && CACurrentMediaTime() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    check([IKSystemIslandMonitor.shared.frames isEqual:frames], "system island monitor received fixture coordinates");
+}
+
+@interface IKCodeBeadsView (Replay)
+- (void)renderAt:(CFTimeInterval)now;
+- (void)tap:(UITapGestureRecognizer *)tap;
+@end
+
+static IKCodeBeadsView *beads(IKController *controller) { return [controller valueForKey:@"beads"]; }
+static void returnBeads(IKController *controller) {
+    IKCodeBeadsView *current = beads(controller);
+    [current retract];
+    [current renderAt:CACurrentMediaTime()+1];
+}
+
+static BOOL settlesTo(IKIslandView *island, IKState state) {
+    double limit = CACurrentMediaTime() + 1.2;
+    while (island.state != state && CACurrentMediaTime() < limit)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    return island.state == state;
+}
+
+static void verifyCodeNotifications(IKController *controller, IKIslandView *island, UIImage *icon) {
+    NSString *sms = @"com.apple.MobileSMS", *mail = @"com.apple.mobilemail";
+    NSDictionary *settings = @{@"notifApps":@[sms, mail, @"example.chat"], @"landscapeFly":@YES,
+        @"beadTapCopy":@YES, @"beadCopyInForeground":@YES, @"beadCopyVerifiedEnvironment":@"99/16.6"};
+    check([settings writeToFile:IKPrefsPath atomically:YES], "load an upgrade with every legacy copy option enabled");
+    [IKPrefs.shared reload];
+    NSUInteger (^deliver)(NSString *, NSString *, NSString *, NSString *) =
+        ^NSUInteger(NSString *bundle, NSString *title, NSString *subject, NSString *body) {
+            return [controller showNotificationWithBundle:bundle appName:@"App" title:title subtitle:subject message:body avatar:icon
+                                             avatarIsSender:NO awaitingPortrait:NO bulletinID:nil];
+        };
+    NSArray<NSString *> *reviewTemplates = @[
+        @"验证码：482913，5分钟内有效",
+        @"482913为您的登录验证码，请于5分钟内填写",
+        @"482913为你的验证码"
+    ];
+    NSUInteger matched = 0;
+    for (NSString *body in reviewTemplates) {
+        check(deliver(sms, @"服务通知", nil, body) != 0, "deliver the SMS template to the portrait island");
+        if ([beads(controller).code isEqual:@"482913"]) matched++;
+        returnBeads(controller);
+    }
+    printf("Review SMS templates: %lu/%lu matched\n", (unsigned long)matched, (unsigned long)reviewTemplates.count);
+    check(matched == reviewTemplates.count, "all three reported SMS templates display their exact code");
+    NSArray *samples = @[
+        @[sms, @"服务通知", @"", @"订单 765432，验证码为【０１２４８６】，5 分钟有效。", @"012486"],
+        @[sms, @"通信服务", @"", @"【通信服务】短信验证码：００４８２１，３００秒内有效，请勿转告。", @"004821"],
+        @[sms, @"银行服务", @"", @"【银行服务】尾号4321的卡，003715为您本次交易的动态验证码，请勿告知他人。", @"003715"],
+        @[sms, @"云服务", @"", @"【云服务】本次登录验证码为A2b7C8,10分钟内有效。", @"A2b7C8"],
+        @[sms, @"服务通知", @"", @"验证码：482913，1200秒内有效。", @"482913"],
+        @[sms, @"用户服务", @"", @"004812是你的短信验证码。", @"004812"],
+        @[sms, @"服务通知", @"", @"交易编号3201，004812为你的短信验证码。", @"004812"],
+        @[sms, @"用戶服務", @"", @"074810 為您的登入驗證碼。", @"074810"],
+        @[mail, @"发件人", @"Your sign-in code", @"aB07c2", @"aB07c2"],
+        @[mail, @"发件人", @"Verification code: 0057", @"Please enter it in the app.", @"0057"],
+        @[sms, @"通知", @"", @"G-012345 is your Google verification code.", @"012345"],
+        @[mail, @"发件人", @"", @"OTP: 123-456", @"123456"],
+        @[sms, @"通知", @"", @"订单号 123456，金额 1000 元", @""],
+        @[sms, @"通知", @"", @"验证码：1234567890", @""],
+        @[sms, @"通知", @"", @"验证码：2026-12-09", @""],
+        @[sms, @"通知", @"", @"验证码：2026/12/09", @""],
+        @[sms, @"通知", @"", @"验证码：4829.13元", @""],
+        @[sms, @"通知", @"", @"验证码：12,345.67元", @""],
+        @[sms, @"通知", @"", @"款项12,345,678.90元，请登录核对订单号482913。", @""],
+        @[sms, @"通知", @"", @"4829.001234为你的登录验证码", @""],
+        @[sms, @"通知", @"", @"验证码：482913，751004", @""],
+        @[sms, @"通知", @"", @"验证码：012486、012486。", @"012486"],
+        @[sms, @"通知", @"", @"验证码：012486，012486，aB07C2。", @""],
+        @[sms, @"通知", @"", @"验证码：482913，5分钟内有效。751004为您的短信验证码。", @""],
+        @[sms, @"通知", @"", @"验证码：••••", @""],
+        @[sms, @"通知", @"", @"验证码：1234••", @""],
+        @[sms, @"通知", @"", @"验证码：123456，验证码：654321", @""],
+        @[@"example.chat", @"聊天", @"", @"验证码：012345", @""],
+    ];
+    for (NSArray *sample in samples) {
+        check(deliver(sample[0], sample[1], sample[2], sample[3]) != 0, "deliver a notification from an enabled app");
+        check([(beads(controller).code ?: @"") isEqual:sample[4]], "only an unambiguous selected preview gets beads");
+        if ([sample[4] length]) {
+            check(![controller valueForKey:@"liveNotification"], "one code has one presentation");
+            returnBeads(controller);
+        } else {
+            check([[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:sample[3]], "ordinary previews retain the body");
+            [controller dismissNotification];
+        }
+    }
+    check(!deliver(@"com.google.Gmail", @"验证码", nil, @"012345"), "an unselected mail app is excluded");
+    IKPrefs *prefs = IKPrefs.shared;
+    prefs.notifEnabled = NO;
+    prefs.beadStay = 0;
+    [IKMusicCenter.shared h_setTitle:@"Demo" artist:@"Artist" album:@"Album" duration:180 playing:YES];
+    [controller setValue:@0 forKey:@"currentStyle"];
+    [controller refresh];
+    check(island.state == IKStateLyric, "song starts with lyrics");
+    check(!deliver(sms, @"A", nil, @"普通短信"), "ordinary SMS respects its own switch");
+    NSUInteger first = deliver(sms, @"A", nil, @"验证码 001111");
+    IKCodeBeadsView *old = beads(controller);
+    check(first && island.state == IKStateMusicCompact && old.hidden, "music starts compacting before the first drop");
+    [old renderAt:CACurrentMediaTime()+0.8];
+    [old renderAt:CACurrentMediaTime()+60];
+    UIView *pearl = [[old valueForKey:@"pearls"] firstObject];
+    UIView *root = [controller valueForKey:@"container"];
+    CGPoint hit = [old convertPoint:pearl.center toView:root];
+    check([controller touchTargetAtPoint:hit fromView:root] == old &&
+          ![controller touchTargetAtPoint:CGPointMake(3, 350) fromView:root], "until-tap hit follows only the visible beads");
+    CGPoint middle = [old convertPoint:CGPointMake(CGRectGetMidX(old.bounds), pearl.center.y) toView:root];
+    check([controller touchTargetAtPoint:middle fromView:root] == old, "a tap in the 3+3 reading gap hits the code");
+    NSUInteger second = deliver(mail, @"B", @"验证码 002222", @"");
+    NSUInteger newest = deliver(sms, @"C", nil, @"验证码 003333");
+    check(second && newest && ![controller isCurrentNotificationToken:second] &&
+          [beads(controller).code isEqual:@"001111"], "latest delivery waits while old beads return");
+    [old renderAt:CACurrentMediaTime()+2];
+    check(!old.code && [beads(controller).code isEqual:@"003333"] && ![controller isCurrentNotificationToken:first],
+          "return finishes before new digits appear");
+    prefs.notifEnabled = YES;
+    NSUInteger plain = deliver(sms, @"普通消息", nil, @"通知正文");
+    check(plain && settlesTo(island, IKStateNotif) && beads(controller), "ordinary notification coexists with the string");
+    [controller dismissNotification];
+    check(settlesTo(island, IKStateMusicCompact), "music stays compact until beads finish");
+    returnBeads(controller);
+    check(island.state == IKStateLyric, "restore the live music style after return");
+    // Count requests for the system board without ever reading its contents.
+    __block NSUInteger boardRequests = 0;
+    Method general = class_getClassMethod(UIPasteboard.class, @selector(generalPasteboard));
+    IMP spy = imp_implementationWithBlock(^id(id sender) { ++boardRequests; return nil; });
+    IMP original = method_setImplementation(general, spy);
+    for (IKCodeDisplayStyle style = IKCodeDisplayStyleBeads; style <= IKCodeDisplayStylePennants; ++style) {
+        prefs.codeStyle = style;
+        check(deliver(mail, @"D", nil, @"验证码 004444") != 0, "receive a live code through the notification entry point");
+        IKCodeBeadsView *display = beads(controller);
+        [display renderAt:CACurrentMediaTime()+0.8];
+        [display renderAt:CACurrentMediaTime()+2.1];
+        check(display.style == style && [display.accessibilityHint containsString:@"收回"], "each live style offers dismissal");
+        if (style % 2) check([display accessibilityActivate], "VoiceOver dismisses the number");
+        else [display tap:[UITapGestureRecognizer new]];
+        check(!display.isAccessibilityElement && ![display accessibilityActivate], "a repeated tap cannot start another action");
+        [display renderAt:CACurrentMediaTime()+3];
+        check(!beads(controller) && !display.code && !display.accessibilityValue, "tap fully retires this delivery");
+    }
+    deliver(sms, @"D", nil, @"验证码 004444");
+    IKCodeBeadsView *locked = beads(controller);
+    [controller setPreviewScreenLocked:YES];
+    check(![locked accessibilityActivate] && boardRequests == 0, "no pasteboard access on any style, repeated tap or lock");
+    method_setImplementation(general, original);
+    imp_removeBlock(spy);
+    check(!beads(controller) && !deliver(sms, @"D", nil, @"验证码 004444"), "locking clears and suppresses codes");
+    [controller setPreviewScreenLocked:NO];
+    check(!beads(controller), "unlock does not replay a code");
+    IKTouchHost *hud = [[IKTouchHost alloc] initWithFrame:root.bounds];
+    controller.landscapeContainer = hud;
+    controller.orientation = UIInterfaceOrientationLandscapeRight;
+    controller.suspended = YES;
+    prefs.landscapeFly = NO;
+    prefs.codeStyle = IKCodeDisplayStyleReel;
+    NSUInteger landscape = deliver(sms, @"E", nil, @"验证码 005555");
+    check(landscape && beads(controller).islandBottom == 0 && beads(controller).bounds.size.width > 500,
+          "landscape beads drop from the top with regular flights off");
+    prefs.landscapeFly = YES;
+    NSUInteger flight = deliver(sms, @"普通", nil, @"横幅");
+    IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
+    check(flight >= IKFlyTokenBase && stage.topInset >= 60, "landscape flights pass below the beads");
+    check(stage.superview == hud && beads(controller).superview == hud && !beads(controller).userInteractionEnabled,
+          "only the noninteractive landscape host receives overlays");
+    UIView *screen = [[UIView alloc] initWithFrame:root.bounds];
+    UIView *game = [[UIView alloc] initWithFrame:root.bounds];
+    [screen addSubview:game];
+    [screen addSubview:hud];
+    IKTouchLayer *testLayer = (IKTouchLayer *)hud.layer;
+    testLayer.receivedHitTesting = YES;
+    IKTouchLayer *child = [IKTouchLayer layer];
+    child.receivedHitTesting = YES;
+    [testLayer addSublayer:child];
+    IKApplyWindowPassthrough(hud, YES);
+    check(!child.receivedHitTesting, "landscape also excludes child layers from server hit testing");
+    check(!testLayer.receivedHitTesting && !hud.userInteractionEnabled && ![hud hitTest:hit withEvent:nil],
+          "window declines new touches while visible in landscape");
+    for (NSNumber *direction in @[@(UIInterfaceOrientationLandscapeRight), @(UIInterfaceOrientationLandscapeLeft)]) {
+        controller.orientation = direction.integerValue;
+        IKCodeBeadsView *code = beads(controller);
+        // The first frame after music compacts starts the code's own clock.
+        [code renderAt:CACurrentMediaTime()+0.8];
+        [code renderAt:CACurrentMediaTime()+2];
+        UIView *panel = [code valueForKey:@"panel"];
+        CGPoint center = [code convertPoint:panel.center toView:root];
+        check(panel && [code pointInside:panel.center withEvent:nil], "landscape fixture reached its visible reading frame");
+        check(![controller touchTargetAtPoint:center fromView:root], "landscape passes through the actual code panel");
+        check([screen hitTest:center withEvent:nil] == game, "the underlying view receives taps over the code");
+        for (CGFloat x=10; x<screen.bounds.size.width; x+=35) {
+            check([screen hitTest:CGPointMake(x, 72) withEvent:nil] == game, "underlying app receives touches along the banner");
+        }
+    }
+    [beads(controller) renderAt:CACurrentMediaTime()+15];
+    check(!beads(controller) && prefs.beadStay == 0, "landscape until-tap codes retire without changing preferences");
+    IKApplyWindowPassthrough(hud, NO);
+    check(testLayer.receivedHitTesting && hud.userInteractionEnabled && [screen hitTest:CGPointMake(100,100) withEvent:nil] == hud,
+          "portrait restores window hit testing");
+    puts("Landscape: host view, both orientations, code hit and portrait restoration passed");
+    deliver(sms, @"F", nil, @"验证码 006666");
+    [controller setValue:@YES forKey:@"screenRecording"];
+    [controller refresh];
+    check(!beads(controller) && ![controller valueForKey:@"pendingBeads"] && !stage.topInset &&
+          !deliver(mail, @"G", nil, @"验证码 007777"), "capture clears both strings and suppresses a new code");
+    prefs.beadHideCaptured = NO;
+    check(deliver(sms, @"H", nil, @"验证码 008888") && beads(controller), "user may opt to display during capture");
+    [controller setPreviewScreenLocked:YES];
+    check(!beads(controller), "lock always clears even when capture hiding is off");
+    [controller setPreviewScreenLocked:NO];
+    controller.orientation = UIInterfaceOrientationPortrait;
+    controller.suspended = NO;
+    controller.landscapeContainer = nil;
+    [controller setValue:@NO forKey:@"screenRecording"];
+    prefs.beadSources = [NSSet setWithObject:sms.lowercaseString];
+    check(deliver(mail, @"Mail", nil, @"验证码 001234") && !beads(controller), "disabled mail source uses the ordinary route");
+    [controller dismissNotification];
+    NSString *events = [NSString stringWithContentsOfFile:[IKDataDir stringByAppendingPathComponent:@"island.log"]
+                                                 encoding:NSUTF8StringEncoding error:nil];
+    check(![events containsString:@"003333"] && ![events containsString:@"004444"] && ![events containsString:@"code copy kind="],
+          "display-only delivery does not log codes or copy operations");
+    puts("Code HUD: 13 live styles dismissed, zero clipboard accesses, legacy options, replacement, lock and capture passed");
+}
+
+int main(int argc, char **argv) { @autoreleasepool {
+    if (argc != 2) return 2;
+    fixtureDirectory = [NSString stringWithUTF8String:argv[1]];
+    NSDictionary *legacy = @{@"landscapeFlyStyle":@4, @"notifApps":@[@"example.chat"]};
+    check([legacy writeToFile:IKPrefsPath atomically:YES], "prepare an old preference file");
+    IKPrefs *prefs = IKPrefs.shared;
+    check(prefs.landscapeGlassTintPercent == 55 && prefs.glassTintPercent == 3, "default static banner is darker than the island");
+    check(prefs.backlightRadius == 32, "default radius for older settings");
+    check(!prefs.liquidGlass && prefs.landscapeFlyOpacity == 100 && prefs.landscapeFlyStyle == 4,
+          "load classic defaults and preserve the saved random selection");
+
+    IKGlassOptics migrated = IKDefaultGlassOptics();
+    migrated.edgeWidth = 13;
+    [@{@"glassRefractionWidth":@13} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    check(IKEqualGlassOptics(prefs.glassOptics, migrated), "HUD migrates legacy width alone");
+    for (NSNumber *value in @[@(-100), @100, @(NAN)]) {
+        IKGlassOptics expected = !isfinite(value.doubleValue) ? IKDefaultGlassOptics() :
+            value.doubleValue < 0 ? IKMinimumGlassOptics() : IKMaximumGlassOptics();
+        [@{@"glassThickness":value, @"glassRefractionWidth":value, @"glassDispersion":value,
+           @"glassStrength":value, @"glassRefractiveIndex":value} writeToFile:IKPrefsPath atomically:YES];
+        [prefs reload];
+        check(IKEqualGlassOptics(prefs.glassOptics, expected), "HUD validates every field of malformed preferences");
+    }
+
+    NSDictionary *edited = @{@"landscapeFlyStyle":@5, @"landscapeFlyOpacity":@35, @"liquidGlass":@YES, @"backlightRadius":@44,
+                             @"glassThickness":@12, @"glassRefractiveIndex":@1.47, @"glassStrength":@1.5, @"glassDispersion":@0.4, @"glassTintPercent":@38, @"landscapeGlassTintPercent":@22, @"glassRefractionWidth":@9.5, @"notifApps":@[@"example.chat", @"com.apple.MobileSMS"]};
+    check([edited writeToFile:IKPrefsPath atomically:YES], "save the selected appearance");
+    [prefs reload];
+    UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 430, 932)];
+    IKController *controller = IKController.shared;
+    [controller setPreviewScreenLocked:YES];
+    [controller attachToContainerView:root];
+    check(![controller shouldTakeBundle:@"com.apple.MobileSMS"] &&
+          ![controller showNotificationWithBundle:@"com.apple.MobileSMS" appName:@"信息" title:@"服务通知"
+                                          message:@"验证码：482913，5分钟内有效" avatar:nil],
+          "a HUD attached while locked rejects even a selected SMS source");
+    [controller setPreviewScreenLocked:NO];
+    check([controller shouldTakeBundle:@"com.apple.MobileSMS"] && ![controller valueForKey:@"liveNotification"],
+          "unlock admits new deliveries without replaying the one received at startup");
+    check([[controller valueForKey:@"island"] liquidGlass], "apply the selected island theme");
+    check([[controller valueForKey:@"island"] backlightRadius] == 44, "apply the persisted halo size to the live island");
+    IKGlassSurface *islandGlass = [[controller valueForKey:@"island"] glassSurface];
+    check(islandGlass.tintPercent == 38 && islandGlass.refractionWidth == 9.5, "apply the stored tint and refraction width to the active material");
+    check(islandGlass.optics.thickness == 12 && islandGlass.optics.refractiveIndex == 1.47 &&
+          islandGlass.optics.strength == 1.5 && islandGlass.optics.dispersion == 0.4, "settings reach the active HUD surface");
+    controller.orientation = UIInterfaceOrientationLandscapeRight;
+    NSUInteger token = [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender"
+                                                    message:@"Message" avatar:[UIImage new]];
+    IKFlyByStage *stage = [controller valueForKey:@"flyStage"];
+    IKFlyByItem *item = [[stage valueForKey:@"items"] firstObject];
+    check(item.live && item.token == token && item.style == IKFlyStyleEcho, "launch the requested sound waves");
+    check([[item valueForKey:@"glassSurface"] tintPercent] == 22, "the banner inherits its independent tint");
+    check(stage.liquidGlass && fabs(stage.alpha - 0.35) < 0.001 && !stage.userInteractionEnabled,
+          "apply the stage opacity and material while passing touches through");
+
+    check([@{@"liquidGlass":@NO, @"landscapeFlyOpacity":@80} writeToFile:IKPrefsPath atomically:YES],
+          "save a change while the notification is flying");
+    [prefs reload];
+    [controller refresh];
+    check(!stage.liquidGlass && fabs(stage.alpha - 0.80) < 0.001 && item.live && item.token == token,
+          "update the existing banner without replacing it");
+    controller.orientation = UIInterfaceOrientationPortrait;
+    [controller refresh];
+    check(!item.live && ![[controller valueForKey:@"island"] liquidGlass],
+          "clear the banner on rotation and restore the classic island");
+    UIImage *appIcon = [UIImage systemImageNamed:@"app.fill"];
+    UIImage *portrait = [UIImage systemImageNamed:@"person.crop.circle.fill"];
+    check(appIcon && portrait, "create distinct local images");
+    for (NSNumber *orientation in @[@(UIInterfaceOrientationLandscapeLeft), @(UIInterfaceOrientationLandscapeRight)]) {
+        controller.orientation = (UIInterfaceOrientation)orientation.integerValue;
+        NSUInteger (^present)(void) = ^NSUInteger{
+            return [controller showNotificationWithBundle:@"com.tencent.xin" appName:@"Chat" title:@"Sender"
+                                                  message:@"Message" avatar:appIcon avatarIsSender:NO awaitingPortrait:YES];
+        };
+        NSUInteger first = present();
+        IKFlyByItem *waiting = [[stage valueForKey:@"waiting"] firstObject];
+        check(waiting.token == first && waiting.pending && [controller isCurrentNotificationToken:first],
+              "landscape creates an addressable item before the portrait arrives");
+        check([controller updateNotificationImage:portrait isSender:YES token:first] && !waiting.pending &&
+              [waiting.layer animationForKey:@"ik.fly"], "a portrait releases the same banner into a free lane");
+        UIImageView *icon = [waiting valueForKey:@"iconView"];
+        check(icon.image == portrait && CGRectGetWidth(icon.bounds) > 0 &&
+              icon.layer.cornerRadius == CGRectGetWidth(icon.bounds) / 2, "launch with a circular sender portrait");
+
+        NSUInteger second = present();
+        IKFlyByItem *later = [[stage valueForKey:@"waiting"] firstObject];
+        double deadline = [[later valueForKey:@"portraitDeadline"] doubleValue];
+        check(later.token == second && deadline > CACurrentMediaTime() && deadline <= CACurrentMediaTime() + 0.45,
+              "each authorized link has a bounded wait");
+        [stage pumpAt:deadline - 0.01];
+        check(later.pending, "an early pump keeps the item queued");
+        [stage pumpAt:deadline + 0.01];
+        UIImageView *secondIcon = [later valueForKey:@"iconView"];
+        check(!later.pending && later.live && secondIcon.image == appIcon, "timeout flies with the app icon");
+        double end = [[later valueForKey:@"endsAt"] doubleValue];
+        check([controller updateNotificationImage:portrait isSender:YES token:second] &&
+              secondIcon.image == portrait && [[later valueForKey:@"endsAt"] doubleValue] == end &&
+              icon.image == portrait, "late image changes only its own banner without restarting the flight");
+
+        NSUInteger cancelled = present();
+        controller.orientation = UIInterfaceOrientationPortrait;
+        check(![controller updateNotificationImage:portrait isSender:YES token:cancelled] &&
+              ![controller isCurrentNotificationToken:second], "rotation cancels pending and flying portrait targets");
+    }
+    check([@{@"landscapeFly":@NO, @"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES],
+          "set up landscape opt-out");
+    [prefs reload];
+    controller.orientation = UIInterfaceOrientationLandscapeLeft;
+    controller.suspended = YES; // HUDRootViewController applies both values when rotating.
+    check(![controller shouldTakeBundle:@"example.chat"], "ordinary notifications are not intercepted when landscape fly is off");
+    controller.suspended = NO;
+    NSUInteger direct = [controller showNotificationWithBundle:@"example.chat" appName:@"A" title:@"T" message:@"M" avatar:portrait];
+    check(direct < IKFlyTokenBase && [controller isCurrentNotificationToken:direct], "direct island presentations preserve the actual route in the token");
+    [controller dismissNotification];
+    controller.orientation = UIInterfaceOrientationPortrait;
+    check([@{@"liquidGlass":@YES, @"defaultMusicView":@0, @"placement":@0,
+             @"lyricBaseColorMode":@2, @"lyricBaseColor":@"#EC9842", @"lyricFontStyle":@2,
+             @"artistColorMode":@2, @"artistColor":@"#3899AB"} writeToFile:IKPrefsPath atomically:YES],
+          "prepare the music style cycle");
+    [prefs reload];
+    [IKMusicCenter.shared h_setTitle:@"Fixture" artist:@"Artist" album:@"Album" duration:185 playing:YES];
+    [controller refresh];
+    IKIslandView *island = [controller valueForKey:@"island"];
+    UIPanGestureRecognizer *pan = nil;
+    for (UIGestureRecognizer *recognizer in island.gestureRecognizers)
+        if ([recognizer isKindOfClass:UIPanGestureRecognizer.class]) pan = (id)recognizer;
+    UITouch *touch = [UITouch new];
+    check(pan.minimumNumberOfTouches == 1 && pan.maximumNumberOfTouches == 1 &&
+          ![pan.delegate gestureRecognizer:pan shouldReceiveTouch:touch], "notification drag takes one finger and declines music touches");
+    IKTestPan *event = [IKTestPan new];
+    BOOL (^touchDown)(void) = ^{ return [pan.delegate gestureRecognizer:pan shouldReceiveTouch:touch]; };
+    void (^drag)(UIGestureRecognizerState, CGFloat, CGFloat) = ^(UIGestureRecognizerState state, CGFloat y, CGFloat vy) {
+        event.testState = state;
+        event.movement = CGPointMake(0, y);
+        event.speed = CGPointMake(0, vy);
+        [controller pannedNotification:event];
+    };
+    void (^settle)(void) = ^{
+        UIViewPropertyAnimator *animator = [controller valueForKey:@"notificationAnimator"];
+        if (animator.state == UIViewAnimatingStateActive) {
+            [animator stopAnimation:NO];
+            [animator finishAnimationAtPosition:UIViewAnimatingPositionEnd];
+        }
+    };
+    check(island.state == IKStateLyric, "start playback in lyrics view");
+    check(island.lyricFontStyle == 2 && prefs.lyricBaseColorMode == 2 && [island.lyricBaseColor isEqual:prefs.lyricBaseColor],
+          "persisted unsung color and face reach the shipping controller");
+    // Drive the production controller and read the actual highlighter at a fixed playhead.
+    [IKMusicCenter.shared setValue:@NO forKey:@"isPlaying"]; // harness clock is 60 when paused
+    // The first appearance is animated; measure at the normal expanded geometry.
+    [island cancelGlassMorph];
+    island.frame = CGRectMake(35, 8, 360, 96);
+    [island endFollowingShell];
+    [island layoutIfNeeded];
+    island.lyricColor = UIColor.systemGreenColor;
+    island.lyricEffect = 1;
+    island.lyricLines = 2;
+    [controller refreshLyricText];
+    check([[[island valueForKey:@"row1"] valueForKey:@"text"] isEqual:@"Fixture"] &&
+          [[[island valueForKey:@"row2"] valueForKey:@"text"] isEqual:@"Artist"],
+          "instrumental track shows both title and artist before the first lyric");
+    check([island.artistColor isEqual:prefs.artistColor] && [[island valueForKeyPath:@"row2.baseLabel.textColor"] isEqual:prefs.artistColor],
+          "custom singer ink reaches the actual two-line metadata");
+    for (NSNumber *lines in @[@1, @2]) {
+        island.lyricLines = lines.integerValue;
+        id row = [island valueForKey:lines.integerValue == 1 ? @"row1" : @"row2"];
+        [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+        [IKMusicCenter.shared setValue:@NO forKey:@"inBriefLyricGap"];
+        [controller refreshLyricText];
+        check([[row valueForKey:@"text"] isEqual:lines.integerValue == 1 ? @"Fixture · Artist" : @"Artist"] &&
+              ![[row valueForKey:@"fill"] boolValue], "track metadata is visible and has no lyric fill");
+        if (lines.integerValue == 1) {
+            NSAttributedString *label = [island valueForKeyPath:@"row1.baseLabel.attributedText"];
+            check([[label attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] isEqual:island.titleColor] &&
+                  [[label attribute:NSForegroundColorAttributeName atIndex:label.length-1 effectiveRange:NULL] isEqual:prefs.artistColor],
+                  "a single metadata row assigns separate title and singer inks");
+        }
+        [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@60, @"duration":@4} forKey:@"reportedLyricCue"];
+        [controller refreshLyricText];
+        [island layoutIfNeeded];
+        if (lines.integerValue == 2) {
+            NSAttributedString *label = [island valueForKeyPath:@"row1.baseLabel.attributedText"];
+            check([label.string isEqual:@"Fixture · Artist"] &&
+                  [[label attribute:NSForegroundColorAttributeName atIndex:label.length-1 effectiveRange:NULL] isEqual:prefs.artistColor],
+                  "timed and reported lyrics show the singer in the existing heading");
+        }
+        [row layoutIfNeeded];
+        CALayer *mask = [row valueForKey:@"fillMask"];
+        if (!mask || mask.transform.m11 >= 0.02) NSLog(@"fill at onset: rows=%@ frame=%@ duration=%@ width=%@ scale=%.3f",
+            lines, NSStringFromCGRect([row frame]), [row valueForKey:@"duration"], [row valueForKey:@"textWidth"], mask.transform.m11);
+        check([[row valueForKey:@"text"] isEqual:@"下一句"] && mask && mask.transform.m11 < 0.02,
+              "new current-only lyric starts unfilled through the controller");
+        [IKMusicCenter.shared setValue:@{@"text":@"下一句", @"start":@58, @"duration":@4} forKey:@"reportedLyricCue"];
+        [controller refreshLyricText];
+        check(fabs(mask.transform.m11 - 0.5) < 0.02, "halfway through an estimated line the mask covers half its width");
+        [IKMusicCenter.shared setValue:nil forKey:@"reportedLyricCue"];
+        [IKMusicCenter.shared setValue:@YES forKey:@"inBriefLyricGap"];
+        [controller refreshLyricText];
+        check([[row valueForKey:@"text"] isEqual:lines.integerValue == 1 ? @"Fixture · Artist" : @"Artist"],
+              "when neither a timed, upcoming nor held cue exists the island displays track metadata");
+    }
+    [IKMusicCenter.shared setValue:@NO forKey:@"inBriefLyricGap"];
+    [IKMusicCenter.shared setValue:@YES forKey:@"isPlaying"];
+    island.frame = CGRectMake(60, 45, 240, 54);
+    island.alpha = 1;
+    [island layoutIfNeeded];
+    for (NSValue *v in @[[NSValue valueWithCGPoint:CGPointMake(180, 72)], [NSValue valueWithCGPoint:CGPointMake(58, 72)],
+                          [NSValue valueWithCGPoint:CGPointMake(301, 72)], [NSValue valueWithCGPoint:CGPointMake(180, 44)]]) {
+        check([controller touchTargetAtPoint:v.CGPointValue fromView:root] == island, "visible glass and finger margin target the gesture owner");
+    }
+    check(![controller touchTargetAtPoint:CGPointMake(25, 80) fromView:root], "outside the visible shell passes through");
+    for (NSNumber *expected in @[@(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateLyric)]) {
+        [controller tapped:nil];
+        if (expected.integerValue == IKStateLyricHang) {
+            [island layoutIfNeeded];
+            UIView *row = [island valueForKey:@"row1"];
+            check(!row.hidden && [[row valueForKey:@"text"] isEqual:@"Fixture · Artist"],
+                  "hanging lyrics display the track on their visible row during an instrumental");
+        }
+        check(island.state == expected.integerValue && [[controller valueForKey:@"shownState"] integerValue] == island.state &&
+              CGRectEqualToRect([[island valueForKey:@"dropTarget"] CGRectValue], [[controller valueForKey:@"targetFrame"] CGRectValue]) &&
+              ([[island valueForKey:@"dropMoving"] boolValue] || CGRectEqualToRect(island.frame, [[controller valueForKey:@"targetFrame"] CGRectValue])),
+              "tap handler selects the droplet transition across all three music styles");
+    }
+    [controller showNotificationWithBundle:@"example.chat" appName:@"App" title:@"Sender" message:@"Message" avatar:portrait];
+    check(![[island valueForKey:@"dropMoving"] boolValue], "notification preempts an active music morph");
+    installSystemFrames(@[]);
+    check([@{@"liquidGlass":@YES, @"placement":@1, @"cutoutWidth":@132, @"cutoutHeight":@38,
+             @"coverOffsetY":@2, @"coverExtraWidth":@80} writeToFile:IKPrefsPath atomically:YES], "configure a calibrated cutout");
+    [prefs reload];
+    [controller refresh];
+    CGRect calibrated = CGRectMake((root.bounds.size.width - 132) / 2, prefs.islandTop + 2, 132, 38);
+    check(island.coversCutout && CGRectEqualToRect(island.nativeIslandFrame, calibrated),
+          "missing system coordinates use the physical cutout without the wider cover margin");
+    check(!island.hasNativeActivity, "missing activity data never paints the physical cutout");
+    NSDictionary *layouts = @{@"lyric":@{@"x":@7, @"y":@60, @"width":@(-24), @"height":@19},
+                              @"hang":@{@"x":@(-4), @"height":@5}, @"compact":@{@"y":@12},
+                              @"notification":@{@"x":@(-3), @"width":@30}};
+    installSystemFrames(@[[NSValue valueWithCGRect:calibrated]]);
+    for (NSNumber *placement in @[@0, @1]) {
+        NSMutableDictionary *settings = [@{@"liquidGlass":@YES, @"placement":placement} mutableCopy];
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        NSArray *states = @[@(IKStateLyric), @(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateNotif), @(IKStateRecord)];
+        NSMutableArray *bases = [NSMutableArray array];
+        for (NSNumber *state in states)
+            [bases addObject:[NSValue valueWithCGRect:[controller frameForState:state.integerValue musicOn:YES]]];
+        settings[@"capsuleLayouts"] = layouts;
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        CGFloat dx[] = {7, -4, 0, -3, 0}, dy[] = {60, 0, 12, 0, 0};
+        CGFloat dw[] = {-24, 0, 0, 30, 0}, dh[] = {19, 5, 0, 0, 0};
+        for (NSUInteger i = 0; i < states.count; i++) {
+            CGRect base = [bases[i] CGRectValue], f = [controller frameForState:[states[i] integerValue] musicOn:YES];
+            CGRect expected = CGRectMake(CGRectGetMidX(base) + dx[i] - (base.size.width + dw[i]) / 2,
+                                         base.origin.y + dy[i], base.size.width + dw[i], base.size.height + dh[i]);
+            BOOL matches = fabs(f.origin.x - expected.origin.x) < 0.001 && fabs(f.origin.y - expected.origin.y) < 0.001 &&
+                           fabs(f.size.width - expected.size.width) < 0.001 && fabs(f.size.height - expected.size.height) < 0.001;
+            if (!matches) NSLog(@"placement %@ state %@ expected %@ received %@", placement, states[i],
+                                NSStringFromCGRect(expected), NSStringFromCGRect(f));
+            check(matches, "each portrait style applies its own size and position in both placements");
+        }
+    }
+    NSArray *keys = @[@"lyric", @"hang", @"compact", @"notification"];
+    NSArray *states = @[@(IKStateLyric), @(IKStateLyricHang), @(IKStateMusicCompact), @(IKStateNotif)];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSMutableDictionary *settings = [@{@"placement":@0} mutableCopy];
+        [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+        CGRect base = [controller frameForState:[states[i] integerValue] musicOn:YES];
+        for (NSString *edge in @[@"top", @"bottom", @"left", @"right"]) {
+            settings[@"capsuleLayouts"] = @{keys[i]:@{edge:@8}};
+            [settings writeToFile:IKPrefsPath atomically:YES]; [prefs reload];
+            CGRect f = [controller frameForState:[states[i] integerValue] musicOn:YES];
+            check(CGRectGetMinX(f) == CGRectGetMinX(base) - ([edge isEqual:@"left"] ? 8 : 0) &&
+                  CGRectGetMaxX(f) == CGRectGetMaxX(base) + ([edge isEqual:@"right"] ? 8 : 0) &&
+                  CGRectGetMinY(f) == CGRectGetMinY(base) - ([edge isEqual:@"top"] ? 8 : 0) &&
+                  CGRectGetMaxY(f) == CGRectGetMaxY(base) + ([edge isEqual:@"bottom"] ? 8 : 0),
+                  "one edge moves and the other three stay fixed");
+        }
+    }
+    [@{@"placement":@0, @"capsuleLayouts":@{@"compact":@{@"left":@(-80)}, @"lyric":@{@"right":@80}}} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect small = [controller frameForState:IKStateMusicCompact musicOn:YES];
+    CGRect wide = [controller frameForState:IKStateLyric musicOn:YES];
+    check(small.size.width == 64 && CGRectGetMaxX(small) == (root.bounds.size.width + 84) / 2,
+          "a left-edge shrink reaching minimum width preserves the right edge");
+    check(CGRectGetMinX(wide) == (root.bounds.size.width - 360) / 2 && CGRectGetMaxX(wide) == root.bounds.size.width,
+          "a right-edge expansion stops at the screen without moving the left edge");
+    CGRect native = CGRectMake(100, prefs.islandTop, 230, prefs.cutoutHeight);
+    installSystemFrames(@[[NSValue valueWithCGRect:native]]);
+    [@{@"placement":@1, @"capsuleLayouts":@{@"compact":@{@"left":@(-72), @"right":@(-72), @"x":@65}}} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect covered = [controller frameForState:IKStateMusicCompact musicOn:YES];
+    check(CGRectGetMinX(covered) <= CGRectGetMinX(native) && CGRectGetMaxX(covered) >= CGRectGetMaxX(native),
+          "narrowing or shifting a fitted compact capsule preserves both native edges");
+    [@{@"placement":@1, @"capsuleLayouts":@{@"notification":@{@"x":@120, @"y":@120, @"left":@(-80), @"right":@(-80)}}}
+        writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect shifted = [controller frameForState:IKStateNotif musicOn:YES];
+    check(CGRectContainsRect(shifted, native) && CGRectGetMaxY(shifted) >= CGRectGetMaxY(native) + 51,
+          "a shifted and narrowed notification still covers the island and fits both text rows");
+    for (NSNumber *y in @[@(-120), @0, @120]) {
+        [@{@"placement":@1, @"capsuleLayouts":@{@"notification":@{@"top":@(-80), @"bottom":@(-80), @"y":y}}}
+            writeToFile:IKPrefsPath atomically:YES];
+        [prefs reload];
+        CGRect f = [controller frameForState:IKStateNotif musicOn:NO];
+        check(CGRectContainsRect(f, native) && CGRectGetMaxY(f) >= CGRectGetMaxY(native) + 51,
+              "both travel limits keep the covered notification and its two lines on screen");
+    }
+    // Force the automatic layout above the viewport; even the first edit uses the same clamp.
+    CGRect start = CGRectZero;
+    for (NSNumber *dx in @[@0, @1]) {
+        [@{@"placement":@1, @"coverExtraHeight":@16, @"islandTop":@4,
+           @"capsuleLayouts":@{@"notification":@{@"x":dx}}} writeToFile:IKPrefsPath atomically:YES];
+        [prefs reload];
+        CGRect f = [controller frameForState:IKStateNotif musicOn:NO];
+        check(CGRectGetMinY(f) == 0, "cover uses the viewport at zero adjustment and at first edit");
+        if (dx.intValue == 0) start = f;
+        else check(fabs(f.origin.x - start.origin.x) <= 1 && CGSizeEqualToSize(f.size, start.size), "first 1pt move is continuous");
+    }
+    [@{@"placement":@0, @"capsuleLayouts":@{@"notification":@{@"top":@(-80), @"bottom":@(-80), @"left":@(-80), @"right":@(-80)}}}
+        writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    CGRect shrunk = [controller frameForState:IKStateNotif musicOn:YES];
+    check(shrunk.size.width == 200 && shrunk.size.height == 44, "minimum HUD notification below the island");
+    [@{@"notifApps":@[@"example.chat"]} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Dismissed" message:@"Body" avatar:portrait
+                           avatarIsSender:YES awaitingPortrait:NO bulletinID:@"dismissed"];
+    [controller dismissNotification];
+    NSInteger originalState = [[controller valueForKey:@"shownState"] integerValue];
+    NSUInteger firstSwipe = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"A" message:@"First" avatar:portrait];
+    check(touchDown(), "first live delivery accepts a touch");
+    event.speed = CGPointMake(160, -20);
+    check(![pan.delegate gestureRecognizerShouldBegin:event], "sideways movement does not begin dismissal");
+    event.speed = CGPointMake(0, 120);
+    check(![pan.delegate gestureRecognizerShouldBegin:event], "downward movement does not begin dismissal");
+    event.speed = CGPointMake(8, -80);
+    check([pan.delegate gestureRecognizerShouldBegin:event], "predominantly upward movement begins dismissal");
+    event.movement = CGPointMake(0, -9);
+    event.speed = CGPointZero;
+    check([pan.delegate gestureRecognizerShouldBegin:event], "a slow upward drag can begin even at zero instantaneous speed");
+    UIView *host = island.superview;
+    drag(UIGestureRecognizerStateBegan, -3, -60);
+    drag(UIGestureRecognizerStateChanged, -12, -60);
+    check(fabs(host.transform.ty + 12) < 0.01 && host.alpha < 1 &&
+          [[controller valueForKey:@"miniHolder"] superview] == host, "the capsule and satellite follow the same finger displacement");
+    NSUInteger replacement = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"B" message:@"Second" avatar:portrait];
+    drag(UIGestureRecognizerStateEnded, -45, -400);
+    [controller expireNotification:firstSwipe];
+    check([controller isCurrentNotificationToken:replacement] && host.transform.ty == 0 && host.alpha == 1,
+          "replacement presents at rest and ignores the prior gesture and timeout");
+    check(touchDown(), "replacement accepts its own gesture");
+    drag(UIGestureRecognizerStateBegan, -3, -80);
+    drag(UIGestureRecognizerStateEnded, -8, -15);
+    check([controller isCurrentNotificationToken:replacement] && touchDown(), "a short release returns and allows a second touch");
+    settle();
+    check(host.transform.ty == 0 && host.alpha == 1 && [pan.delegate gestureRecognizerShouldBegin:event],
+          "a return finishing between the second touch-down and recognition keeps that gesture armed");
+    drag(UIGestureRecognizerStateBegan, -3, -90);
+    drag(UIGestureRecognizerStateChanged, -20, -90);
+    drag(UIGestureRecognizerStateCancelled, -20, -90);
+    settle();
+    check([controller isCurrentNotificationToken:replacement] && host.transform.ty == 0, "cancellation springs to rest");
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -5, -90);
+    controller.orientation = UIInterfaceOrientationLandscapeLeft;
+    drag(UIGestureRecognizerStateEnded, -40, -400);
+    check([controller isCurrentNotificationToken:replacement] && !touchDown() && host.transform.ty == 0,
+          "rotation cancels the drag and denies new landscape drags");
+    controller.orientation = UIInterfaceOrientationPortrait;
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -4, -100);
+    drag(UIGestureRecognizerStateEnded, -8, -400);
+    settle();
+    check(![controller isCurrentNotificationToken:replacement] && ![controller updateNotificationImage:portrait isSender:YES token:replacement] &&
+          [[controller valueForKey:@"shownState"] integerValue] == originalState, "upward dismissal restores the prior state and rejects late images");
+    for (NSNumber *expire in @[@NO, @YES]) {
+        NSUInteger delivery = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"C" message:@"Third" avatar:portrait];
+        touchDown();
+        drag(UIGestureRecognizerStateBegan, -4, -50);
+        if (expire.boolValue) {
+            [controller expireNotification:delivery];
+            check([controller isCurrentNotificationToken:delivery], "expiry during a drag waits for release");
+        }
+        drag(UIGestureRecognizerStateEnded, expire.boolValue ? -4 : -38, 0);
+        settle();
+        check(![controller isCurrentNotificationToken:delivery] && host.transform.ty == 0 && host.alpha == 1,
+              "both a slow long drag and releasing an expired banner restore playback");
+    }
+    [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"D" message:@"Leaving" avatar:portrait];
+    touchDown();
+    drag(UIGestureRecognizerStateBegan, -4, -80);
+    drag(UIGestureRecognizerStateEnded, -35, -300);
+    UIViewPropertyAnimator *leaving = [controller valueForKey:@"notificationAnimator"];
+    check(leaving != nil && !touchDown(), "a committed dismissal is in flight and ignores a second gesture");
+    NSUInteger arrived = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"E" message:@"Incoming" avatar:portrait];
+    check(leaving.state != UIViewAnimatingStateActive && [controller isCurrentNotificationToken:arrived] &&
+          host.transform.ty == 0 && host.alpha == 1, "an arriving banner cancels the old exit and appears at its own resting position");
+    [controller dismissNotification];
+    [controller setNotificationPreviewForDuration:8];
+    check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
+          [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"],
+          "enabling the live preview presents a test notification on the HUD");
+    NSTimer *beforeRenewal = [controller valueForKey:@"notificationPreviewLease"];
+    [controller setNotificationPreviewForDuration:7];
+    check(beforeRenewal == [controller valueForKey:@"notificationPreviewLease"] && beforeRenewal.fireDate.timeIntervalSinceNow > 6,
+          "a live preview renewal only extends its existing timer");
+    UIImage *sampleImage = [island valueForKeyPath:@"iconView.image"];
+    check(sampleImage != nil, "test sender has a visible image");
+    for (NSNumber *placement in @[@0, @1]) {
+        for (NSNumber *side in @[@0, @12]) {
+            [@{@"placement":placement, @"notifApps":@[@"example.chat"], @"capsuleLayouts":@{@"notification":@{@"right":side, @"bottom":@20, @"y":@8}}}
+                writeToFile:IKPrefsPath atomically:YES];
+            [prefs reload];
+            [controller refresh];
+            check([[controller valueForKey:@"shownState"] integerValue] == IKStateNotif &&
+                  CGRectEqualToRect([[controller valueForKey:@"targetFrame"] CGRectValue], [controller frameForState:IKStateNotif musicOn:YES]) &&
+                  [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] &&
+                  [[island valueForKeyPath:@"row2.baseLabel.text"] isEqual:@"拖动滑杆，查看通知的位置和大小。"] && [island valueForKeyPath:@"iconView.image"] == sampleImage,
+                  "slider changes resize the notification in the attached HUD");
+        }
+    }
+    CGRect editedFrame = [[controller valueForKey:@"targetFrame"] CGRectValue];
+    CGRect actualFrame = island.frame;
+    BOOL atTarget = fabs(actualFrame.origin.x - editedFrame.origin.x) < 0.001 && fabs(actualFrame.origin.y - editedFrame.origin.y) < 0.001 &&
+        fabs(actualFrame.size.width - editedFrame.size.width) < 0.001 && fabs(actualFrame.size.height - editedFrame.size.height) < 0.001;
+    if (!atTarget) NSLog(@"edited %@ actual %@", NSStringFromCGRect(editedFrame), NSStringFromCGRect(actualFrame));
+    check(atTarget, "the actual HUD frame settles to subpixel precision while editing");
+    check(![controller touchTargetAtPoint:island.center fromView:root], "pass preview touches to the editor below");
+    check(!touchDown(), "the editor sample ignores notification drags");
+    NSUInteger actual = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Actual"
+                                                        message:@"Delivered" avatar:portrait avatarIsSender:YES awaitingPortrait:NO bulletinID:@"second"];
+    [controller setNotificationPreviewForDuration:8];
+    check([controller isCurrentNotificationToken:actual] && [[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"Actual"],
+          "a real notification owns its content and token during preview");
+    check([controller touchTargetAtPoint:island.center fromView:root] == island,
+          "live delivery remains tappable and long-pressable in the editor");
+    [controller expireNotification:actual];
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] &&
+          ![controller updateNotificationImage:portrait isSender:YES token:actual] &&
+          [island valueForKeyPath:@"iconView.image"] == sampleImage, "test sample resumes with its own icon, ignoring late delivery images");
+    [[controller valueForKey:@"notificationPreviewLease"] fire];
+    check([[controller valueForKey:@"shownState"] integerValue] == originalState, "an expired editor restores playback");
+    [@{@"notifApps":@[], @"notif":@NO} writeToFile:IKPrefsPath atomically:YES];
+    [prefs reload];
+    [controller setNotificationPreviewForDuration:8];
+    check([[island valueForKeyPath:@"row1.baseLabel.text"] isEqual:@"测试消息"] && island.state == IKStateNotif,
+          "editing needs no authorized application or recent message");
+    [controller setPreviewScreenLocked:YES]; [controller setNotificationPreviewForDuration:8]; [controller setPreviewScreenLocked:NO];
+    check([[controller valueForKey:@"shownState"] integerValue] == originalState, "locking revokes the editor lease");
+    [controller setNotificationPreviewForDuration:8];
+    NSUInteger live = [controller showNotificationWithBundle:@"example.chat" appName:@"Chat" title:@"Live" message:@"Actual message" avatar:portrait
+                                              avatarIsSender:YES awaitingPortrait:NO bulletinID:@"live"];
+    [controller setNotificationPreviewForDuration:0];
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"other" fromSingleFeed:NO];
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"live" fromSingleFeed:YES];
+    check([controller isCurrentNotificationToken:live], "leaving editor or a feed leaves the live delivery intact");
+    [controller removeNotificationForBundle:@"example.chat" bulletinID:@"live" fromSingleFeed:NO];
+    check(![controller isCurrentNotificationToken:live] && [[controller valueForKey:@"shownState"] integerValue] == originalState,
+          "withdraw the matching live delivery");
+    verifyCodeNotifications(controller, island, portrait);
+    printf("HUD appearance integration: %lu checks passed\n", (unsigned long)checks);
+    return 0;
+} }
